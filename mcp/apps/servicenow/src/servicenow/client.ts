@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { getInstanceUrl } from "../utils/getInstanceUrl.js";
+import { ServiceNowApiError, expectStatus, snFetch } from "./http.js";
 
 const TABLE_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 const SYS_ID_PATTERN = /^[0-9a-f]{32}$/i;
@@ -25,16 +26,17 @@ function tablePath(table: string): string {
   return encodeURIComponent(validateTableName(table));
 }
 
-export async function submitForm(
+/** Create a record and return it with raw values and display labels. */
+export async function createRecord(
   table: string,
   data: Record<string, unknown>,
   accessToken: string,
   extraHeaders: Record<string, string> = {},
-): Promise<unknown> {
-  const instanceUrl = getInstanceUrl();
-  const url = `${instanceUrl}/api/now/table/${tablePath(table)}`;
+): Promise<TicketRecord> {
+  const validatedTable = validateTableName(table);
+  const url = `${getInstanceUrl()}/api/now/table/${tablePath(validatedTable)}?sysparm_display_value=all`;
 
-  const response = await fetch(url, {
+  const response = await snFetch(url, {
     method: "POST",
     headers: {
       ...extraHeaders,
@@ -45,13 +47,10 @@ export async function submitForm(
     body: JSON.stringify(data),
   });
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`ServiceNow API error (${response.status}): ${errorText}`);
-  }
+  await expectStatus(response, [200, 201], "create record");
 
   const result = await response.json();
-  return result.result;
+  return toTicketRecord(validatedTable, result.result as Record<string, unknown>);
 }
 
 export interface FormField {
@@ -239,11 +238,11 @@ async function getTableHierarchy(
         sysparm_limit: "1",
       });
 
-      const response = await fetch(`${url}?${params}`, {
+      const response = await snFetch(`${url}?${params}`, {
         method: "GET",
         headers,
       });
-      if (!response.ok) break;
+      if (response.status !== 200) break;
 
       const data = await response.json();
       const record = data.result?.[0];
@@ -260,8 +259,8 @@ async function getTableHierarchy(
       // Need to resolve the sys_id to table name
       if (!SYS_ID_PATTERN.test(String(parentValue))) break;
       const parentUrl = `${instanceUrl}/api/now/table/sys_db_object/${encodeURIComponent(String(parentValue))}`;
-      const parentResponse = await fetch(parentUrl, { method: "GET", headers });
-      if (!parentResponse.ok) break;
+      const parentResponse = await snFetch(parentUrl, { method: "GET", headers });
+      if (parentResponse.status !== 200) break;
 
       const parentData = await parentResponse.json();
       const parentName = String(parentData.result?.name || "").trim();
@@ -317,17 +316,12 @@ export async function getFormFields(
     sysparm_limit: "500",
   });
 
-  const dictResponse = await fetch(`${dictUrl}?${dictParams}`, {
+  const dictResponse = await snFetch(`${dictUrl}?${dictParams}`, {
     method: "GET",
     headers,
   });
 
-  if (!dictResponse.ok) {
-    const errorText = await dictResponse.text();
-    throw new Error(
-      `Failed to fetch form fields (${dictResponse.status}): ${errorText}`,
-    );
-  }
+  await expectStatus(dictResponse, [200], "list table fields");
 
   const dictData = await dictResponse.json();
   const dictRows = (dictData.result || []).filter(
@@ -372,12 +366,12 @@ export async function getFormFields(
       sysparm_limit: "500",
     });
 
-    const choiceResponse = await fetch(`${choiceUrl}?${choiceParams}`, {
+    const choiceResponse = await snFetch(`${choiceUrl}?${choiceParams}`, {
       method: "GET",
       headers,
     });
 
-    if (choiceResponse.ok) {
+    if (choiceResponse.status === 200) {
       const choiceData = await choiceResponse.json();
       const choiceRows = [...(choiceData.result || [])].sort(
         (a: Record<string, unknown>, b: Record<string, unknown>) =>
@@ -849,6 +843,7 @@ export async function discoverTickets(
   query: string;
   scanned: number;
   truncated: boolean;
+  hasMore: boolean;
 }> {
   const instanceUrl = getInstanceUrl();
   const headers = buildHeaders(accessToken, extraHeaders);
@@ -905,30 +900,26 @@ export async function discoverTickets(
     orderQuery =
       "ORDERBYpriority^ORDERBYimpact^ORDERBYopened_at^ORDERBYsys_id";
   }
-  const requestedLimit = Math.min(Math.max(options.limit ?? 25, 1), 100);
+  const requestedLimit = Math.max(options.limit ?? 25, 1);
   const needsChoiceVerification = Object.keys(resolvedChoices.requested).length > 0;
   const configuredScanLimit = Number.parseInt(
     process.env.SERVICENOW_DISCOVERY_SCAN_LIMIT || "",
     10,
   );
-  const maxCandidateRows = Math.max(
-    requestedLimit,
+  // Choice filters are verified after retrieval, so a search that matches
+  // almost nothing would otherwise read the whole task table.
+  const maxScannedRows =
     Number.isFinite(configuredScanLimit) && configuredScanLimit > 0
       ? configuredScanLimit
-      : 5000,
-  );
+      : 5000;
+  const pageSize = 100;
   const tickets: TicketSummary[] = [];
   let offset = 0;
   let truncated = false;
+  let hasMore = false;
 
-  while (tickets.length < requestedLimit) {
-    const pageSize = needsChoiceVerification
-      ? Math.min(100, maxCandidateRows - offset)
-      : requestedLimit;
-    if (pageSize <= 0) {
-      truncated = true;
-      break;
-    }
+  // One ticket more than requested tells whether further matches exist.
+  while (tickets.length <= requestedLimit) {
     const params = new URLSearchParams({
       sysparm_fields: TICKET_FIELDS,
       sysparm_display_value: "all",
@@ -937,37 +928,40 @@ export async function discoverTickets(
       sysparm_offset: String(offset),
       sysparm_query: [query, orderQuery].filter(Boolean).join("^"),
     });
-    const response = await fetch(`${instanceUrl}/api/now/table/task?${params}`, {
+    const response = await snFetch(`${instanceUrl}/api/now/table/task?${params}`, {
       method: "GET",
       headers,
     });
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`ServiceNow API error (${response.status}): ${errorText}`);
-    }
+    await expectStatus(response, [200], "search tickets");
     const data = await response.json();
     const rows = (data.result || []) as Array<Record<string, unknown>>;
     const summaries = rows.map((row) => toTicketSummary(row, instanceUrl));
     tickets.push(
       ...summaries.filter(
-          (ticket) =>
-            !needsChoiceVerification ||
-            matchesChoiceFilters(ticket, resolvedChoices.requested),
-        ),
+        (ticket) =>
+          !needsChoiceVerification ||
+          matchesChoiceFilters(ticket, resolvedChoices.requested),
+      ),
     );
     offset += rows.length;
     if (rows.length < pageSize) break;
-    if (needsChoiceVerification && offset >= maxCandidateRows) {
+    if (
+      needsChoiceVerification &&
+      tickets.length <= requestedLimit &&
+      offset >= maxScannedRows
+    ) {
       truncated = true;
       break;
     }
   }
+  if (tickets.length > requestedLimit) hasMore = true;
 
   return {
     tickets: tickets.slice(0, requestedLimit),
     query,
     scanned: offset,
     truncated,
+    hasMore: hasMore || truncated,
   };
 }
 
@@ -1007,11 +1001,8 @@ export async function getRecord(
     url = `${instanceUrl}/api/now/table/${tablePath(validatedTable)}?${params}`;
   }
 
-  const response = await fetch(url, { method: "GET", headers });
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`ServiceNow API error (${response.status}): ${errorText}`);
-  }
+  const response = await snFetch(url, { method: "GET", headers });
+  await expectStatus(response, [200], "get record");
 
   const data = await response.json();
   const record = Array.isArray(data.result) ? data.result[0] : data.result;
@@ -1047,7 +1038,7 @@ export async function getRecordWithTaskFallback(
   } catch (error) {
     if (
       preferredTable === "task" ||
-      !/ServiceNow API error \(403\)/.test(String(error))
+      !(error instanceof ServiceNowApiError && error.status === 403)
     ) {
       throw error;
     }
@@ -1080,14 +1071,11 @@ export async function getCurrentUser(
     sysparm_fields: "sys_id,user_name,email",
     sysparm_limit: "1",
   });
-  const response = await fetch(
+  const response = await snFetch(
     `${getInstanceUrl()}/api/now/table/sys_user?${params}`,
     { method: "GET", headers: buildHeaders(accessToken, extraHeaders) },
   );
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`ServiceNow API error (${response.status}): ${errorText}`);
-  }
+  await expectStatus(response, [200], "look up the current user");
   const data = await response.json();
   const user = Array.isArray(data.result) ? data.result[0] : undefined;
   if (!user?.sys_id) {
@@ -1124,7 +1112,7 @@ export async function sendVirtualAgentMessage(
   extraHeaders: Record<string, string> = {},
   messageToken?: string,
 ): Promise<Record<string, unknown> | null> {
-  const response = await fetch(
+  const response = await snFetch(
     `${getInstanceUrl()}/api/sn_va_as_service/bot/integration`,
     {
       method: "POST",
@@ -1135,12 +1123,7 @@ export async function sendVirtualAgentMessage(
       body: JSON.stringify(request),
     },
   );
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(
-      `ServiceNow Virtual Agent API error (${response.status}): ${errorText}`,
-    );
-  }
+  await expectStatus(response, [200, 201], "send message to Otto");
   const data = (await response.json().catch(() => null)) as Record<
     string,
     unknown
@@ -1169,16 +1152,13 @@ export async function updateRecord(
   const validatedSysId = validateSysId(sysId);
   const url = `${instanceUrl}/api/now/table/${tablePath(validatedTable)}/${validatedSysId}?sysparm_display_value=all`;
 
-  const response = await fetch(url, {
+  const response = await snFetch(url, {
     method: "PATCH",
     headers,
     body: JSON.stringify(data),
   });
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`ServiceNow API error (${response.status}): ${errorText}`);
-  }
+  await expectStatus(response, [200], "update record");
 
   const result = await response.json();
   return toTicketRecord(validatedTable, result.result as Record<string, unknown>);
@@ -1206,11 +1186,9 @@ export async function getActivity(
     sysparm_limit: "200",
   });
 
-  const response = await fetch(`${url}?${params}`, { method: "GET", headers });
-  if (!response.ok) {
-    // Activity is best-effort; a failure here shouldn't break the panel.
-    return [];
-  }
+  const response = await snFetch(`${url}?${params}`, { method: "GET", headers });
+  // Activity is best-effort; a failure here shouldn't break the panel.
+  if (response.status !== 200) return [];
 
   const data = await response.json();
   return (data.result || []).map(
@@ -1240,11 +1218,11 @@ export async function getAttachments(
     sysparm_display_value: "true",
     sysparm_limit: "100",
   });
-  const response = await fetch(
+  const response = await snFetch(
     `${instanceUrl}/api/now/table/sys_attachment?${params}`,
     { method: "GET", headers: buildHeaders(accessToken, extraHeaders) },
   );
-  if (!response.ok) return [];
+  if (response.status !== 200) return [];
   const data = await response.json();
   return (data.result || []).map(
     (row: Record<string, unknown>): TicketAttachment => ({
@@ -1281,7 +1259,7 @@ export async function uploadAttachment(
     table_sys_id: validatedSysId,
     file_name: fileName,
   });
-  const response = await fetch(
+  const response = await snFetch(
     `${instanceUrl}/api/now/attachment/file?${params}`,
     {
       method: "POST",
@@ -1294,10 +1272,7 @@ export async function uploadAttachment(
       body: fileData,
     },
   );
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Attachment upload failed (${response.status}): ${errorText}`);
-  }
+  await expectStatus(response, [200, 201], "upload attachment");
   const data = await response.json();
   const row = data.result || {};
   return {
@@ -1327,7 +1302,7 @@ export async function deleteAttachment(
     accessToken,
     extraHeaders,
   );
-  const response = await fetch(
+  const response = await snFetch(
     `${instanceUrl}/api/now/attachment/${validatedAttachmentSysId}`,
     {
       method: "DELETE",
@@ -1338,10 +1313,7 @@ export async function deleteAttachment(
       },
     },
   );
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Attachment deletion failed (${response.status}): ${errorText}`);
-  }
+  await expectStatus(response, [200, 204], "delete attachment");
 }
 
 async function assertAttachmentBelongsToTicket(
