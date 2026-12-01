@@ -1,0 +1,48 @@
+{
+  "slug": "add_comment",
+  "name": "Add comment",
+  "description": "Adds a comment or a work note to a ServiceNow ticket. Comments are visible to the caller, work notes only to the support team.",
+  "nativeActionType": "NONE",
+  "kind": "change",
+  "requiresConfirmation": true,
+  "inputFields": [
+    {
+      "slug": "ticket",
+      "label": "Ticket",
+      "description": "Ticket number or sys_id, e.g. \"INC0010023\".",
+      "placeholder": "INC0010023",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "type",
+      "label": "Type",
+      "description": "\"Comment\" is visible to the person who raised the ticket, \"Work note\" is internal. Use work note unless the user asks to tell the caller something.",
+      "placeholder": null,
+      "type": "SELECT",
+      "required": true,
+      "options": [
+        {
+          "label": "Comment",
+          "value": "comment"
+        },
+        {
+          "label": "Work note",
+          "value": "work_note"
+        }
+      ],
+      "allowMultiSelect": false
+    },
+    {
+      "slug": "text",
+      "label": "Text",
+      "description": "Text of the comment or work note.",
+      "placeholder": null,
+      "type": "MULTI_LINE_TEXT",
+      "required": true
+    }
+  ],
+  "activeLabel": "Adding comment",
+  "doneLabel": "Added comment",
+  "failedLabel": "Failed to add comment"
+}

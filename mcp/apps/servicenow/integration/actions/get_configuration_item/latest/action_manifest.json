@@ -1,0 +1,29 @@
+{
+  "slug": "get_configuration_item",
+  "name": "Get configuration item",
+  "description": "Gets one configuration item from the CMDB with all fields of its class, its relationships to other configuration items in both directions, and the open tickets that affect it.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "configurationItem",
+      "label": "Configuration item",
+      "description": "Exact name or sys_id of the configuration item, e.g. \"sap-prod-01\". Use \"Search configuration items\" first if the exact name is not known.",
+      "placeholder": "sap-prod-01",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "ciClass",
+      "label": "Class",
+      "description": "Table name of the configuration item class, e.g. \"cmdb_ci_server\" or \"cmdb_ci_appl\". Includes its subclasses. Set it only when several items of different classes share the name.",
+      "placeholder": "cmdb_ci_server",
+      "type": "TEXT",
+      "required": false
+    }
+  ],
+  "activeLabel": "Getting configuration item",
+  "doneLabel": "Got configuration item",
+  "failedLabel": "Failed to get configuration item"
+}

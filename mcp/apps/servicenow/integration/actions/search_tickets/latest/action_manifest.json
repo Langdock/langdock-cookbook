@@ -1,0 +1,283 @@
+{
+  "slug": "search_tickets",
+  "name": "Search tickets",
+  "description": "Finds ServiceNow tickets of every type (incidents, requests, changes, problems, tasks) without needing a table name. All filters are combined with AND. Returns a summary per ticket; use \"Get ticket\" for the full ticket with comments. For more results, pass `nextCursor` back as `cursor`; stop when it is null or absent.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "shortDescription",
+      "label": "Short description",
+      "description": "Text contained in the ticket's short description, e.g. \"VPN\". Leave empty to filter by other fields only.",
+      "placeholder": "VPN",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "state",
+      "label": "State",
+      "description": "Filters by ticket state.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"State labels or stored values, e.g. [\\\"In Progress\\\"] or [\\\"New\\\", \\\"On Hold\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "priority",
+      "label": "Priority",
+      "description": "Filters by priority.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Priority labels or stored values, e.g. [\\\"1 - Critical\\\"] or [\\\"1\\\", \\\"2\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "impact",
+      "label": "Impact",
+      "description": "Filters by impact.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Impact labels or stored values, e.g. [\\\"1 - High\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "urgency",
+      "label": "Urgency",
+      "description": "Filters by urgency.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Urgency labels or stored values, e.g. [\\\"2 - Medium\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "severity",
+      "label": "Severity",
+      "description": "Filters by severity.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Severity labels or stored values, e.g. [\\\"1 - High\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "category",
+      "label": "Category",
+      "description": "Filters by category.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Category stored values, e.g. [\\\"network\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "relatedUser",
+      "label": "Related user",
+      "description": "Filters by the person. Matches tickets where the person is the caller, the opener, or the assignee. Use it when the request says tickets for or involving a person without naming the role.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Full names of the person as shown in ServiceNow, e.g. [\\\"Beth Anglin\\\"]. A ticket matches when it has any of them.\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "caller",
+      "label": "Caller",
+      "description": "Filters by the caller. Use it only when the request explicitly asks for the caller or requester, otherwise use relatedUser.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Full names of the caller as shown in ServiceNow, e.g. [\\\"Beth Anglin\\\"]. A ticket matches when it has any of them.\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "assignedTo",
+      "label": "Assigned to",
+      "description": "Filters by the assignee. Use it only when the request explicitly asks who a ticket is assigned to, otherwise use relatedUser.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Full names of the assignee, e.g. [\\\"Beth Anglin\\\"]. Use [\\\"me\\\"] for the signed-in ServiceNow user, which returns only active tickets unless state or active is set. \\\"me\\\" cannot be combined with names.\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "openedBy",
+      "label": "Opened by",
+      "description": "Filters by the person who opened the ticket. Use it only when the request explicitly asks who opened or created the ticket, otherwise use relatedUser.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Full names of the person who opened the ticket as shown in ServiceNow, e.g. [\\\"Beth Anglin\\\"]. A ticket matches when it has any of them.\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "assignmentGroup",
+      "label": "Assignment group",
+      "description": "Filters by the responsible team, not a person.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Exact names of the assignment group, e.g. [\\\"Service Desk\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "configurationItem",
+      "label": "Configuration item",
+      "description": "Filters by the affected configuration item.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Exact names of the configuration item, e.g. [\\\"SAP ERP\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "active",
+      "label": "Active",
+      "description": "Whether the ticket is still open. \"Active\" returns open tickets, \"Inactive\" closed or cancelled ones. Defaults to any.",
+      "placeholder": null,
+      "type": "SELECT",
+      "required": false,
+      "options": [
+        {
+          "label": "Any",
+          "value": "any"
+        },
+        {
+          "label": "Active",
+          "value": "active"
+        },
+        {
+          "label": "Inactive",
+          "value": "inactive"
+        }
+      ],
+      "allowMultiSelect": false
+    },
+    {
+      "slug": "openedAfter",
+      "label": "Opened after",
+      "description": "Returns tickets opened at or after this time. Format YYYY-MM-DD or YYYY-MM-DD HH:mm:ss, e.g. \"2026-03-01\", read in the ServiceNow user's time zone. A date without a time covers the whole day.",
+      "placeholder": "2026-03-01",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "openedBefore",
+      "label": "Opened before",
+      "description": "Returns tickets opened at or before this time. Format YYYY-MM-DD or YYYY-MM-DD HH:mm:ss, e.g. \"2026-03-01\", read in the ServiceNow user's time zone. A date without a time covers the whole day.",
+      "placeholder": "2026-03-01",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "updatedAfter",
+      "label": "Updated after",
+      "description": "Returns tickets last updated at or after this time. Format YYYY-MM-DD or YYYY-MM-DD HH:mm:ss, e.g. \"2026-03-01\", read in the ServiceNow user's time zone. A date without a time covers the whole day.",
+      "placeholder": "2026-03-01",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "updatedBefore",
+      "label": "Updated before",
+      "description": "Returns tickets last updated at or before this time. Format YYYY-MM-DD or YYYY-MM-DD HH:mm:ss, e.g. \"2026-03-01\", read in the ServiceNow user's time zone. A date without a time covers the whole day.",
+      "placeholder": "2026-03-01",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "closedAfter",
+      "label": "Closed after",
+      "description": "Returns tickets closed at or after this time. Format YYYY-MM-DD or YYYY-MM-DD HH:mm:ss, e.g. \"2026-03-01\", read in the ServiceNow user's time zone. A date without a time covers the whole day.",
+      "placeholder": "2026-03-01",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "closedBefore",
+      "label": "Closed before",
+      "description": "Returns tickets closed at or before this time. Format YYYY-MM-DD or YYYY-MM-DD HH:mm:ss, e.g. \"2026-03-01\", read in the ServiceNow user's time zone. A date without a time covers the whole day.",
+      "placeholder": "2026-03-01",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "additionalFilters",
+      "label": "Additional filters",
+      "description": "Exact-match filters on other fields of the task table. Use \"List table fields\" with table \"task\" to find field names.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"object\",\"description\":\"Exact-match filters keyed by ServiceNow field name, e.g. {\\\"subcategory\\\": \\\"email\\\"}. A list of values matches any of them. Encoded queries are not accepted.\",\"additionalProperties\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1}]}}"
+    },
+    {
+      "slug": "sortBy",
+      "label": "Sort by",
+      "description": "Field to sort by. Defaults to triage order: priority, then impact, then oldest opened.",
+      "placeholder": null,
+      "type": "SELECT",
+      "required": false,
+      "options": [
+        {
+          "label": "Priority",
+          "value": "priority"
+        },
+        {
+          "label": "Severity",
+          "value": "severity"
+        },
+        {
+          "label": "Impact",
+          "value": "impact"
+        },
+        {
+          "label": "Urgency",
+          "value": "urgency"
+        },
+        {
+          "label": "State",
+          "value": "state"
+        },
+        {
+          "label": "Opened at",
+          "value": "openedAt"
+        },
+        {
+          "label": "Updated at",
+          "value": "updatedAt"
+        }
+      ],
+      "allowMultiSelect": false
+    },
+    {
+      "slug": "sortDirection",
+      "label": "Sort direction",
+      "description": "Sort direction. Defaults to ascending for ranking fields and descending for dates.",
+      "placeholder": null,
+      "type": "SELECT",
+      "required": false,
+      "options": [
+        {
+          "label": "Ascending",
+          "value": "asc"
+        },
+        {
+          "label": "Descending",
+          "value": "desc"
+        }
+      ],
+      "allowMultiSelect": false
+    },
+    {
+      "slug": "limit",
+      "label": "Limit",
+      "description": "Maximum number of tickets to return in one call. Defaults to 25, at most 100.",
+      "placeholder": "25",
+      "type": "NUMBER",
+      "required": false
+    },
+    {
+      "slug": "cursor",
+      "label": "Cursor",
+      "description": "Omit for the first call. For more results, copy `nextCursor` from the last response unchanged and keep the same filters and sort. Never ask the user for a cursor or make one up.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    }
+  ],
+  "activeLabel": "Searching tickets",
+  "doneLabel": "Searched tickets",
+  "failedLabel": "Failed to search tickets"
+}

@@ -1,0 +1,37 @@
+{
+  "slug": "list_configuration_item_classes",
+  "name": "List configuration item classes",
+  "description": "Lists the configuration item classes of the CMDB with their table name and label. Use it to find the class to pass to \"Search configuration items\". For more results, pass `nextCursor` back as `cursor`; stop when it is null or absent.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "search",
+      "label": "Search text",
+      "description": "Text contained in the class label or table name, e.g. \"server\" or \"database\". Leave empty to list all classes.",
+      "placeholder": "server",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "limit",
+      "label": "Limit",
+      "description": "Maximum number of classes to return in one call. Defaults to 100, at most 250.",
+      "placeholder": "100",
+      "type": "NUMBER",
+      "required": false
+    },
+    {
+      "slug": "cursor",
+      "label": "Cursor",
+      "description": "Omit for the first call. For more results, copy `nextCursor` from the last response unchanged and keep the same filters and sort. Never ask the user for a cursor or make one up.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    }
+  ],
+  "activeLabel": "Listing configuration item classes",
+  "doneLabel": "Listed configuration item classes",
+  "failedLabel": "Failed to list configuration item classes"
+}

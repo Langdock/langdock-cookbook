@@ -1,0 +1,68 @@
+{
+  "slug": "search_business_capabilities",
+  "name": "Search business capabilities",
+  "description": "Finds business capabilities with their parent capability, hierarchy level, and the number of business applications related to each. Use it to find capabilities that no application supports or that many applications overlap on. For more results, pass `nextCursor` back as `cursor`; stop when it is null or absent.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "search",
+      "label": "Search text",
+      "description": "Text contained in the capability name, e.g. \"billing\". Leave empty to list all capabilities.",
+      "placeholder": "billing",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "parent",
+      "label": "Parent capability",
+      "description": "Name or sys_id of the parent capability, to return only its direct children, e.g. \"Customer Management\". Partial names match.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "applicationCoverage",
+      "label": "Application coverage",
+      "description": "Filters by whether business applications are related to the capability. Use \"Without applications\" to find gaps. Defaults to any.",
+      "placeholder": null,
+      "type": "SELECT",
+      "required": false,
+      "options": [
+        {
+          "label": "Any",
+          "value": "any"
+        },
+        {
+          "label": "With applications",
+          "value": "with_applications"
+        },
+        {
+          "label": "Without applications",
+          "value": "without_applications"
+        }
+      ],
+      "allowMultiSelect": false
+    },
+    {
+      "slug": "limit",
+      "label": "Limit",
+      "description": "Maximum number of capabilities to return in one call. Defaults to 50, at most 250.",
+      "placeholder": "50",
+      "type": "NUMBER",
+      "required": false
+    },
+    {
+      "slug": "cursor",
+      "label": "Cursor",
+      "description": "Omit for the first call. For more results, copy `nextCursor` from the last response unchanged and keep the same filters and sort. Never ask the user for a cursor or make one up.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    }
+  ],
+  "activeLabel": "Searching business capabilities",
+  "doneLabel": "Searched business capabilities",
+  "failedLabel": "Failed to search business capabilities"
+}

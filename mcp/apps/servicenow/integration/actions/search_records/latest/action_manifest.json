@@ -1,0 +1,100 @@
+{
+  "slug": "search_records",
+  "name": "Search records",
+  "description": "Finds records in any ServiceNow table by field values, for example users, groups, locations, or relationship types. Use \"Search tickets\", \"Search configuration items\" or \"Search business applications\" for those record types. All filters are combined with AND. For more results, pass `nextCursor` back as `cursor`; stop when it is null or absent.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "table",
+      "label": "Table",
+      "description": "ServiceNow table name, e.g. \"incident\", \"change_request\", \"sc_req_item\", or \"sys_user\".",
+      "placeholder": "incident",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "filters",
+      "label": "Filters",
+      "description": "Exact-match filters. Use \"List table fields\" to find field names and stored values.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"object\",\"description\":\"Exact-match filters keyed by field name, e.g. {\\\"active\\\": \\\"true\\\", \\\"department.name\\\": \\\"Finance\\\"}. Choice fields take the stored value, reference fields the sys_id, or use a dot-walked field such as \\\"manager.name\\\". A list of values matches any of them. Encoded queries are not accepted.\",\"additionalProperties\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1}]}}"
+    },
+    {
+      "slug": "contains",
+      "label": "Contains",
+      "description": "Partial-text filters.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"object\",\"description\":\"Text that a field must contain, keyed by field name, e.g. {\\\"name\\\": \\\"smith\\\", \\\"email\\\": \\\"@acme.com\\\"}.\",\"additionalProperties\":{\"type\":\"string\"}}"
+    },
+    {
+      "slug": "emptyFields",
+      "label": "Empty fields",
+      "description": "Returns only records where these fields are empty.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Field names that must be empty, e.g. [\\\"manager\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "fields",
+      "label": "Fields",
+      "description": "Fields to return per record. Leave empty for number, name, short description, class and last update, where the table has them.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Field names, e.g. [\\\"name\\\", \\\"email\\\", \\\"manager\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    },
+    {
+      "slug": "sortBy",
+      "label": "Sort by",
+      "description": "Field name to sort by, e.g. \"name\" or \"sys_updated_on\". Leave empty for no particular order.",
+      "placeholder": "name",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "sortDirection",
+      "label": "Sort direction",
+      "description": "Sort direction. Defaults to ascending.",
+      "placeholder": null,
+      "type": "SELECT",
+      "required": false,
+      "options": [
+        {
+          "label": "Ascending",
+          "value": "asc"
+        },
+        {
+          "label": "Descending",
+          "value": "desc"
+        }
+      ],
+      "allowMultiSelect": false
+    },
+    {
+      "slug": "limit",
+      "label": "Limit",
+      "description": "Maximum number of records to return in one call. Defaults to 25, at most 100.",
+      "placeholder": "25",
+      "type": "NUMBER",
+      "required": false
+    },
+    {
+      "slug": "cursor",
+      "label": "Cursor",
+      "description": "Omit for the first call. For more results, copy `nextCursor` from the last response unchanged and keep the same filters and sort. Never ask the user for a cursor or make one up.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    }
+  ],
+  "activeLabel": "Searching records",
+  "doneLabel": "Searched records",
+  "failedLabel": "Failed to search records"
+}

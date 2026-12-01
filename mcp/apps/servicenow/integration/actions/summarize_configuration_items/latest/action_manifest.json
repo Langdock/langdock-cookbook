@@ -1,0 +1,152 @@
+{
+  "slug": "summarize_configuration_items",
+  "name": "Summarize configuration items",
+  "description": "Counts the configuration items in the CMDB and breaks the count down by one or more attributes. Use it for questions such as \"how many servers are operational?\" or \"which support group has the most items?\". The filters narrow the items before counting.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "groupBy",
+      "label": "Group by",
+      "description": "Attributes to break the count down by, one breakdown per attribute. Defaults to class and operational status.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Attributes to break the count down by, e.g. [\\\"ciClass\\\", \\\"supportGroup\\\"].\",\"items\":{\"type\":\"string\",\"enum\":[\"ciClass\",\"operationalStatus\",\"installStatus\",\"ownedBy\",\"managedBy\",\"assignedTo\",\"supportGroup\",\"location\",\"company\",\"manufacturer\",\"model\"]},\"minItems\":1}"
+    },
+    {
+      "slug": "search",
+      "label": "Search text",
+      "description": "Text contained in the name or FQDN, or the exact IP address, serial number, or asset tag, e.g. \"sap-prod\" or \"10.0.4.17\". Leave empty to filter by attributes only.",
+      "placeholder": "sap-prod",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "ciClass",
+      "label": "Class",
+      "description": "Table name of the configuration item class, e.g. \"cmdb_ci_server\" or \"cmdb_ci_appl\". Includes its subclasses. Use \"List configuration item classes\" to find it. Leave empty to search all classes.",
+      "placeholder": "cmdb_ci_server",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "operationalStatus",
+      "label": "Operational status",
+      "description": "Operational status, as the label or stored value, e.g. \"Operational\" or \"Retired\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "installStatus",
+      "label": "Install status",
+      "description": "Install status, as the label or stored value, e.g. \"Installed\" or \"Retired\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "ownedBy",
+      "label": "Owned by",
+      "description": "Full name of the owner, e.g. \"Beth Anglin\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "managedBy",
+      "label": "Managed by",
+      "description": "Full name of the person who manages the item, e.g. \"Fred Luddy\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "assignedTo",
+      "label": "Assigned to",
+      "description": "Full name of the person the item is assigned to, e.g. \"Beth Anglin\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "supportGroup",
+      "label": "Support group",
+      "description": "Name of the support group, e.g. \"Network\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "location",
+      "label": "Location",
+      "description": "Name of the location, e.g. \"Berlin\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "company",
+      "label": "Company",
+      "description": "Name of the company, e.g. \"ACME Germany\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "manufacturer",
+      "label": "Manufacturer",
+      "description": "Name of the manufacturer, e.g. \"Dell\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "model",
+      "label": "Model",
+      "description": "Name of the model, e.g. \"PowerEdge R740\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "missing",
+      "label": "Missing attributes",
+      "description": "Returns only items where these attributes are empty, for data quality checks such as items without an owner.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Attributes that must be empty, e.g. [\\\"ownedBy\\\", \\\"supportGroup\\\"].\",\"items\":{\"type\":\"string\",\"enum\":[\"ownedBy\",\"managedBy\",\"assignedTo\",\"supportGroup\",\"location\",\"company\",\"manufacturer\",\"model\"]},\"minItems\":1}"
+    },
+    {
+      "slug": "updatedAfter",
+      "label": "Updated after",
+      "description": "Returns items last updated at or after this time. Format YYYY-MM-DD or YYYY-MM-DD HH:mm:ss, e.g. \"2026-03-01\", read in the ServiceNow user's time zone. A date without a time covers the whole day.",
+      "placeholder": "2026-03-01",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "updatedBefore",
+      "label": "Updated before",
+      "description": "Returns items last updated at or before this time. Format YYYY-MM-DD or YYYY-MM-DD HH:mm:ss, e.g. \"2026-03-01\", read in the ServiceNow user's time zone. A date without a time covers the whole day.",
+      "placeholder": "2026-03-01",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "additionalFilters",
+      "label": "Additional filters",
+      "description": "Exact-match filters on other fields of the class. Use \"List table fields\" with the class as table to find field names and stored values.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"object\",\"description\":\"Exact-match filters keyed by ServiceNow field name, e.g. {\\\"environment\\\": \\\"production\\\"} or {\\\"os\\\": \\\"Linux Red Hat\\\"}. A list of values matches any of them. Encoded queries are not accepted.\",\"additionalProperties\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1}]}}"
+    }
+  ],
+  "activeLabel": "Summarizing configuration items",
+  "doneLabel": "Summarized configuration items",
+  "failedLabel": "Failed to summarize configuration items"
+}

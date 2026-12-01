@@ -1,0 +1,142 @@
+{
+  "slug": "summarize_application_portfolio",
+  "name": "Summarize application portfolio",
+  "description": "Counts the business applications in the portfolio and breaks the count down by one or more attributes. Use it for questions such as \"how many applications are end of life?\" or \"which business unit owns the most applications?\". The filters narrow the portfolio before counting.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "groupBy",
+      "label": "Group by",
+      "description": "Attributes to break the count down by, one breakdown per attribute. Defaults to lifecycle stage and business criticality.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Attributes to break the count down by, e.g. [\\\"lifecycleStage\\\", \\\"businessUnit\\\"].\",\"items\":{\"type\":\"string\",\"enum\":[\"lifecycleStage\",\"lifecycleStatus\",\"installStatus\",\"businessCriticality\",\"businessUnit\",\"department\",\"businessOwner\",\"itOwner\",\"vendor\",\"applicationType\",\"architectureType\",\"installType\",\"platform\"]},\"minItems\":1}"
+    },
+    {
+      "slug": "search",
+      "label": "Search text",
+      "description": "Text contained in the application name or description, or the exact application number, e.g. \"payroll\" or \"APM0001234\". Leave empty to filter by attributes only.",
+      "placeholder": "payroll",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "capability",
+      "label": "Business capability",
+      "description": "Name or sys_id of a business capability, e.g. \"Order Management\". Only applications related to it are returned. Partial names match.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "lifecycleStage",
+      "label": "Lifecycle stage",
+      "description": "Lifecycle stage, as the label or stored value, e.g. \"Operational\" or \"End of Life\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "lifecycleStatus",
+      "label": "Lifecycle status",
+      "description": "Status within the lifecycle stage, as the label or stored value, e.g. \"In Use\" or \"Retired\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "installStatus",
+      "label": "Install status",
+      "description": "Install status, as the label or stored value, e.g. \"Installed\" or \"Retired\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "businessCriticality",
+      "label": "Business criticality",
+      "description": "Business criticality, as the label or stored value, e.g. \"1 - most critical\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "businessUnit",
+      "label": "Business unit",
+      "description": "Name of the owning business unit, e.g. \"Finance\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "department",
+      "label": "Department",
+      "description": "Name of the owning department, e.g. \"Sales\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "businessOwner",
+      "label": "Business owner",
+      "description": "Full name of the business owner, e.g. \"Beth Anglin\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "itOwner",
+      "label": "IT owner",
+      "description": "Full name of the IT application owner, e.g. \"Fred Luddy\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "vendor",
+      "label": "Vendor",
+      "description": "Name of the vendor, e.g. \"SAP\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "applicationType",
+      "label": "Application type",
+      "description": "Application type, as the label or stored value, e.g. \"COTS\" or \"Homegrown\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "architectureType",
+      "label": "Architecture type",
+      "description": "Architecture type, as the label or stored value, e.g. \"Web Based\" or \"Client Server\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "installType",
+      "label": "Install type",
+      "description": "Install type, as the label or stored value, e.g. \"Cloud\" or \"On Premise\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "platform",
+      "label": "Platform",
+      "description": "Platform the application runs on, e.g. \"Java\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    }
+  ],
+  "activeLabel": "Summarizing application portfolio",
+  "doneLabel": "Summarized application portfolio",
+  "failedLabel": "Failed to summarize application portfolio"
+}

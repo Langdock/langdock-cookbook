@@ -1,0 +1,38 @@
+{
+  "slug": "get_ticket",
+  "name": "Get ticket",
+  "description": "Gets one ServiceNow ticket by number: its main fields, the 20 most recent comments and work notes, and its attachments.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "ticket",
+      "label": "Ticket",
+      "description": "Ticket number or sys_id, e.g. \"INC0010023\".",
+      "placeholder": "INC0010023",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "table",
+      "label": "Table",
+      "description": "Table of the ticket, e.g. \"incident\". Leave empty: the ticket type is detected from the number. Set it only when the lookup fails with a permission error.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "includeFields",
+      "label": "Include fields",
+      "description": "Further fields to return besides the main ones. Use \"List table fields\" to find field names.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Field names, e.g. [\\\"business_service\\\", \\\"u_cost_center\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    }
+  ],
+  "activeLabel": "Getting ticket",
+  "doneLabel": "Got ticket",
+  "failedLabel": "Failed to get ticket"
+}

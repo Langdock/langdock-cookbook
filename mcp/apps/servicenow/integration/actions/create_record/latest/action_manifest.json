@@ -1,0 +1,30 @@
+{
+  "slug": "create_record",
+  "name": "Create record",
+  "description": "Creates a record in a ServiceNow table, for example a new incident.",
+  "nativeActionType": "NONE",
+  "kind": "change",
+  "requiresConfirmation": true,
+  "inputFields": [
+    {
+      "slug": "table",
+      "label": "Table",
+      "description": "ServiceNow table name, e.g. \"incident\", \"change_request\", \"sc_req_item\", or \"sys_user\".",
+      "placeholder": "incident",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "fields",
+      "label": "Fields",
+      "description": "Field values of the new record. Use \"List table fields\" to find field names, required fields, and stored values.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": true,
+      "jsonSchema": "{\"type\":\"object\",\"description\":\"Field values keyed by field name, e.g. {\\\"short_description\\\": \\\"VPN not connecting\\\", \\\"urgency\\\": \\\"2\\\"}. Choice fields take the stored value, reference fields the sys_id of the referenced record.\",\"additionalProperties\":{\"type\":[\"string\",\"number\",\"boolean\"]}}"
+    }
+  ],
+  "activeLabel": "Creating record",
+  "doneLabel": "Created record",
+  "failedLabel": "Failed to create record"
+}

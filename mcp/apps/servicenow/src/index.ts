@@ -7,8 +7,8 @@ import express from "express";
 import type { Request, Response } from "express";
 import crypto from "node:crypto";
 
-import { registerApmTools } from "./apm/tools.js";
-import { registerItsmTools } from "./itsm/index.js";
+import { registerActionTools } from "./actions/runner.js";
+import { registerItsmAppTools } from "./itsm/app.js";
 import { getEnabledModules } from "./modules.js";
 import {
   ServiceNowOAuthProvider,
@@ -184,10 +184,10 @@ function createMcpServer(
     version: "1.0.0",
   });
 
-  // Each module registers its own tools and resources and shares nothing but
-  // the ServiceNow connection.
-  if (enabledModules.has("itsm")) registerItsmTools(server, token, customHeaders);
-  if (enabledModules.has("apm")) registerApmTools(server, token, customHeaders);
+  // Data tools run the integration's action code; only the tools that render
+  // an app are implemented here.
+  registerActionTools(server, token, customHeaders, enabledModules);
+  if (enabledModules.has("itsm")) registerItsmAppTools(server, token, customHeaders);
 
   return server;
 }

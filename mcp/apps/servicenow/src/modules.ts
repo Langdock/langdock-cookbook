@@ -2,7 +2,7 @@
  * Functional modules of the ServiceNow server. Each one lives in its own
  * folder under `src/` and registers its own tools.
  */
-export const MODULES = ["itsm", "apm"] as const;
+export const MODULES = ["itsm", "cmdb", "apm"] as const;
 export type ModuleName = (typeof MODULES)[number];
 
 /**

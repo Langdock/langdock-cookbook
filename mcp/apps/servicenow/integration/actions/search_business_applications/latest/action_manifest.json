@@ -1,0 +1,195 @@
+{
+  "slug": "search_business_applications",
+  "name": "Search business applications",
+  "description": "Finds business applications in the ServiceNow application portfolio by name, lifecycle, criticality, ownership, technology, or the business capability they support. All filters are combined with AND. Use \"Summarize application portfolio\" for counts instead of counting results. For more results, pass `nextCursor` back as `cursor`; stop when it is null or absent.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "search",
+      "label": "Search text",
+      "description": "Text contained in the application name or description, or the exact application number, e.g. \"payroll\" or \"APM0001234\". Leave empty to filter by attributes only.",
+      "placeholder": "payroll",
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "capability",
+      "label": "Business capability",
+      "description": "Name or sys_id of a business capability, e.g. \"Order Management\". Only applications related to it are returned. Partial names match.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "lifecycleStage",
+      "label": "Lifecycle stage",
+      "description": "Lifecycle stage, as the label or stored value, e.g. \"Operational\" or \"End of Life\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "lifecycleStatus",
+      "label": "Lifecycle status",
+      "description": "Status within the lifecycle stage, as the label or stored value, e.g. \"In Use\" or \"Retired\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "installStatus",
+      "label": "Install status",
+      "description": "Install status, as the label or stored value, e.g. \"Installed\" or \"Retired\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "businessCriticality",
+      "label": "Business criticality",
+      "description": "Business criticality, as the label or stored value, e.g. \"1 - most critical\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "businessUnit",
+      "label": "Business unit",
+      "description": "Name of the owning business unit, e.g. \"Finance\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "department",
+      "label": "Department",
+      "description": "Name of the owning department, e.g. \"Sales\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "businessOwner",
+      "label": "Business owner",
+      "description": "Full name of the business owner, e.g. \"Beth Anglin\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "itOwner",
+      "label": "IT owner",
+      "description": "Full name of the IT application owner, e.g. \"Fred Luddy\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "vendor",
+      "label": "Vendor",
+      "description": "Name of the vendor, e.g. \"SAP\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "applicationType",
+      "label": "Application type",
+      "description": "Application type, as the label or stored value, e.g. \"COTS\" or \"Homegrown\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "architectureType",
+      "label": "Architecture type",
+      "description": "Architecture type, as the label or stored value, e.g. \"Web Based\" or \"Client Server\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "installType",
+      "label": "Install type",
+      "description": "Install type, as the label or stored value, e.g. \"Cloud\" or \"On Premise\". Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "platform",
+      "label": "Platform",
+      "description": "Platform the application runs on, e.g. \"Java\". Partial names match. Leave empty to not filter by it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    },
+    {
+      "slug": "sortBy",
+      "label": "Sort by",
+      "description": "Attribute to sort by. Defaults to name.",
+      "placeholder": null,
+      "type": "SELECT",
+      "required": false,
+      "options": [
+        {
+          "label": "Name",
+          "value": "name"
+        },
+        {
+          "label": "Last updated",
+          "value": "updated"
+        },
+        {
+          "label": "Business criticality",
+          "value": "businessCriticality"
+        },
+        {
+          "label": "Lifecycle stage",
+          "value": "lifecycleStage"
+        }
+      ],
+      "allowMultiSelect": false
+    },
+    {
+      "slug": "sortDirection",
+      "label": "Sort direction",
+      "description": "Sort direction. Defaults to ascending. Use descending with sort by \"Last updated\" for the most recently changed applications.",
+      "placeholder": null,
+      "type": "SELECT",
+      "required": false,
+      "options": [
+        {
+          "label": "Ascending",
+          "value": "asc"
+        },
+        {
+          "label": "Descending",
+          "value": "desc"
+        }
+      ],
+      "allowMultiSelect": false
+    },
+    {
+      "slug": "limit",
+      "label": "Limit",
+      "description": "Maximum number of applications to return in one call. Defaults to 25, at most 100.",
+      "placeholder": "25",
+      "type": "NUMBER",
+      "required": false
+    },
+    {
+      "slug": "cursor",
+      "label": "Cursor",
+      "description": "Omit for the first call. For more results, copy `nextCursor` from the last response unchanged and keep the same filters and sort. Never ask the user for a cursor or make one up.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    }
+  ],
+  "activeLabel": "Searching business applications",
+  "doneLabel": "Searched business applications",
+  "failedLabel": "Failed to search business applications"
+}

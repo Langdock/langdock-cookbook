@@ -1,0 +1,21 @@
+{
+  "slug": "get_business_application",
+  "name": "Get business application",
+  "description": "Gets one business application with its portfolio attributes, the business capabilities it supports, related configuration items such as application services, its latest indicator scores, and the open tasks that affect it.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "application",
+      "label": "Application",
+      "description": "Exact name, number, or sys_id of the application, e.g. \"SAP ERP\" or \"APM0001234\". Use \"Search business applications\" first if the exact name is not known.",
+      "placeholder": "SAP ERP",
+      "type": "TEXT",
+      "required": true
+    }
+  ],
+  "activeLabel": "Getting business application",
+  "doneLabel": "Got business application",
+  "failedLabel": "Failed to get business application"
+}

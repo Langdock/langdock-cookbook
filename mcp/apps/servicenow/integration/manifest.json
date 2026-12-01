@@ -1,0 +1,39 @@
+{
+  "id": "1a17b94d-9536-48b9-ab12-f1db54f9aa27",
+  "name": "ServiceNow ITSM, CMDB & APM",
+  "color": "#60d848",
+  "description": "Work ServiceNow tickets and records, search the CMDB, and analyze the application portfolio",
+  "samplePrompts": [
+    {
+      "prompt": "Show open ServiceNow tickets assigned to me"
+    },
+    {
+      "prompt": "Summarize ticket INC0010023 with its latest comments"
+    },
+    {
+      "prompt": "How many business applications are end of life?"
+    },
+    {
+      "prompt": "Which servers have no owner in the CMDB?"
+    }
+  ],
+  "category": "SUPPORT",
+  "authType": "OAUTH",
+  "integrationType": "API",
+  "authFields": [
+    {
+      "slug": "subdomain",
+      "label": "ServiceNow URL or Subdomain",
+      "description": "Enter your ServiceNow URL (e.g., https://company.service-now.com/...) or subdomain (e.g., 'company').",
+      "placeholder": "Paste your ServiceNow URL or enter subdomain (e.g., company)",
+      "type": "TEXT",
+      "required": true,
+      "maxLength": null
+    }
+  ],
+  "oauthClient": {
+    "id": "c05fb5dc-809c-4305-9c52-f8ddbe406e08",
+    "scope": "useraccount",
+    "label": "ServiceNow - {{data.input.email}}"
+  }
+}

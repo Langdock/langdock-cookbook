@@ -1,0 +1,38 @@
+{
+  "slug": "get_record",
+  "name": "Get record",
+  "description": "Gets one record from any ServiceNow table, such as a user, group, or configuration item. For tickets use \"Get ticket\", which also returns comments and attachments.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "table",
+      "label": "Table",
+      "description": "ServiceNow table name, e.g. \"incident\", \"change_request\", \"sc_req_item\", or \"sys_user\".",
+      "placeholder": "incident",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "record",
+      "label": "Record",
+      "description": "The record's sys_id, or its number on tables that have one, e.g. \"6816f79cc0a8016401c5a33be04be441\" or \"KB0010001\".",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "fields",
+      "label": "Fields",
+      "description": "Fields to return. Leave empty to get every field that has a value.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": false,
+      "jsonSchema": "{\"type\":\"array\",\"description\":\"Field names, e.g. [\\\"name\\\", \\\"email\\\", \\\"manager\\\"].\",\"items\":{\"type\":\"string\"},\"minItems\":1}"
+    }
+  ],
+  "activeLabel": "Getting record",
+  "doneLabel": "Got record",
+  "failedLabel": "Failed to get record"
+}

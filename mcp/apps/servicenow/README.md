@@ -126,85 +126,20 @@ The server starts on port `3000` and exposes the MCP endpoint at `/mcp`.
 
 ## Modules
 
-The server is split into modules. Each module lives in its own folder under `src/`, registers its own tools, and shares only the ServiceNow connection (`src/servicenow/`) with the others.
-
-| Module | Folder | What it covers |
+| Module | Tools | What it covers |
 |---|---|---|
-| `itsm` | `src/itsm/` | Tickets and records, the create form, the ticket panel, the ticket list, the Otto chat |
-| `apm` | `src/apm/` | Application Portfolio Management: business applications and business capabilities |
+| `itsm` | data tools from `integration/`, app tools in `src/itsm/` | Tickets and records, the create form, the ticket panel, the ticket list, the Otto chat |
+| `cmdb` | data tools from `integration/` | Configuration items, their classes and relationships |
+| `apm` | data tools from `integration/` | Application Portfolio Management: business applications and business capabilities |
 
-Both modules load by default. Set `SERVICENOW_MODULES` to a comma-separated list, for example `apm`, to load only some of them.
+All modules load by default. Set `SERVICENOW_MODULES` to a comma-separated list, for example `apm,cmdb`, to load only some of them.
 
 ## MCP Tools
 
 There are two kinds of tools:
 
-- **Data tools** are plain tool calls. They read or write ServiceNow and return one JSON object. Nothing is rendered.
-- **App tools** show something in the chat. They reuse the logic of the data tools: `render_ticket_list` runs the same search as `search_tickets`, and `render_ticket` loads the same ticket as `get_ticket`. Some app tools are **app-only**: the frames call them and the model never sees them.
-
-### Conventions
-
-All data tools follow the same rules:
-
-- Tool names are `snake_case`, parameters are `camelCase`.
-- Lists return `{ count, hasMore, results }`. `count`, `hasMore`, and `_notices` come before `results`. Single records return their fields as top-level keys.
-- `limit` is the only paging parameter. The server follows ServiceNow's offset paging itself, and `hasMore` tells whether more matches exist.
-- Fields come back as display labels. A choice or reference field whose stored value differs from its label comes back as `{ "value", "display" }`, because writes need the stored value. Empty fields are left out.
-- `_notices` appears only when there is something to act on: a part of the result that could not be loaded, or an empty result with the likely cause and the parameter to change.
-- Errors are returned with `isError` and read `Failed to <action> (<status>): <message>`. Every request checks the exact status it expects.
-- Date filters take `YYYY-MM-DD` or `YYYY-MM-DD HH:mm:ss` and are checked before the request is sent.
-- Requests that ServiceNow answers with `429` are retried up to three times.
-
-### ITSM data tools (`src/itsm/tools.ts`)
-
-| Tool | What it does | Parameters |
-|---|---|---|
-| `search_tickets` | Finds tickets of every type on the `task` table, without a table name | Filters `shortDescription`, `state`, `priority`, `impact`, `urgency`, `severity`, `category`, `relatedUser`, `caller`, `assignedTo`, `openedBy`, `assignmentGroup`, `configurationItem`, `active`, `openedAfter`/`openedBefore`, `updatedAfter`/`updatedBefore`, `closedAfter`/`closedBefore`, `additionalFilters`; plus `sortBy`, `sortDirection`, `limit` |
-| `get_ticket` | Gets one ticket with its main fields, the 20 most recent comments and work notes, and its attachments | `ticket` (number or `sys_id`), `table` (optional), `includeFields` (optional) |
-| `get_record` | Gets one record from any table | `table`, `record` (`sys_id` or number), `fields` (optional) |
-| `list_table_fields` | Lists a table's fields with label, type, required flag, and choice values | `table` |
-| `create_record` | Creates a record | `table`, `fields` |
-| `update_record` | Changes field values on a record | `table`, `sysId`, `fields` |
-| `add_comment` | Adds a comment or work note to a ticket | `ticket`, `type` (`comment` or `work_note`), `text` |
-
-Notes on `search_tickets`:
-
-- All filters are combined with AND. Most filters take one value or a list of values.
-- `relatedUser` matches the caller, the opener, or the assignee. `caller`, `assignedTo`, and `openedBy` are for requests that name the role.
-- `assignedTo: "me"` is the signed-in user and searches active tickets only, unless `state` or `active` is set.
-- `active` is `any`, `active`, or `inactive`.
-- State, priority, impact, urgency, and severity accept the label or the stored value. Their values differ between ticket types, so they are checked after reading. That check stops after `SERVICENOW_DISCOVERY_SCAN_LIMIT` tickets (default 5000) and says so in `_notices`.
-- Encoded queries are not accepted. `additionalFilters` takes exact matches on other fields.
-
-```json
-{
-  "assignedTo": "me",
-  "priority": ["1 - Critical", "2 - High"],
-  "openedAfter": "2026-03-01",
-  "limit": 10
-}
-```
-
-```json
-{
-  "count": 1,
-  "hasMore": false,
-  "results": [
-    {
-      "number": "INC0010023",
-      "shortDescription": "VPN not connecting",
-      "type": "Incident",
-      "state": "In Progress",
-      "priority": "1 - Critical",
-      "assignedTo": "Beth Anglin",
-      "openedAt": "2026-03-02 09:14:00",
-      "url": "https://dev12345.service-now.com/nav_to.do?uri=incident.do%3Fsys_id%3D9d38...",
-      "table": "incident",
-      "sysId": "9d38..."
-    }
-  ]
-}
-```
+- **Data tools** are the actions of the Langdock integration in [`integration/`](integration/). `src/actions/runner.ts` registers one tool per action, takes name, description, and parameters from its `action_manifest.json`, and runs its `code.js` unchanged. The runner provides `data.input`, `data.auth` (instance and access token), `ld.request`, and `ld.wait`; `ld.request` only reaches the configured instance. [`integration/README.md`](integration/README.md) lists the actions and their conventions.
+- **App tools** show something in the chat and are implemented in `src/itsm/app.ts`. Some are **app-only**: the frames call them and the model never sees them.
 
 ### ITSM app tools (`src/itsm/app.ts`)
 
@@ -228,19 +163,6 @@ App-only tools, called by the frames:
 | `otto_poll` | Otto chat | Long-polls for Otto's replies |
 
 The create form submits through the `create_record` data tool.
-
-### APM data tools (`src/apm/tools.ts`)
-
-The APM module is read-only and has no app tools. It reads `cmdb_ci_business_app`, `cmdb_ci_business_capability`, `cmdb_rel_ci`, `apm_app_indicator_score`, and `task_ci` through the Table and Aggregate APIs. The instance needs the Application Portfolio Management plugin, and the user needs read access to these tables.
-
-| Tool | What it does | Parameters |
-|---|---|---|
-| `search_business_applications` | Finds business applications | `search`, `capability`, the attribute filters below, `sortBy`, `sortDirection`, `limit` |
-| `get_business_application` | Gets one application with its attributes, capabilities, related configuration items, latest indicator scores, and open tasks | `application` (exact name, number, or `sys_id`) |
-| `summarize_application_portfolio` | Counts applications, broken down by one or more attributes | `groupBy`, plus the same filters as the search |
-| `search_business_capabilities` | Finds business capabilities with parent, level, and number of related applications | `search`, `parent`, `applicationCoverage` (`any`, `with_applications`, `without_applications`), `limit` |
-
-Attribute filters and `groupBy` values: `lifecycleStage`, `lifecycleStatus`, `installStatus`, `businessCriticality`, `businessUnit`, `department`, `businessOwner`, `itOwner`, `vendor`, `applicationType`, `architectureType`, `installType`, `platform`. Choice attributes accept the label or the stored value; reference attributes accept a name or a `sys_id`.
 
 ## Otto chat
 

@@ -1,0 +1,38 @@
+{
+  "slug": "update_record",
+  "name": "Update record",
+  "description": "Changes field values on an existing ServiceNow record, for example a ticket's state, priority, or assignee. Use \"Add comment\" for comments and work notes.",
+  "nativeActionType": "NONE",
+  "kind": "change",
+  "requiresConfirmation": true,
+  "inputFields": [
+    {
+      "slug": "table",
+      "label": "Table",
+      "description": "ServiceNow table name, e.g. \"incident\", \"change_request\", \"sc_req_item\", or \"sys_user\".",
+      "placeholder": "incident",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "sysId",
+      "label": "Record sys_id",
+      "description": "The 32-character sys_id of the record, e.g. \"9d385017c611228701d22104cc95c371\". \"Search tickets\" and \"Get ticket\" return it.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "fields",
+      "label": "Fields",
+      "description": "Field values to change. Fields that are not listed keep their value.",
+      "placeholder": null,
+      "type": "OBJECT",
+      "required": true,
+      "jsonSchema": "{\"type\":\"object\",\"description\":\"Field values keyed by field name, e.g. {\\\"state\\\": \\\"2\\\", \\\"assigned_to\\\": \\\"6816f79cc0a8016401c5a33be04be441\\\"}. Choice fields take the stored value, reference fields the sys_id of the referenced record.\",\"additionalProperties\":{\"type\":[\"string\",\"number\",\"boolean\"]}}"
+    }
+  ],
+  "activeLabel": "Updating record",
+  "doneLabel": "Updated record",
+  "failedLabel": "Failed to update record"
+}

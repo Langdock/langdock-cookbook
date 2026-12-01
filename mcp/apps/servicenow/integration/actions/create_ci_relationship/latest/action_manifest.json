@@ -1,0 +1,37 @@
+{
+  "slug": "create_ci_relationship",
+  "name": "Create configuration item relationship",
+  "description": "Relates two configuration items in the CMDB, for example an application that runs on a server. Use \"Update record\" to change attributes of an item.",
+  "nativeActionType": "NONE",
+  "kind": "change",
+  "requiresConfirmation": true,
+  "inputFields": [
+    {
+      "slug": "parent",
+      "label": "Parent",
+      "description": "Exact name or sys_id of the parent item, the one the first half of the relationship type describes, e.g. \"sap-prod-01\". Use \"Search configuration items\" first if the exact name is not known.",
+      "placeholder": "sap-prod-01",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "child",
+      "label": "Child",
+      "description": "Exact name or sys_id of the child item, the one the second half of the relationship type describes, e.g. \"sap-prod-01\". Use \"Search configuration items\" first if the exact name is not known.",
+      "placeholder": "sap-prod-01",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "type",
+      "label": "Relationship type",
+      "description": "Name of the relationship type as \"Parent descriptor::Child descriptor\", e.g. \"Runs on::Runs\" or \"Depends on::Used by\". Use \"Search records\" with table \"cmdb_rel_type\" to list the types.",
+      "placeholder": "Runs on::Runs",
+      "type": "TEXT",
+      "required": true
+    }
+  ],
+  "activeLabel": "Creating relationship",
+  "doneLabel": "Created relationship",
+  "failedLabel": "Failed to create relationship"
+}

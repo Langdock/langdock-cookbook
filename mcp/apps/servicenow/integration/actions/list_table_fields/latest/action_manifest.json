@@ -1,0 +1,37 @@
+{
+  "slug": "list_table_fields",
+  "name": "List table fields",
+  "description": "Lists the fields of a ServiceNow table with their label, type, whether they are required, and the allowed values of choice fields. Use it before \"Create record\" or \"Update record\" to learn the field names and stored values. For more results, pass `nextCursor` back as `cursor`; stop when it is null or absent.",
+  "nativeActionType": "NONE",
+  "kind": "view",
+  "requiresConfirmation": false,
+  "inputFields": [
+    {
+      "slug": "table",
+      "label": "Table",
+      "description": "ServiceNow table name, e.g. \"incident\", \"change_request\", \"sc_req_item\", or \"sys_user\".",
+      "placeholder": "incident",
+      "type": "TEXT",
+      "required": true
+    },
+    {
+      "slug": "limit",
+      "label": "Limit",
+      "description": "Maximum number of fields to return in one call. Defaults to 250, at most 250.",
+      "placeholder": "250",
+      "type": "NUMBER",
+      "required": false
+    },
+    {
+      "slug": "cursor",
+      "label": "Cursor",
+      "description": "Omit for the first call. For more results, copy `nextCursor` from the last response unchanged and keep the same filters and sort. Never ask the user for a cursor or make one up.",
+      "placeholder": null,
+      "type": "TEXT",
+      "required": false
+    }
+  ],
+  "activeLabel": "Listing table fields",
+  "doneLabel": "Listed table fields",
+  "failedLabel": "Failed to list table fields"
+}
