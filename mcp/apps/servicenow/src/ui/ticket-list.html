@@ -125,7 +125,7 @@
         errorEl.textContent = "";
         card.setAttribute("aria-busy", "true");
         try {
-          await loadTicket({ table: card.dataset.table, id: card.dataset.id });
+          await loadTicket({ table: card.dataset.table, ticket: card.dataset.id });
         } catch (error) {
           card.removeAttribute("aria-busy");
           errorEl.textContent = error.message || "Could not load ticket.";
@@ -135,7 +135,7 @@
 
       async function openTicketFromChat({ id, table }) {
         try {
-          await loadTicket(table ? { table, id } : { id });
+          await loadTicket(table ? { table, ticket: id } : { ticket: id });
         } catch (error) {
           ottoChat?.showError(error.message || `Could not open ${id}.`);
         }

@@ -5,9 +5,11 @@ An MCP (Model Context Protocol) server for **ServiceNow** with interactive, in-c
 It can:
 
 - Inspect a ServiceNow table's fields and render an editable **creation form** right inside the client (optionally pre-filled from the conversation), then submit it as a new record.
-- **Discover tickets** across task-derived records using user-facing filters such as state, severity, impact, assignment, and date ranges — without asking the user to identify a ServiceNow table — then open any result in the interactive ticket panel.
+- **Search tickets** across task-derived records using user-facing filters such as state, severity, impact, assignment, and date ranges — without asking the user to identify a ServiceNow table — then open any result in the interactive ticket panel.
 - **Open an existing record** (e.g. an incident) as an interactive **ticket panel** inside the client, where users can edit fields, change state, upload/download/delete attachments, and add comments or work notes — each change saved straight back to ServiceNow without leaving the chat.
 - **Chat with ServiceNow Otto in the same frame.** The ticket list and the ticket panel both have an *Ask Otto* view that talks to Otto (Virtual Agent with Now Assist) as the signed-in user. Ticket numbers in Otto's answers open in the same frame, and the conversation carries over as you move between results, tickets, and chat. See [Otto chat](#otto-chat).
+
+- **Answer application portfolio questions** from ServiceNow APM: find business applications, look one up with its capabilities and scores, count the portfolio by lifecycle or ownership, and find capabilities without an application. See [Modules](#modules).
 
 The server acts as an OAuth 2.0 proxy with Dynamic Client Registration (DCR): MCP clients authenticate through this server, which delegates user sign-in to your ServiceNow instance and forwards the ServiceNow access token on every API call.
 
@@ -106,6 +108,7 @@ The server starts on port `3000` and exposes the MCP endpoint at `/mcp`.
 | `SERVICENOW_DISCOVERY_SCAN_LIMIT` | No | Maximum candidate records inspected for cross-table choice filters (default: `5000`) |
 | `SERVICENOW_VA_CALLBACK_SECRET` | No | Turns on the Otto chat. ServiceNow must send it on every reply to `/servicenow/va/callback`, as an `x-otto-callback-secret` header or a Bearer token |
 | `SERVICENOW_VA_TOKEN` | No | Static Message Authentication token for the Virtual Agent API, sent as the `token` header. Without it, Virtual Agent treats every user as a guest |
+| `SERVICENOW_MODULES` | No | Comma-separated modules to load: `itsm`, `apm` (default: both) |
 | `PORT` | No | Port to listen on (default: `3000`) |
 
 ## Endpoints
@@ -121,160 +124,123 @@ The server starts on port `3000` and exposes the MCP endpoint at `/mcp`.
 | `/servicenow/va/callback` | Virtual Agent API response endpoint for Otto replies (only when `SERVICENOW_VA_CALLBACK_SECRET` is set) |
 | `/health` | Health check |
 
+## Modules
+
+The server is split into modules. Each module lives in its own folder under `src/`, registers its own tools, and shares only the ServiceNow connection (`src/servicenow/`) with the others.
+
+| Module | Folder | What it covers |
+|---|---|---|
+| `itsm` | `src/itsm/` | Tickets and records, the create form, the ticket panel, the ticket list, the Otto chat |
+| `apm` | `src/apm/` | Application Portfolio Management: business applications and business capabilities |
+
+Both modules load by default. Set `SERVICENOW_MODULES` to a comma-separated list, for example `apm`, to load only some of them.
+
 ## MCP Tools
 
-### `get_form_fields`
+There are two kinds of tools:
 
-Get the available fields for a ServiceNow table.
+- **Data tools** are plain tool calls. They read or write ServiceNow and return one JSON object. Nothing is rendered.
+- **App tools** show something in the chat. They reuse the logic of the data tools: `render_ticket_list` runs the same search as `search_tickets`, and `render_ticket` loads the same ticket as `get_ticket`. Some app tools are **app-only**: the frames call them and the model never sees them.
 
-**Parameters:** `table` (required) — the table name, e.g. `incident`.
+### Conventions
 
-### `render_form`
+All data tools follow the same rules:
 
-Display an interactive form to create a ServiceNow record. Fetches the table's fields and renders them as an editable form; the LLM can pre-fill values it extracted from the conversation.
+- Tool names are `snake_case`, parameters are `camelCase`.
+- Lists return `{ count, hasMore, results }`. `count`, `hasMore`, and `_notices` come before `results`. Single records return their fields as top-level keys.
+- `limit` is the only paging parameter. The server follows ServiceNow's offset paging itself, and `hasMore` tells whether more matches exist.
+- Fields come back as display labels. A choice or reference field whose stored value differs from its label comes back as `{ "value", "display" }`, because writes need the stored value. Empty fields are left out.
+- `_notices` appears only when there is something to act on: a part of the result that could not be loaded, or an empty result with the likely cause and the parameter to change.
+- Errors are returned with `isError` and read `Failed to <action> (<status>): <message>`. Every request checks the exact status it expects.
+- Date filters take `YYYY-MM-DD` or `YYYY-MM-DD HH:mm:ss` and are checked before the request is sent.
+- Requests that ServiceNow answers with `429` are retried up to three times.
 
-**Parameters:** `table` (required), `prefill` (optional) — key-value pairs (string/number/boolean) used to pre-populate fields.
+### ITSM data tools (`src/itsm/tools.ts`)
 
-```json
-{
-  "table": "incident",
-  "prefill": {
-    "short_description": "Laptop won't turn on",
-    "urgency": "2"
-  }
-}
-```
+| Tool | What it does | Parameters |
+|---|---|---|
+| `search_tickets` | Finds tickets of every type on the `task` table, without a table name | Filters `shortDescription`, `state`, `priority`, `impact`, `urgency`, `severity`, `category`, `relatedUser`, `caller`, `assignedTo`, `openedBy`, `assignmentGroup`, `configurationItem`, `active`, `openedAfter`/`openedBefore`, `updatedAfter`/`updatedBefore`, `closedAfter`/`closedBefore`, `additionalFilters`; plus `sortBy`, `sortDirection`, `limit` |
+| `get_ticket` | Gets one ticket with its main fields, the 20 most recent comments and work notes, and its attachments | `ticket` (number or `sys_id`), `table` (optional), `includeFields` (optional) |
+| `get_record` | Gets one record from any table | `table`, `record` (`sys_id` or number), `fields` (optional) |
+| `list_table_fields` | Lists a table's fields with label, type, required flag, and choice values | `table` |
+| `create_record` | Creates a record | `table`, `fields` |
+| `update_record` | Changes field values on a record | `table`, `sysId`, `fields` |
+| `add_comment` | Adds a comment or work note to a ticket | `ticket`, `type` (`comment` or `work_note`), `text` |
 
-### `update_form`
+Notes on `search_tickets`:
 
-Update fields in a form that `render_form` already rendered, without opening a new iframe.
-
-**Parameters:** `table` (required), `prefill` (required) — key-value pairs to update in the existing form.
-
-```json
-{
-  "table": "incident",
-  "prefill": {
-    "urgency": "1"
-  }
-}
-```
-
-### `submit_form`
-
-Submit a record to a ServiceNow table via the Table API.
-
-**Parameters:** `table` (required), `data` (required) — the field values for the new record.
-
-### `get_record`
-
-Fetch a single existing record by `sys_id` or by its human-readable number (e.g. `INC0010023`). Values come back with both raw values and display labels.
-
-**Parameters:** `table` (required), `id` (required) — a `sys_id` or number.
-
-### `discover_tickets`
-
-Find tickets across the `task` hierarchy without requiring a table name. Results
-are returned as inline links and rendered in an interactive list; selecting a
-card opens the editable ticket panel in the same App, with a back action that
-preserves the search results. A separate action opens the actual record in
-ServiceNow.
-
-Use the named filters instead of an encoded query. The tool supports the fields
-shown in the ticket panel: `state`, `priority`, `impact`, `urgency`, `severity`,
-`category`, `caller`, `assigned_to`, `assignment_group`, `configuration_item`,
-`opened_by`, and opened/closed date ranges. It also supports ticket number,
-short-description text, active status, `assigned_to_me` or
-`"assigned_to": "me"` for “my tickets”, created/updated ranges, bounded result
-limits, and exact-match `additional_filters` for other fields. Choice labels
-such as `1 - Critical` are accepted as well as their stored values.
-“My tickets” searches default to active records unless a state or explicit
-`active` value is supplied.
-
-Choice filters are checked against each record's raw value and display label,
-so table-specific state values do not get mixed together. On very large result
-sets, discovery reports when it reaches `SERVICENOW_DISCOVERY_SCAN_LIMIT`;
-adding an assignment, date, active, or text filter narrows that scan.
-
-For requests such as “tickets for ITIL User” where the user’s role is not
-specified, use `related_user`. It matches the person across caller, opened-by,
-and assignee fields while preserving all other filters. Use `caller`,
-`opened_by`, or `assigned_to` only when that relationship is explicit.
-
-Discovery defaults to a triage-oriented order: priority, impact, then oldest
-opened ticket. Use `order_by` and `order_direction` to sort by priority,
-severity, impact, urgency, state, or ticket dates. The rendered list can also
-use `group_by` to group results by state, ticket type, or assignment group. It
-uses colored ranking/state badges, relative ticket ages, and a summary of the
-active filters.
+- All filters are combined with AND. Most filters take one value or a list of values.
+- `relatedUser` matches the caller, the opener, or the assignee. `caller`, `assignedTo`, and `openedBy` are for requests that name the role.
+- `assignedTo: "me"` is the signed-in user and searches active tickets only, unless `state` or `active` is set.
+- `active` is `any`, `active`, or `inactive`.
+- State, priority, impact, urgency, and severity accept the label or the stored value. Their values differ between ticket types, so they are checked after reading. That check stops after `SERVICENOW_DISCOVERY_SCAN_LIMIT` tickets (default 5000) and says so in `_notices`.
+- Encoded queries are not accepted. `additionalFilters` takes exact matches on other fields.
 
 ```json
 {
-  "severity": "1 - Critical",
-  "state": "Closed",
-  "impact": "1 - High",
-  "assigned_to": "Charlie Witherspoon",
-  "limit": 25
+  "assignedTo": "me",
+  "priority": ["1 - Critical", "2 - High"],
+  "openedAfter": "2026-03-01",
+  "limit": 10
 }
 ```
-
-### `render_ticket`
-
-Open an existing record as an **interactive ticket panel** inside the client. Fetches the record, its field schema, attachments, and comment/work-note activity, then renders an editable panel. Users can edit fields, change state, upload files up to 8 MB, open/download and delete attachments, and post comments or work notes directly in the frame.
-
-Attachment operations are available only inside the interactive panel. Upload
-and delete use app-only helpers that are not exposed as model-callable MCP
-tools; downloads open ServiceNow's standard attachment URL through the host.
-
-If ServiceNow permits discovery through `task` but denies direct Table API
-access to a concrete child table, the panel falls back to the parent `task`
-endpoint and exposes only inherited task fields for editing.
-
-**Parameters:** `id` (required) — a `sys_id` or number; `table` (optional) —
-the tool detects the concrete task type when it is omitted.
 
 ```json
 {
-  "table": "incident",
-  "id": "INC0010023"
+  "count": 1,
+  "hasMore": false,
+  "results": [
+    {
+      "number": "INC0010023",
+      "shortDescription": "VPN not connecting",
+      "type": "Incident",
+      "state": "In Progress",
+      "priority": "1 - Critical",
+      "assignedTo": "Beth Anglin",
+      "openedAt": "2026-03-02 09:14:00",
+      "url": "https://dev12345.service-now.com/nav_to.do?uri=incident.do%3Fsys_id%3D9d38...",
+      "table": "incident",
+      "sysId": "9d38..."
+    }
+  ]
 }
 ```
 
-### `update_record`
+### ITSM app tools (`src/itsm/app.ts`)
 
-Update field values on an existing record via `PATCH`. Called by the ticket panel when the user saves edits, and available to the model directly.
+| Tool | What it shows | Parameters |
+|---|---|---|
+| `render_ticket_list` | Tickets as an interactive list; a click opens the ticket panel | The `search_tickets` parameters, plus `groupBy` (`none`, `state`, `type`, `assignmentGroup`) |
+| `render_ticket` | One ticket as a panel where the user edits fields, changes the state, manages attachments, and adds comments or work notes | `ticket`, `table` (optional) |
+| `render_form` | A form for creating a record, which the user completes and submits | `table`, `prefill` (optional) |
+| `update_form` | Changes values in the form that is already shown | `table`, `prefill` |
+| `open_otto_chat` | A chat with Otto, the ServiceNow virtual agent | `ticket`, `table`, `message` (all optional) |
 
-**Parameters:** `table` (required), `sys_id` (required), `data` (required) — the field values to change.
+App-only tools, called by the frames:
 
-### `add_journal_entry`
+| Tool | Called by | What it does |
+|---|---|---|
+| `save_ticket_fields` | Ticket panel | Saves changed fields and returns the saved record |
+| `add_ticket_entry` | Ticket panel | Adds a comment or work note and returns the activity |
+| `upload_attachment` | Ticket panel | Attaches a file of up to 8 MB (base64) and returns the attachments |
+| `delete_attachment` | Ticket panel | Deletes an attachment and returns the remaining ones |
+| `otto_send` | Otto chat | Sends a message as the signed-in user |
+| `otto_poll` | Otto chat | Long-polls for Otto's replies |
 
-Append a **comment** (customer-visible) or **work note** (internal) to a record's activity stream, and return the refreshed activity. Called by the ticket panel's composer.
+The create form submits through the `create_record` data tool.
 
-**Parameters:** `table` (required), `sys_id` (required), `field` (`comments` | `work_notes`), `text` (required).
+### APM data tools (`src/apm/tools.ts`)
 
-`update_record` and `add_journal_entry` declare the ticket panel as their UI and return the reloaded ticket, so a change the assistant makes always shows up in a ticket panel: the one already open in the side panel, or a new one. Each call therefore loads the ticket again (record, fields, activity, and attachments) after the write.
+The APM module is read-only and has no app tools. It reads `cmdb_ci_business_app`, `cmdb_ci_business_capability`, `cmdb_rel_ci`, `apm_app_indicator_score`, and `task_ci` through the Table and Aggregate APIs. The instance needs the Application Portfolio Management plugin, and the user needs read access to these tables.
 
-### `open_otto_chat`
+| Tool | What it does | Parameters |
+|---|---|---|
+| `search_business_applications` | Finds business applications | `search`, `capability`, the attribute filters below, `sortBy`, `sortDirection`, `limit` |
+| `get_business_application` | Gets one application with its attributes, capabilities, related configuration items, latest indicator scores, and open tasks | `application` (exact name, number, or `sys_id`) |
+| `summarize_application_portfolio` | Counts applications, broken down by one or more attributes | `groupBy`, plus the same filters as the search |
+| `search_business_capabilities` | Finds business capabilities with parent, level, and number of related applications | `search`, `parent`, `applicationCoverage` (`any`, `with_applications`, `without_applications`), `limit` |
 
-Open the Otto chat in the ServiceNow frame, for requests like “ask Otto how
-to get VPN access” or “ask Otto about INC0010023”. With `message`, the
-question goes to Otto right away and the frame opens on the running
-conversation. With `ticket`, Otto gets that ticket as context.
-
-**Parameters:** `message` (optional) — the user's first question; `ticket`
-(optional) — a number or `sys_id`; `table` (optional) — detected when
-omitted.
-
-```json
-{
-  "ticket": "INC0010023",
-  "message": "Is there a known fix for this?"
-}
-```
-
-The chat itself runs on two app-only helpers that the model never sees:
-`otto_send` posts a message as the signed-in user, and `otto_poll`
-long-polls for Otto's replies.
+Attribute filters and `groupBy` values: `lifecycleStage`, `lifecycleStatus`, `installStatus`, `businessCriticality`, `businessUnit`, `department`, `businessOwner`, `itOwner`, `vendor`, `applicationType`, `architectureType`, `installType`, `platform`. Choice attributes accept the label or the stored value; reference attributes accept a name or a `sys_id`.
 
 ## Otto chat
 
@@ -395,18 +361,18 @@ The recipe sets this up in two ways:
 
 - The form and the ticket panel ask for the **side panel** (`pip`) right after
   the handshake. A ticket opened from the ticket list stays where the list is.
-- The follow-up tools declare the **same `_meta.ui.resourceUri`** as the frame
-  they update. `update_form` uses the form's URI, and `update_record` and
-  `add_journal_entry` use the ticket panel's URI.
+- A follow-up tool declares the **same `_meta.ui.resourceUri`** as the frame it
+  updates. `update_form` uses the form's URI.
 
 The frame keeps its state and re-renders from the new result. The tools put
 their render data in `structuredContent` or in the result's
-`_meta["mcpui.dev/ui-initial-render-data"]`, and the frames read both:
+`_meta["mcpui.dev/ui-initial-render-data"]`, and the frames read both.
+`update_form` returns only `table` and `prefill`; the form fills those fields
+in place and keeps everything else the user typed.
 
-- `update_form` returns only `table` and `prefill`. The form fills those fields
-  in place and keeps everything else the user typed.
-- `update_record` and `add_journal_entry` return the reloaded ticket, and the
-  panel re-renders it.
+The data tools `update_record` and `add_comment` do not update an open ticket
+panel. After the model changes a ticket, call `render_ticket` again to show
+the new state.
 
 ## Resources
 
@@ -420,7 +386,7 @@ The interactive ticket panel rendered by the `render_ticket` tool, served as an 
 
 ### `ui://servicenow/ticket-list`
 
-The interactive ticket-discovery result list rendered by `discover_tickets`, and the chat frame rendered by `open_otto_chat`. Both pages load the shared chat module from `src/ui/otto-chat.html`, which the server inlines at the `<!-- otto-chat -->` placeholder.
+The interactive ticket-discovery result list rendered by `render_ticket_list`, and the chat frame rendered by `open_otto_chat`. Both pages load the shared chat module from `src/ui/otto-chat.html`, which the server inlines at the `<!-- otto-chat -->` placeholder.
 
 ## Client Configuration
 
@@ -439,6 +405,6 @@ For a deployed server, replace the URL with your public endpoint, e.g. `https://
 
 ## Deployment
 
-Deploy the built `dist/` to any HTTPS host (Railway, Fly, Render, etc.) and set `BASE_URL` to the server's public URL so OAuth callbacks resolve. The `/authorize` route is handled directly (before `mcpAuthRouter`) to bypass the SDK's `redirect_uri` validation, which would otherwise require persistent client storage.
+Deploy the built `dist/` to any HTTPS host (Railway, Fly, Render, etc.), or build the included `Dockerfile` for a container host, and set `BASE_URL` to the server's public URL so OAuth callbacks resolve. The `/authorize` route is handled directly (before `mcpAuthRouter`) to bypass the SDK's `redirect_uri` validation, which would otherwise require persistent client storage.
 
 > **Note:** OAuth client and session state and Otto conversations are held in memory. For production, back them with a persistent store (e.g. Redis or PostgreSQL) so registrations, in-flight authorizations, and chat transcripts survive restarts. Until then, run a single replica so Otto callbacks reach the instance that owns the conversation.

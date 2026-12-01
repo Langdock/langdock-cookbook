@@ -1093,7 +1093,7 @@
         try {
           const result = await app.callServerTool({
             name: "render_ticket",
-            arguments: table ? { table, id } : { id },
+            arguments: table ? { table, ticket: id } : { ticket: id },
           });
           const text = result?.content?.find((c) => c.type === "text")?.text;
           if (result?.isError) throw new Error(text || "Could not load ticket");
@@ -1253,11 +1253,11 @@
 
         try {
           const result = await app.callServerTool({
-            name: "update_record",
+            name: "save_ticket_fields",
             arguments: {
               table: ticket.recordTable,
-              sys_id: ticket.sysId,
-              data,
+              sysId: ticket.sysId,
+              fields: data,
             },
           });
           const record = parsePayload(result);
@@ -1289,11 +1289,11 @@
 
         try {
           const result = await app.callServerTool({
-            name: "add_journal_entry",
+            name: "add_ticket_entry",
             arguments: {
               table: ticket.recordTable,
-              activity_table: ticket.table,
-              sys_id: ticket.sysId,
+              activityTable: ticket.table,
+              sysId: ticket.sysId,
               field: composerKind,
               text,
             },
@@ -1343,10 +1343,10 @@
             name: "upload_attachment",
             arguments: {
               table: ticket.table,
-              sys_id: ticket.sysId,
-              file_name: file.name,
-              content_type: file.type || "application/octet-stream",
-              data_base64: dataBase64,
+              sysId: ticket.sysId,
+              fileName: file.name,
+              contentType: file.type || "application/octet-stream",
+              dataBase64,
             },
           });
           const payload = parsePayload(result);
@@ -1408,8 +1408,8 @@
             name: "delete_attachment",
             arguments: {
               table: ticket.table,
-              table_sys_id: ticket.sysId,
-              sys_id: button.dataset.id,
+              ticketSysId: ticket.sysId,
+              attachmentSysId: button.dataset.id,
             },
           });
           const payload = parsePayload(result);

@@ -436,7 +436,7 @@
             if (!state.waiting && (!state.visible || document.hidden)) break;
             var id = state.conversationId;
             try {
-              var update = parseResult(await options.callTool("otto_poll", { conversation_id: id, after: state.cursor, wait_seconds: POLL_SECONDS }));
+              var update = parseResult(await options.callTool("otto_poll", { conversationId: id, after: state.cursor, waitSeconds: POLL_SECONDS }));
               if (id !== state.conversationId) continue;
               state.error = "";
               delay = 0;
@@ -469,7 +469,7 @@
         renderLog();
         try {
           var args = Object.assign({ after: state.cursor, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, payload);
-          if (state.conversationId) args.conversation_id = state.conversationId;
+          if (state.conversationId) args.conversationId = state.conversationId;
           if (ticket) args.ticket = { number: ticket.number, table: ticket.table || undefined, sysId: ticket.sysId || undefined, title: ticket.title ? String(ticket.title).slice(0, 500) : undefined };
           var update = parseResult(await options.callTool("otto_send", args));
           state.sending = false;

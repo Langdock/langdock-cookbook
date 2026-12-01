@@ -523,7 +523,7 @@
               typeof data.prefill === "object"
             ) {
               updateExistingForm(data.prefill);
-            } else if (data && typeof data === "object" && data.sys_id) {
+            } else if (data && typeof data === "object" && data.sysId) {
               // Successful submission
               renderSuccess(data);
             } else if (typeof data === "string") {
@@ -834,10 +834,10 @@
 
         try {
           const result = await app.callServerTool({
-            name: "submit_form",
+            name: "create_record",
             arguments: {
               table: currentTable,
-              data: data,
+              fields: data,
             },
           });
 
@@ -849,10 +849,10 @@
             if (
               responseData &&
               typeof responseData === "object" &&
-              responseData.sys_id
+              responseData.sysId
             ) {
               shareFormContext("submitted", {
-                sys_id: responseData.sys_id,
+                sys_id: responseData.sysId,
                 number: responseData.number,
               });
               renderSuccess(responseData);
@@ -871,7 +871,7 @@
         contentEl.innerHTML = `
         <div class="success">
           <h3>Record created successfully</h3>
-          <p>Record ID: <strong>${data.sys_id}</strong></p>
+          <p>Record ID: <strong>${data.sysId}</strong></p>
           ${data.number ? `<p>Number: <strong>${data.number}</strong></p>` : ""}
         </div>
         <div class="actions" style="border-top: none; margin-top: 16px; padding-top: 0;">
