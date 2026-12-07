@@ -1572,10 +1572,9 @@ async function flattenViaShadow(html: string): Promise<Deck> {
 }
 
 /**
- * Generics and stacks we never isolate. Custom webfonts (Bureau, …) get a
+ * Generics and stacks we never isolate. Custom webfonts (BrandSans, …) get a
  * per-weight family name so a glyph missing from Medium cannot be borrowed
- * from Bold of the same family — that is what made "SIM cards" look bold
- * while neighbouring words stayed regular in subsetted deck fonts.
+ * from Bold of the same family in subsetted deck fonts.
  */
 const GENERIC_FONT =
   /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-sans-serif|ui-serif|ui-monospace|ui-rounded|emoji|math|fangsong|inherit|initial|unset|Arial|Helvetica|Times|Georgia|Inter)$/i;
@@ -1588,7 +1587,7 @@ function isIsolatedFamily(family: string): boolean {
   return /-\d{3}$/.test(family);
 }
 
-/** `Bureau` + 500 → `Bureau-500` (idempotent). */
+/** `BrandSans` + 500 → `BrandSans-500` (idempotent). */
 export function isolatedFamilyName(family: string, weight: number): string {
   const name = unquoteFamily(family);
   if (!name || GENERIC_FONT.test(name) || isIsolatedFamily(name)) return name;

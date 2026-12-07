@@ -1,9 +1,8 @@
 {
   "name": "html-canvas-editor",
-  "version": "0.1.0",
-  "private": true,
+  "version": "1.0.0",
   "type": "module",
-  "description": "MCP App: Figma-like 16:9 HTML slide canvas",
+  "description": "MCP App: Interactive HTML & slide canvas editor for Langdock",
   "scripts": {
     "dev": "concurrently --raw \"cross-env NODE_ENV=development vite build --watch\" \"tsx watch main.ts\"",
     "build": "vite build",
@@ -33,5 +32,6 @@
     "typescript": "^5.9.2",
     "vite": "^7.1.5",
     "vite-plugin-singlefile": "^2.3.0"
-  }
+  },
+  "license": "ISC"
 }

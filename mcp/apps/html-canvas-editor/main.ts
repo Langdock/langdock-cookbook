@@ -19,7 +19,6 @@ function sendCanvas(_req: Request, res: Response) {
 
 function publicBaseUrl(req: Request): string {
   if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, "");
-  if (process.env.RAILWAY_PUBLIC_DOMAIN) return `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`;
   const proto = String(req.headers["x-forwarded-proto"] ?? req.protocol).split(",")[0]!.trim();
   const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? `localhost:${port}`)
     .split(",")[0]!
@@ -49,7 +48,7 @@ function requireMcpAuth(req: Request, res: Response, next: () => void) {
 async function start() {
   const canvasHtml = path.join(rootDir, "dist", "mcp-app.html");
   if (!fs.existsSync(canvasHtml)) {
-    throw new Error("Missing dist/mcp-app.html. Run `npm run build` first.");
+    throw new Error("Missing dist/mcp-app.html. Run `pnpm build` first.");
   }
 
   const app = express();

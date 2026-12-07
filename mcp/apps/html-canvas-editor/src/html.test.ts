@@ -200,24 +200,24 @@ test("multi-section report and dashboard HTML stays in single-page free mode", (
   const reportHtml = `
     <!DOCTYPE html>
     <html>
-      <head><title>Bolton Group Brief</title></head>
+      <head><title>Quarterly Product Brief</title></head>
       <body style="background:#f5f4ef;width:1280px;min-height:1600px">
         <section class="card" style="background:#ffffff;border-radius:12px;padding:24px">
-          <p><strong>Environment.</strong> Reduce environmental footprint across sourcing and packaging.</p>
-          <p><strong>Values.</strong> create value responsibly and share it fairly across the supply chain and communities</p>
+          <p><strong>Reliability.</strong> Improve service uptime across regional deployments and edge gateways.</p>
+          <p><strong>Values.</strong> deliver dependable tooling and transparent status updates across every customer workspace</p>
         </section>
         <section class="card" style="background:#ffffff;border-radius:12px;padding:24px">
           <h2>Assessment</h2>
           <p>Based on the sources reviewed</p>
           <h3>Strengths</h3>
           <ul>
-            <li>National leaders in several categories, across food and home care</li>
-            <li>Diversified across food, home care, personal care and adhesives</li>
+            <li>Consistent adoption across product, operations, and analytics teams</li>
+            <li>Modular architecture supporting pages, reports, and presentation decks</li>
           </ul>
           <h3>Open questions</h3>
           <ul>
-            <li><span class="badge" style="background:#fef3c7;color:#92400e">VERIFY</span> <strong>Current revenue.</strong> The latest confirmed figure is 2021.</li>
-            <li><span class="badge" style="background:#fef3c7;color:#92400e">VERIFY</span> <strong>Plant count.</strong> Sources report 17 or 15 production plants.</li>
+            <li><span class="badge" style="background:#fef3c7;color:#92400e">VERIFY</span> <strong>Latency target.</strong> The latest benchmark was recorded in Q3.</li>
+            <li><span class="badge" style="background:#fef3c7;color:#92400e">VERIFY</span> <strong>Region count.</strong> Confirm active failover regions before launch.</li>
           </ul>
         </section>
         <section class="card" style="background:#ffffff;border-radius:12px;padding:24px">
@@ -233,36 +233,36 @@ test("multi-section report and dashboard HTML stays in single-page free mode", (
   assert.equal(deck.slides.length, 1);
 
   const components = deck.slides[0]!.components;
-  const valuesText = components.find((c) => c.type === "text" && c.text?.includes("create value responsibly"));
+  const valuesText = components.find((c) => c.type === "text" && c.text?.includes("deliver dependable tooling"));
   assert.ok(valuesText, "keeps inline bold lead-in and body copy together in one text layer");
   assert.equal(
     valuesText.text,
-    "Values. create value responsibly and share it fairly across the supply chain and communities",
+    "Values. deliver dependable tooling and transparent status updates across every customer workspace",
   );
   assert.match(valuesText.html ?? "", /<strong>Values\.<\/strong>/);
 
   const badgeText = components.find((c) => c.type === "text" && c.text === "VERIFY");
-  const revenueText = components.find((c) => c.type === "text" && c.text?.includes("Current revenue."));
+  const revenueText = components.find((c) => c.type === "text" && c.text?.includes("Latency target."));
   assert.ok(badgeText);
   assert.ok(revenueText);
   assert.ok(
     revenueText.x >= badgeText.x + badgeText.width,
     "places lead-in text to the right of its VERIFY badge without overlapping",
   );
-  assert.match(revenueText.html ?? "", /<strong>Current revenue\.<\/strong>/);
+  assert.match(revenueText.html ?? "", /<strong>Latency target\.<\/strong>/);
 });
 
 test("preserves inline HTML formatting across export and falls back cleanly when text is edited", () => {
   const deck = emptyDeck("Inline Formatting");
   const richText = {
     ...defaultComponent("text", 120, 160),
-    text: "Current revenue. The latest confirmed figure is 2021.",
-    html: "<strong>Current revenue.</strong> The latest confirmed figure is 2021.",
+    text: "Latency target. The latest benchmark was recorded in Q3.",
+    html: "<strong>Latency target.</strong> The latest benchmark was recorded in Q3.",
   };
   deck.slides[0]!.components.push(richText);
 
   const exported = deckToHtml(deck);
-  assert.match(exported, /<strong>Current revenue\.<\/strong> The latest confirmed figure is 2021\./);
+  assert.match(exported, /<strong>Latency target\.<\/strong> The latest benchmark was recorded in Q3\./);
 
   const bare = exported.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
   const restored = htmlToDeck(bare);
@@ -273,10 +273,10 @@ test("preserves inline HTML formatting across export and falls back cleanly when
   assert.equal(stripInlineHtmlToText(restoredText.html!), restoredText.text);
 
   // When a user edits the plain text in the canvas, stale inline HTML is ignored on export.
-  restoredText.text = "Updated revenue figure confirmed for 2025.";
+  restoredText.text = "Updated latency benchmark confirmed for Q4.";
   const reExported = deckToHtml(restored);
-  assert.match(reExported, /Updated revenue figure confirmed for 2025\./);
-  assert.ok(!reExported.includes("<strong>Current revenue.</strong>"));
+  assert.match(reExported, /Updated latency benchmark confirmed for Q4\./);
+  assert.ok(!reExported.includes("<strong>Latency target.</strong>"));
 });
 
 test("round-trips component groupId via data-group attribute", () => {
@@ -289,7 +289,7 @@ test("round-trips component groupId via data-group attribute", () => {
   };
   const heading = {
     ...defaultComponent("text", 100, 120),
-    text: "Bolton Group",
+    text: "Acme Overview",
     groupId: "grp-card-1",
   };
   deck.slides[0]!.components = [card, heading];

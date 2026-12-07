@@ -108,7 +108,7 @@ function cssSize(component: SlideComponent): string {
 
 function renderComponent(component: SlideComponent): string {
   // Every style value is attribute-escaped: computed font stacks carry double
-  // quotes ("STK Bureau Sans"), which would otherwise end the attribute early
+  // quotes ("Custom Brand Sans"), which would otherwise end the attribute early
   // and drop the font and everything declared after it.
   const normalized = component.type === "arrow" ? syncArrowBounds(component) : component;
   const groupAttr = normalized.groupId ? ` data-group="${escapeHtml(normalized.groupId)}"` : "";

@@ -5,6 +5,6 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build
-ENV NODE_ENV=production PORT=8080
-EXPOSE 8080
+ENV NODE_ENV=production PORT=8788
+EXPOSE 8788
 CMD ["./node_modules/.bin/tsx", "main.ts"]

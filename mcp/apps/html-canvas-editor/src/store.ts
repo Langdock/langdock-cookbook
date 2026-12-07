@@ -28,7 +28,7 @@ const listeners = new Map<string, Set<DeckListener>>();
 
 /**
  * Decks are also written to disk so a redeploy or restart does not lose a
- * user's edits. `DATA_DIR` (Railway: a mounted volume) or ./data.
+ * user's edits. `DATA_DIR` (for example a mounted volume) or ./data.
  */
 const dataDir = process.env.DATA_DIR || path.resolve("data");
 const ID_PATTERN = /^[a-z0-9]{8,40}$/i;

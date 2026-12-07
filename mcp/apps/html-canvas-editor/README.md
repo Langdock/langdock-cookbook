@@ -17,13 +17,13 @@ Designed with approachable, jargon-free controls (no CSS, DOM, or hex/px termino
 - **Minimal Topbar & Contextual Auto-Opening `Style` Side Menu**:
   - **Left cluster**: **Mode** pill (`Page` / `Slide`), **`+ Add ▾`** popover button, and **Undo / Redo** (with the document title hidden from the top-left bar for a distraction-free workspace).
   - **Right cluster**: **Zoom** (`−`, `%`, `+`), clearly labeled **`Layers`** and **`Style`** buttons, and **`Export ▾`** (`HTML` / `PowerPoint (.pptx)`).
-  - **Contextual `Style` Inspector**: Clicking any element on the canvas automatically opens the floating right-hand **`Style`** side menu (`position: absolute` so it never squeezes or shifts the canvas), organized into collapsible cards (`Table + Selected Cell`, `Text & Font` with 1-click `A−` / `A+` scaling, `Color & Background`, `Border, Corners & Shadow`, `Arrow & Connector`, `Layout & Size`). Clicking empty canvas or pressing `Escape` closes it automatically.
-- **First-class inline text editing**: Click an already-selected text element (or double-click / press `Enter`) to type directly on the canvas with the caret placed at the exact clicked character (`caretRangeFromPoint` / `caretPositionFromPoint`). Includes live auto-save on every keystroke, auto-expanding height so new lines never clip, and `⌘/Ctrl+B`, `⌘/Ctrl+I`, `⌘/Ctrl+U` inline formatting.
+  - **Contextual `Style` Inspector**: Clicking any element on the canvas automatically opens the floating right-hand **`Style`** side menu (overlaying cleanly so it never squeezes or shifts the canvas), organized into collapsible cards (`Table + Selected Cell`, `Text & Font` with 1-click `A−` / `A+` scaling, `Color & Background`, `Border, Corners & Shadow`, `Arrow & Connector`, `Layout & Size`). Clicking empty canvas or pressing `Escape` closes it automatically.
+- **First-class inline text editing**: Click an already-selected text element (or double-click / press `Enter`) to type directly on the canvas with the caret placed at the exact clicked character. Includes live auto-save on every keystroke, auto-expanding height so new lines never clip, and `⌘/Ctrl+B`, `⌘/Ctrl+I`, `⌘/Ctrl+U` inline formatting.
 - **First-class interactive tables**:
   - Clicking any cell in a table selects the table with that cell as the primary selection; clicking the cell again or double-clicking edits the cell text inline.
   - Selecting a table reveals a floating **`Table R×C`** action bar above the table (`+ Row`, `− Row`, `+ Column`, `− Column`), a dedicated **Table + Selected Cell** card at the top of the **`Style`** side menu, and row/column actions in the right-click context menu.
-- **Expandable `+ Add ▾` menu & Viewport-Centered Placement**: Add **Text**, **Arrow**, **Box / Card**, **Picture**, **Callout note**, or **Table** (in a clean 3×2 grid) directly into the center of your current viewport (`getViewportCenterInSlideCoords()`), with automatic `+24, +24` cascade offset when adding multiple items.
-- **Interactive Arrows & Connectors**: Point-to-point or curved connectors (`data-component="arrow"`) with draggable **Start**, **Bend**, and **End** handles on the canvas, `Straight / Curved / Corner` path styles, single or double arrowheads, solid/dashed/dotted line patterns, color/thickness controls, and inline midpoint labels.
+- **Expandable `+ Add ▾` menu & Viewport-Centered Placement**: Add **Text**, **Arrow**, **Box / Card**, **Picture**, **Callout note**, or **Table** (in a clean 3×2 grid) directly into the center of your current viewport, with automatic `+24, +24` cascade offset when adding multiple items.
+- **Interactive Arrows & Connectors**: Point-to-point or curved connectors with draggable **Start**, **Bend**, and **End** handles on the canvas, `Straight / Curved / Corner` path styles, single or double arrowheads, solid/dashed/dotted line patterns, color/thickness controls, and inline midpoint labels.
 - **Grouping & Right-Click Context Menu**: Group multiple items (`⌘/Ctrl+G`, `⇧⌘/Ctrl+G` to ungroup) or right-click a container and choose **Group card & contents** so cards and their inner text move, duplicate, and delete together. Right-click anywhere for quick actions (`Edit text`, table row/column controls, `Group items` / `Group card & contents` / `Ungroup`, `Duplicate`, `Bring to front`, `Bring forward`, `Send backward`, `Send to back`, `Style…`, `Delete`, and canvas actions).
 
 ### 3. Bidirectional MCP Sync
@@ -87,7 +87,7 @@ The server starts on `http://localhost:8788`:
 | Variable | Required | Description |
 |---|---|---|
 | `PORT` | No | Port to listen on (default: `8788`) |
-| `PUBLIC_URL` | No | Public base URL injected into the app HTML for download links and live SSE streams when running behind a reverse proxy (auto-detected on Railway via `RAILWAY_PUBLIC_DOMAIN` or request headers) |
+| `PUBLIC_URL` | No | Public base URL injected into the app HTML for download links and live SSE streams when running behind a reverse proxy (defaults to `X-Forwarded-Proto` / `X-Forwarded-Host` or the request host) |
 | `MCP_AUTH_TOKEN` | No | Optional Bearer token; when set, `/mcp` requires `Authorization: Bearer <MCP_AUTH_TOKEN>` |
 | `DATA_DIR` | No | Directory for persisted deck JSON snapshots (default: `./data`) |
 
@@ -175,9 +175,9 @@ Adapts automatically to the MCP host's display mode (`data-mode` on `#app`):
 
 ## Deployment
 
-### Docker / Azure Container Apps / Railway
+This server uses Streamable HTTP (`/mcp`) and can be deployed to any Node.js or container hosting platform (Cloud Run, Fly.io, Railway, Render, AWS, Azure, etc.). Set `PORT` (default `8788`) and optionally `PUBLIC_URL` when running behind a reverse proxy, then point Langdock at `https://<your-host>/mcp`.
 
-A multi-stage `Dockerfile` is included (`pnpm build` produces the self-contained `dist/mcp-app.html`, and `pnpm start` runs `tsx main.ts` on port `8788` or `PORT`):
+### Docker
 
 ```bash
 docker build -t html-canvas-editor .
