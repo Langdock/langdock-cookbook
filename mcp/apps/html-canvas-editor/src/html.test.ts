@@ -1,0 +1,411 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { deckToHtml, htmlToDeck } from "./html.ts";
+import { sampleDeck } from "./sample.ts";
+import { arrowGeometry, defaultComponent, emptyDeck, renderArrowSvgMarkup, syncArrowBounds } from "./types.ts";
+
+test("round-trips the sample deck through HTML", () => {
+  const original = sampleDeck();
+  const html = deckToHtml(original);
+  const restored = htmlToDeck(html);
+  assert.equal(restored.title, original.title);
+  assert.equal(restored.slides.length, original.slides.length);
+  assert.equal(restored.slides[0]?.components[1]?.text, original.slides[0]?.components[1]?.text);
+});
+
+test("turns uploaded slide HTML into editable text", () => {
+  const restored = htmlToDeck(`
+    <div class="slide" style="background:#F1F0ED">
+      <h1 data-slot="title">Hello from the agent</h1>
+      <p data-slot="subtitle">Move this copy without another prompt.</p>
+    </div>
+  `);
+  assert.equal(restored.slides.length, 1);
+  const texts = restored.slides[0]?.components.filter((component) => component.type === "text") ?? [];
+  assert.equal(texts.length >= 2, true);
+  assert.match(texts.map((component) => component.text).join(" "), /Hello from the agent/);
+  assert.ok(restored.rawHtml);
+});
+
+test("exports input fields as fillable textareas that survive a re-import", () => {
+  const deck = emptyDeck("Workshop");
+  const field = defaultComponent("input", 200, 200);
+  field.text = '\nWe said <b>yes</b> & "maybe"';
+  field.placeholder = 'Your "answer"';
+  deck.slides[0]!.components.push(defaultComponent("text", 80, 80), field);
+
+  const html = deckToHtml(deck);
+  assert.match(html, /<textarea data-field [^>]*placeholder="Your &quot;answer&quot;"/);
+  assert.match(html, /class="save"/, "a fillable deck can save a filled-in copy");
+  assert.match(html, /<main class="deck"[^>]*data-stamp="[a-z0-9]+">/);
+  assert.ok(!html.includes("<b>yes</b>"), "typed text is escaped, never markup");
+
+  // Lossless through the embedded deck JSON.
+  const viaJson = htmlToDeck(html).slides[0]?.components.find((component) => component.id === field.id);
+  assert.deepEqual(viaJson, field);
+
+  // And from the markup alone, should the JSON be gone.
+  const bare = html.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const viaMarkup = htmlToDeck(bare).slides[0]?.components.find((component) => component.id === field.id);
+  assert.equal(viaMarkup?.type, "input");
+  assert.equal(viaMarkup?.text, field.text);
+  assert.equal(viaMarkup?.placeholder, field.placeholder);
+  assert.equal(viaMarkup?.fontSize, field.fontSize);
+  assert.equal(viaMarkup?.padding, field.padding);
+});
+
+test("leaves decks without input fields free of the save chrome", () => {
+  const html = deckToHtml(sampleDeck());
+  assert.ok(!html.includes('class="save"'));
+  assert.ok(!html.includes("data-stamp="));
+  assert.ok(!html.includes("<textarea"));
+});
+
+import {
+  collectDeckColors,
+  cssColorToHex,
+  formatBorder,
+  isTransparent,
+  parseBorder,
+  resolveComponentBorder,
+} from "./color.ts";
+import { clampComponent, contentBounds, slideSize } from "./types.ts";
+
+test("clampComponent is unboxed by default and only boxes in slide mode", () => {
+  const original = {
+    ...defaultComponent("container", -120, 1400),
+    width: 2400,
+    height: 1600,
+  };
+  const unboxed = clampComponent(original);
+  assert.equal(unboxed.x, -120);
+  assert.equal(unboxed.y, 1400);
+  assert.equal(unboxed.width, 2400);
+  assert.equal(unboxed.height, 1600);
+
+  const boxed = clampComponent(original, { boxed: true, maxWidth: 1920, maxHeight: 1080 });
+  assert.equal(boxed.x, 0);
+  assert.equal(boxed.y, 0);
+  assert.equal(boxed.width, 1920);
+  assert.equal(boxed.height, 1080);
+});
+
+test("arbitrary HTML documents import in unboxed free mode and preserve cards and styles", () => {
+  const doc = htmlToDeck(`
+    <!DOCTYPE html>
+    <html>
+      <head><title>Product Landing Page</title></head>
+      <body style="background:#f8fafc;width:1280px;min-height:1800px">
+        <main>
+          <div class="hero-card" style="background:#ffffff;border:2px dashed #4469fc;border-radius:16px;padding:24px;width:960px;height:240px">
+            <h1 style="color:#0f172a;font-size:48px;font-style:italic;text-decoration:underline">Unboxed HTML Canvas</h1>
+            <p style="color:#475569;font-size:20px">Works with any HTML document, not just slides.</p>
+          </div>
+        </main>
+      </body>
+    </html>
+  `);
+  assert.equal(doc.mode, "free");
+  assert.equal(doc.slides.length, 1);
+  const size = slideSize(doc, doc.slides[0]);
+  assert.equal(size.width, 1280);
+  assert.equal(size.height, 1800);
+  const card = doc.slides[0]!.components.find((c) => c.type === "container");
+  assert.ok(card);
+  assert.equal(card.background, "#ffffff");
+  assert.equal(card.borderRadius, 16);
+  const heading = doc.slides[0]!.components.find((c) => c.type === "text" && c.text?.includes("Unboxed HTML Canvas"));
+  assert.ok(heading);
+  assert.equal(heading.fontStyle, "italic");
+  assert.equal(heading.textDecoration, "underline");
+});
+
+test("round-trips rich typography, outline, shadow, spacing, and custom page dimensions", () => {
+  const deck = emptyDeck("Rich Styling");
+  deck.mode = "free";
+  deck.width = 1440;
+  deck.height = 1080;
+  deck.slides[0]!.width = 1440;
+  deck.slides[0]!.height = 1080;
+
+  const text = {
+    ...defaultComponent("text", 100, 120),
+    text: "Styled Headline",
+    fontStyle: "italic" as const,
+    textDecoration: "underline line-through",
+    textAlign: "justify" as const,
+    color: "#2563eb",
+    background: "#eff6ff",
+    borderWidth: 4,
+    borderStyle: "dashed" as const,
+    borderColor: "#1d4ed8",
+    borderRadius: 20,
+    padding: 24,
+    margin: 16,
+    boxShadow: "0 12px 28px rgba(15, 23, 42, 0.16)",
+  };
+  deck.slides[0]!.components.push(text);
+
+  const html = deckToHtml(deck);
+  const bare = html.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const restored = htmlToDeck(bare);
+  assert.equal(restored.width, 1440);
+  assert.equal(restored.height, 1080);
+  const restoredText = restored.slides[0]!.components.find((c) => c.id === text.id);
+  assert.ok(restoredText);
+  assert.equal(restoredText.fontStyle, "italic");
+  assert.equal(restoredText.textDecoration, "underline line-through");
+  assert.equal(restoredText.textAlign, "justify");
+  assert.equal(restoredText.color, "#2563eb");
+  assert.equal(restoredText.background, "#eff6ff");
+  assert.equal(restoredText.borderWidth, 4);
+  assert.equal(restoredText.borderStyle, "dashed");
+  assert.equal(restoredText.borderColor, "#1d4ed8");
+  assert.equal(restoredText.borderRadius, 20);
+  assert.equal(restoredText.padding, 24);
+  assert.equal(restoredText.margin, 16);
+  assert.equal(restoredText.boxShadow, "0 12px 28px rgba(15, 23, 42, 0.16)");
+
+  const bounds = contentBounds(restored.slides[0]!, 1440, 1080);
+  assert.equal(bounds.width >= 1440, true);
+});
+
+test("color and border helpers parse, format, and collect deck swatches", () => {
+  assert.equal(cssColorToHex("rgb(37, 99, 235)"), "#2563eb");
+  assert.equal(cssColorToHex("navy"), "#1e3a8a");
+  assert.equal(isTransparent("rgba(0, 0, 0, 0)"), true);
+  assert.equal(isTransparent("#2563eb"), false);
+
+  const parsed = parseBorder("4px dotted rgb(239, 68, 68)");
+  assert.deepEqual(parsed, { width: 4, style: "dotted", color: "#ef4444" });
+  assert.equal(formatBorder(2, "solid", "#10b981"), "2px solid #10b981");
+  assert.equal(formatBorder(0, "none", "#10b981"), undefined);
+
+  const comp = {
+    ...defaultComponent("container", 0, 0),
+    borderWidth: 4,
+    borderStyle: "dashed" as const,
+    borderColor: "#8b5cf6",
+  };
+  assert.equal(resolveComponentBorder(comp), "4px dashed #8b5cf6");
+
+  const deck = sampleDeck();
+  const colors = collectDeckColors(deck);
+  assert.equal(colors.length > 4, true);
+});
+
+import { stripInlineHtmlToText } from "./render.ts";
+
+test("multi-section report and dashboard HTML stays in single-page free mode", () => {
+  const reportHtml = `
+    <!DOCTYPE html>
+    <html>
+      <head><title>Quarterly Product Brief</title></head>
+      <body style="background:#f5f4ef;width:1280px;min-height:1600px">
+        <section class="card" style="background:#ffffff;border-radius:12px;padding:24px">
+          <p><strong>Reliability.</strong> Improve service uptime across regional deployments and edge gateways.</p>
+          <p><strong>Values.</strong> deliver dependable tooling and transparent status updates across every customer workspace</p>
+        </section>
+        <section class="card" style="background:#ffffff;border-radius:12px;padding:24px">
+          <h2>Assessment</h2>
+          <p>Based on the sources reviewed</p>
+          <h3>Strengths</h3>
+          <ul>
+            <li>Consistent adoption across product, operations, and analytics teams</li>
+            <li>Modular architecture supporting pages, reports, and presentation decks</li>
+          </ul>
+          <h3>Open questions</h3>
+          <ul>
+            <li><span class="badge" style="background:#fef3c7;color:#92400e">VERIFY</span> <strong>Latency target.</strong> The latest benchmark was recorded in Q3.</li>
+            <li><span class="badge" style="background:#fef3c7;color:#92400e">VERIFY</span> <strong>Region count.</strong> Confirm active failover regions before launch.</li>
+          </ul>
+        </section>
+        <section class="card" style="background:#ffffff;border-radius:12px;padding:24px">
+          <h2>Sources</h2>
+          <p>Pages consulted for this report</p>
+        </section>
+      </body>
+    </html>
+  `;
+
+  const deck = htmlToDeck(reportHtml);
+  assert.equal(deck.mode, "free");
+  assert.equal(deck.slides.length, 1);
+
+  const components = deck.slides[0]!.components;
+  const valuesText = components.find((c) => c.type === "text" && c.text?.includes("deliver dependable tooling"));
+  assert.ok(valuesText, "keeps inline bold lead-in and body copy together in one text layer");
+  assert.equal(
+    valuesText.text,
+    "Values. deliver dependable tooling and transparent status updates across every customer workspace",
+  );
+  assert.match(valuesText.html ?? "", /<strong>Values\.<\/strong>/);
+
+  const badgeText = components.find((c) => c.type === "text" && c.text === "VERIFY");
+  const revenueText = components.find((c) => c.type === "text" && c.text?.includes("Latency target."));
+  assert.ok(badgeText);
+  assert.ok(revenueText);
+  assert.ok(
+    revenueText.x >= badgeText.x + badgeText.width,
+    "places lead-in text to the right of its VERIFY badge without overlapping",
+  );
+  assert.match(revenueText.html ?? "", /<strong>Latency target\.<\/strong>/);
+});
+
+test("preserves inline HTML formatting across export and falls back cleanly when text is edited", () => {
+  const deck = emptyDeck("Inline Formatting");
+  const richText = {
+    ...defaultComponent("text", 120, 160),
+    text: "Latency target. The latest benchmark was recorded in Q3.",
+    html: "<strong>Latency target.</strong> The latest benchmark was recorded in Q3.",
+  };
+  deck.slides[0]!.components.push(richText);
+
+  const exported = deckToHtml(deck);
+  assert.match(exported, /<strong>Latency target\.<\/strong> The latest benchmark was recorded in Q3\./);
+
+  const bare = exported.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const restored = htmlToDeck(bare);
+  const restoredText = restored.slides[0]!.components.find((c) => c.id === richText.id);
+  assert.ok(restoredText);
+  assert.equal(restoredText.text, richText.text);
+  assert.equal(restoredText.html, richText.html);
+  assert.equal(stripInlineHtmlToText(restoredText.html!), restoredText.text);
+
+  // When a user edits the plain text in the canvas, stale inline HTML is ignored on export.
+  restoredText.text = "Updated latency benchmark confirmed for Q4.";
+  const reExported = deckToHtml(restored);
+  assert.match(reExported, /Updated latency benchmark confirmed for Q4\./);
+  assert.ok(!reExported.includes("<strong>Latency target.</strong>"));
+});
+
+test("round-trips component groupId via data-group attribute", () => {
+  const deck = emptyDeck("Grouping Test");
+  const card = {
+    ...defaultComponent("container", 80, 100),
+    width: 360,
+    height: 200,
+    groupId: "grp-card-1",
+  };
+  const heading = {
+    ...defaultComponent("text", 100, 120),
+    text: "Acme Overview",
+    groupId: "grp-card-1",
+  };
+  deck.slides[0]!.components = [card, heading];
+
+  const exported = deckToHtml(deck);
+  assert.match(exported, /data-group="grp-card-1"/);
+
+  const bare = exported.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const restored = htmlToDeck(bare);
+  assert.equal(restored.slides[0]!.components[0]?.groupId, "grp-card-1");
+  assert.equal(restored.slides[0]!.components[1]?.groupId, "grp-card-1");
+});
+
+test("creates, bends, and round-trips arrow components through HTML", () => {
+  const deck = emptyDeck("Arrow Test");
+  const arrow = {
+    ...defaultComponent("arrow", 200, 180),
+    x1: 200,
+    y1: 200,
+    x2: 520,
+    y2: 280,
+    arrowStyle: "curved" as const,
+    arrowHeads: "both" as const,
+    arrowDash: "dashed" as const,
+    arrowCurve: -60,
+    strokeColor: "#D97706",
+    strokeWidth: 4,
+    text: "Key dependency",
+  };
+  const synced = syncArrowBounds(arrow);
+  const geom = arrowGeometry(synced);
+  assert.equal(geom.x1, 200);
+  assert.equal(geom.x2, 520);
+  assert.ok(synced.width >= 320);
+  assert.match(renderArrowSvgMarkup(synced).svg, /<svg[^>]+class="arrow-svg"/);
+
+  deck.slides[0]!.components = [arrow];
+  const exported = deckToHtml(deck);
+  assert.match(exported, /data-component-type="arrow"/);
+  assert.match(exported, /data-arrow-style="curved"/);
+  assert.match(exported, /data-arrow-heads="both"/);
+  assert.match(exported, /data-arrow-dash="dashed"/);
+
+  const bare = exported.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const restored = htmlToDeck(bare);
+  const restoredArrow = restored.slides[0]!.components.find((c) => c.id === arrow.id);
+  assert.ok(restoredArrow);
+  assert.equal(restoredArrow.type, "arrow");
+  assert.equal(restoredArrow.x1, 200);
+  assert.equal(restoredArrow.y1, 200);
+  assert.equal(restoredArrow.x2, 520);
+  assert.equal(restoredArrow.y2, 280);
+  assert.equal(restoredArrow.arrowStyle, "curved");
+  assert.equal(restoredArrow.arrowHeads, "both");
+  assert.equal(restoredArrow.arrowDash, "dashed");
+  assert.equal(restoredArrow.arrowCurve, -60);
+  assert.equal(restoredArrow.strokeColor, "#D97706");
+  assert.equal(restoredArrow.strokeWidth, 4);
+  assert.equal(restoredArrow.text, "Key dependency");
+});
+
+test("round-trips arrow label typography, rich inline HTML, and deck mode without deck-data script", () => {
+  const deck = emptyDeck("Arrow Typography");
+  deck.mode = "free";
+  const arrow = {
+    ...defaultComponent("arrow", 120, 140),
+    x1: 120,
+    y1: 180,
+    x2: 460,
+    y2: 260,
+    arrowStyle: "elbow" as const,
+    text: "Urgent dependency",
+    html: "<strong>Urgent</strong> <em>dependency</em>",
+    fontSize: 22,
+    fontWeight: 700,
+    fontStyle: "italic" as const,
+    textDecoration: "underline",
+    fontFamily: "Georgia, serif",
+    color: "#be123c",
+  };
+  deck.slides[0]!.components = [arrow];
+  const exported = deckToHtml(deck);
+  assert.match(exported, /data-mode="free"/);
+  assert.match(exported, /<strong>Urgent<\/strong> <em>dependency<\/em>/);
+
+  const bare = exported.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const restored = htmlToDeck(bare);
+  assert.equal(restored.mode, "free");
+  const restoredArrow = restored.slides[0]!.components.find((c) => c.id === arrow.id);
+  assert.ok(restoredArrow);
+  assert.equal(restoredArrow.html, "<strong>Urgent</strong> <em>dependency</em>");
+  assert.equal(restoredArrow.text, "Urgent dependency");
+  assert.equal(restoredArrow.fontSize, 22);
+  assert.equal(restoredArrow.fontWeight, 700);
+  assert.equal(restoredArrow.fontStyle, "italic");
+  assert.equal(restoredArrow.textDecoration, "underline");
+  assert.equal(restoredArrow.fontFamily, "Georgia, serif");
+  assert.equal(restoredArrow.color, "#be123c");
+});
+
+test("round-trips table cell components with grp-table groupId", () => {
+  const deck = sampleDeck();
+  const gid = "grp-table-demo";
+  const cells = [
+    { ...defaultComponent("text", 100, 100), id: "c-0-0", groupId: gid, text: "Metric", width: 180, height: 54, fontWeight: 700, background: "#f1f5f9", border: "1px solid #cbd5e1" },
+    { ...defaultComponent("text", 280, 100), id: "c-0-1", groupId: gid, text: "Q1", width: 180, height: 54, fontWeight: 700, background: "#f1f5f9", border: "1px solid #cbd5e1" },
+    { ...defaultComponent("text", 100, 154), id: "c-1-0", groupId: gid, text: "Revenue", width: 180, height: 54, fontWeight: 500, background: "#ffffff", border: "1px solid #cbd5e1" },
+    { ...defaultComponent("text", 280, 154), id: "c-1-1", groupId: gid, text: "$1.2M", width: 180, height: 54, fontWeight: 500, background: "#ffffff", border: "1px solid #cbd5e1" },
+  ];
+  deck.slides[0]!.components = cells;
+  const exported = deckToHtml(deck);
+  assert.match(exported, /data-group="grp-table-demo"/);
+  const bare = exported.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const restored = htmlToDeck(bare);
+  const restoredCells = restored.slides[0]!.components.filter((c) => c.groupId === gid);
+  assert.equal(restoredCells.length, 4);
+  assert.equal(restoredCells[0]!.text, "Metric");
+  assert.equal(restoredCells[3]!.text, "$1.2M");
+});
