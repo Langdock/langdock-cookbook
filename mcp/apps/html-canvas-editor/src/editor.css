@@ -152,6 +152,9 @@ textarea:focus-visible {
   overflow: hidden;
 }
 
+.topbar .brand,
+.topbar .title-group,
+#deck-title,
 #status,
 #panels-btn {
   display: none !important;
