@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.railway/
+.DS_Store
+.env
+.env.*
+!.env.example
+pnpm-workspace.yaml
+data/
