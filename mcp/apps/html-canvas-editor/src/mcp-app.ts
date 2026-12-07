@@ -45,7 +45,7 @@ function applyLayout() {
     props = "hidden";
   } else if (mode === "pip" && !panelsOpen) {
     rail = "compact";
-    props = "hidden";
+    props = "compact";
   } else if (width < 560) {
     rail = "hidden";
     props = "compact";
@@ -60,9 +60,11 @@ function applyLayout() {
   appRoot.dataset.rail = rail;
   appRoot.dataset.props = props;
   appRoot.dataset.narrow = width < 900 ? "1" : "0";
-  const panelsBtn = document.getElementById("panels-btn")!;
-  panelsBtn.setAttribute("aria-pressed", String(panelsOpen));
-  panelsBtn.title = panelsOpen ? "Hide panels" : "Show panels";
+  const panelsBtn = document.getElementById("panels-btn");
+  if (panelsBtn) {
+    panelsBtn.setAttribute("aria-pressed", String(panelsOpen));
+    panelsBtn.title = panelsOpen ? "Hide panels" : "Show panels";
+  }
   editor.wheelPans = mode !== "inline";
   editor.refit();
 }
@@ -100,10 +102,12 @@ function storedTheme(): Theme | undefined {
 function applyTheme() {
   const theme: Theme = storedTheme() ?? hostTheme ?? (osTheme.matches ? "light" : "dark");
   document.documentElement.dataset.theme = theme;
-  const button = document.getElementById("theme-btn")!;
-  const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
-  button.title = label;
-  button.setAttribute("aria-label", label);
+  const button = document.getElementById("theme-btn");
+  if (button) {
+    const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+  }
 }
 
 function toggleTheme() {
@@ -641,7 +645,7 @@ editor.onPresentEnd = () => {
       .catch(() => undefined);
   });
 };
-document.getElementById("panels-btn")!.addEventListener("click", () => {
+document.getElementById("panels-btn")?.addEventListener("click", () => {
   panelsOpen = !panelsOpen;
   applyLayout();
 });
@@ -652,7 +656,7 @@ document.getElementById("maximize-btn")!.addEventListener("click", () => {
     .catch(() => setStatus("Host did not allow full screen"));
 });
 
-document.getElementById("theme-btn")!.addEventListener("click", toggleTheme);
+document.getElementById("theme-btn")?.addEventListener("click", toggleTheme);
 
 app.onhostcontextchanged = (context) => {
   if (context.displayMode) setMode(context.displayMode);

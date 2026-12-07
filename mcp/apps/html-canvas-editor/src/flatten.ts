@@ -460,11 +460,14 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
   }
 
   const steps = collectSteps(root);
-  // Every layer made from the element being visited carries its entrance.
+  // Every layer made from the element being visited carries its entrance and group.
   let animation: LayerAnimation | undefined;
+  let currentGroupId: string | undefined;
   const round = (value: number) => Math.round(value * 100) / 100;
   const add = (component: SlideComponent) => {
-    const boxed = clampComponent(animation ? { ...component, animation } : component);
+    const withGroup =
+      currentGroupId && !component.groupId ? { ...component, groupId: currentGroupId } : component;
+    const boxed = clampComponent(animation ? { ...withGroup, animation } : withGroup);
     const minW = boxed.type === "container" ? 1 : 8;
     const minH = boxed.type === "container" ? 1 : 4;
     if (boxed.width < minW || boxed.height < minH) return;
@@ -614,7 +617,7 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
     });
   };
 
-  const visit = (el: Element, inheritedOpacity: number) => {
+  const visit = (el: Element, inheritedOpacity: number, inheritedGroupId?: string) => {
     const style = computedStyleOf(el);
     const ownOpacity = Number.parseFloat(style.opacity);
     const opacity = inheritedOpacity * (Number.isFinite(ownOpacity) ? ownOpacity : 1);
@@ -626,6 +629,11 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
     const box = mapRect(rect, rootRect, scaleX, scaleY);
     animation = detectAnimation(el, root, steps);
     const tagUpper = el.tagName.toUpperCase();
+    const ownGroupId =
+      el.getAttribute("data-group") ||
+      (tagUpper === "TABLE" ? uid("grp-table") : undefined);
+    const groupId = ownGroupId || inheritedGroupId;
+    currentGroupId = groupId;
 
     if (el.getAttribute("data-component") === "arrow" || el.getAttribute("data-component-type") === "arrow") {
       const x1 = Number(el.getAttribute("data-x1"));
@@ -684,6 +692,74 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
           objectFit: "contain",
         });
       }
+      return;
+    }
+
+    const elementChildrenForCell = [...el.children];
+    const allChildrenInlineForCell =
+      elementChildrenForCell.length === 0 ||
+      elementChildrenForCell.every((child) => isInlineFormattingElement(child));
+
+    if ((tagUpper === "TH" || tagUpper === "TD") && allChildrenInlineForCell) {
+      const { text: cellText, html: cellHtml } = serializeInlineNodes([...el.childNodes], style, scale);
+      const cellBg = paintedBackground(style);
+      const btCell =
+        style.borderTopStyle && style.borderTopStyle !== "none" && !isTransparent(style.borderTopColor)
+          ? Number.parseFloat(style.borderTopWidth) || 0
+          : 0;
+      const bbCell =
+        style.borderBottomStyle && style.borderBottomStyle !== "none" && !isTransparent(style.borderBottomColor)
+          ? Number.parseFloat(style.borderBottomWidth) || 0
+          : 0;
+      const bColorCell =
+        btCell > 0
+          ? cssColorValue(style.borderTopColor)
+          : bbCell > 0
+            ? cssColorValue(style.borderBottomColor)
+            : "rgba(148, 163, 184, 0.25)";
+      const bWidthCell = Math.max(1, round((btCell || bbCell || 1) * scale));
+      const fontSizeCell = Math.max(8, round((Number.parseFloat(style.fontSize) || 18) * scale));
+      const lineHeightCell =
+        Number.parseFloat(style.lineHeight) / Math.max(Number.parseFloat(style.fontSize) || 18, 1) || 1.25;
+      const rawAlignCell = (style.textAlign || "").toLowerCase();
+      const textAlignCell: NonNullable<SlideComponent["textAlign"]> =
+        rawAlignCell === "center"
+          ? "center"
+          : rawAlignCell === "right" || rawAlignCell === "end"
+            ? "right"
+            : "left";
+      const padCell = Math.max(
+        6,
+        round(
+          (((Number.parseFloat(style.paddingTop) || 8) + (Number.parseFloat(style.paddingLeft) || 10)) / 2) *
+            scale,
+        ),
+      );
+      add({
+        id: el.getAttribute("data-id") || uid("cell"),
+        type: "text",
+        name: el.getAttribute("data-slot") || layerName(cellText || (tagUpper === "TH" ? "Header" : "Cell")),
+        x: round(box.x),
+        y: round(box.y),
+        width: Math.max(24, round(box.width)),
+        height: Math.max(20, round(box.height)),
+        opacity: round(opacity),
+        text: cellText || "",
+        html: cellHtml,
+        fontSize: fontSizeCell,
+        fontWeight: Number.parseInt(style.fontWeight, 10) || (tagUpper === "TH" ? 700 : 400),
+        fontFamily: style.fontFamily,
+        color: cssColorValue(style.color),
+        background: cellBg && cellBg !== slide.background ? cellBg : "transparent",
+        border: `${bWidthCell}px solid ${bColorCell}`,
+        borderWidth: bWidthCell,
+        borderStyle: "solid",
+        borderColor: bColorCell,
+        padding: padCell,
+        textAlign: textAlignCell,
+        lineHeight: round(lineHeightCell),
+        groupId: groupId || uid("grp-table"),
+      });
       return;
     }
 
@@ -811,7 +887,8 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
           currentRun.push(node);
         } else {
           flushRun();
-          visit(node, opacity);
+          visit(node, opacity, groupId);
+          currentGroupId = groupId;
         }
       }
     }

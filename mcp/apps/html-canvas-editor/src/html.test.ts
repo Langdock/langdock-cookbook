@@ -350,3 +350,23 @@ test("creates, bends, and round-trips arrow components through HTML", () => {
   assert.equal(restoredArrow.strokeWidth, 4);
   assert.equal(restoredArrow.text, "Key dependency");
 });
+
+test("round-trips table cell components with grp-table groupId", () => {
+  const deck = sampleDeck();
+  const gid = "grp-table-demo";
+  const cells = [
+    { ...defaultComponent("text", 100, 100), id: "c-0-0", groupId: gid, text: "Metric", width: 180, height: 54, fontWeight: 700, background: "#f1f5f9", border: "1px solid #cbd5e1" },
+    { ...defaultComponent("text", 280, 100), id: "c-0-1", groupId: gid, text: "Q1", width: 180, height: 54, fontWeight: 700, background: "#f1f5f9", border: "1px solid #cbd5e1" },
+    { ...defaultComponent("text", 100, 154), id: "c-1-0", groupId: gid, text: "Revenue", width: 180, height: 54, fontWeight: 500, background: "#ffffff", border: "1px solid #cbd5e1" },
+    { ...defaultComponent("text", 280, 154), id: "c-1-1", groupId: gid, text: "$1.2M", width: 180, height: 54, fontWeight: 500, background: "#ffffff", border: "1px solid #cbd5e1" },
+  ];
+  deck.slides[0]!.components = cells;
+  const exported = deckToHtml(deck);
+  assert.match(exported, /data-group="grp-table-demo"/);
+  const bare = exported.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const restored = htmlToDeck(bare);
+  const restoredCells = restored.slides[0]!.components.filter((c) => c.groupId === gid);
+  assert.equal(restoredCells.length, 4);
+  assert.equal(restoredCells[0]!.text, "Metric");
+  assert.equal(restoredCells[3]!.text, "$1.2M");
+});

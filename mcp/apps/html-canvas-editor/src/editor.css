@@ -136,19 +136,25 @@ textarea:focus-visible {
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   flex: 1 1 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .brand {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  min-width: 0;
+  min-width: 36px;
+  flex: 0 1 180px;
   white-space: nowrap;
   overflow: hidden;
+}
+
+#status,
+#panels-btn {
+  display: none !important;
 }
 
 .brand strong {
@@ -659,14 +665,8 @@ button.btn.sm-insert.active {
 
 /* Responsive topbar adaptations */
 #app[data-narrow="1"] .brand span,
-#app[data-narrow="1"] .topbar .sep,
-#app[data-narrow="1"] .sm-insert span {
+#app[data-narrow="1"] .topbar .sep {
   display: none;
-}
-
-#app[data-narrow="1"] .sm-insert {
-  width: 28px;
-  padding: 0;
 }
 
 /* Theme toggle: sun in dark mode, moon in light mode. */
@@ -675,14 +675,25 @@ button.btn.sm-insert.active {
   display: none;
 }
 
-/* Side panel: panel toggle + full screen live in the top bar. */
-#panels-btn,
+/* Side panel: full screen lives in the top bar. */
 #maximize-btn {
   display: none;
 }
-#app[data-mode="pip"] #panels-btn,
 #app[data-mode="pip"] #maximize-btn {
   display: inline-flex;
+}
+
+button.btn.topbar-panel-btn {
+  height: 30px;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+button.btn.topbar-panel-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
 }
 
 button.btn.icon {
@@ -766,6 +777,9 @@ button.btn.play:disabled {
   grid-template-rows: 40px minmax(0, 1fr);
 }
 #app[data-mode="inline"] .topbar-center,
+#app[data-mode="inline"] #add-menu-wrap,
+#app[data-mode="inline"] .history-group,
+#app[data-mode="inline"] .zoom-controls,
 #app[data-mode="inline"] #layers-toggle-btn,
 #app[data-mode="inline"] #inspector-toggle-btn,
 #app[data-mode="inline"] #theme-btn,
@@ -2020,4 +2034,72 @@ button.btn:disabled {
 
 .props .field > span {
   font-size: 12px;
+}
+
+/* --- On-canvas floating table toolbar & table inspector controls --- */
+.table-floating-bar {
+  position: absolute;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 9px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
+  pointer-events: auto;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.table-float-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 4px;
+}
+
+.table-float-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+
+.table-float-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.table-float-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.table-float-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--line-strong);
+}
+
+.table-props-card .table-summary-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
 }

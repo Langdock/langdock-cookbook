@@ -618,7 +618,7 @@ export class SlideEditor {
 
   /** All layers containing (x, y), ordered from top-most to bottom-most. */
   private hitsAt(x: number, y: number): SlideComponent[] {
-    return [...this.current().components]
+    const hits = [...this.current().components]
       .reverse()
       .filter((component) => {
         if (
@@ -634,6 +634,16 @@ export class SlideEditor {
         }
         return true;
       });
+    const topHit = hits[0];
+    const gid = topHit?.groupId;
+    if (hits.length > 1 && topHit && gid && !isTextual(topHit)) {
+      const textIdx = hits.findIndex((c) => c.groupId === gid && isTextual(c));
+      if (textIdx > 0) {
+        const [textHit] = hits.splice(textIdx, 1);
+        hits.unshift(textHit!);
+      }
+    }
+    return hits;
   }
 
   private hit(x: number, y: number): SlideComponent | undefined {
@@ -712,6 +722,7 @@ export class SlideEditor {
       this.selectedId = hit.id;
       this.lastClick = null;
       event.preventDefault();
+      this.setPropsOpen(true);
       this.startTextEdit({ clientX: event.clientX, clientY: event.clientY });
       this.renderLayers();
       this.renderProps();
@@ -756,10 +767,16 @@ export class SlideEditor {
         keep: additive ? [...this.selectedIds] : [],
         moved: false,
       };
-      if (!additive) this.selectedIds = [];
+      if (!additive) {
+        this.selectedIds = [];
+        this.setPropsOpen(false);
+      }
     } else {
       // Grey canvas around the slide: drag pans, like every other canvas tool.
       this.startPan(event);
+    }
+    if (hit) {
+      this.setPropsOpen(this.selectedIds.length > 0);
     }
     this.renderOverlay();
     if (before !== this.selectedIds.join(" ")) {
@@ -983,6 +1000,7 @@ export class SlideEditor {
     }
     if (drag.kind === "marquee") {
       this.renderMarquee(null);
+      this.setPropsOpen(this.selectedIds.length > 0);
       this.renderOverlay();
       this.renderLayers();
       this.renderProps();
@@ -1051,6 +1069,7 @@ export class SlideEditor {
     this.current().components.push(clampComponent(created, this.clampOpts()));
     this.selectedId = created.id;
     this.tool = "select";
+    this.setPropsOpen(true);
     if (type === "image" && pickImage) {
       this.pendingImageId = created.id;
       this.el<HTMLInputElement>("file").click();
@@ -1340,6 +1359,7 @@ export class SlideEditor {
     if (!n) return;
     this.current().components = this.current().components.filter((component) => !this.isSelected(component.id));
     this.selectedIds = [];
+    this.setPropsOpen(false);
     this.commit(n > 1 ? `Deleted ${n} layers` : "Deleted");
   }
 
@@ -1458,6 +1478,7 @@ export class SlideEditor {
         if (this.selectedIds.length) {
           this.finishTextEdit();
           this.selectedId = null;
+          this.setPropsOpen(false);
           this.render();
         }
         return;
@@ -1676,6 +1697,7 @@ export class SlideEditor {
     if (event.key === "Escape") {
       this.selectedId = null;
       this.tool = "select";
+      this.setPropsOpen(false);
       this.render();
       return;
     }
@@ -1857,12 +1879,13 @@ export class SlideEditor {
       note.fontWeight = 600;
       this.current().components.push(clampComponent(note, this.clampOpts()));
       this.selectedId = note.id;
+      this.setPropsOpen(true);
       this.commit("Added callout note");
       this.startTextEdit({ selectAll: true });
       return;
     }
     if (kind === "table") {
-      const gid = uid("grp");
+      const gid = uid("grp-table");
       const cols = 3;
       const rows = 3;
       const cellW = 180;
@@ -1897,6 +1920,7 @@ export class SlideEditor {
       }
       this.current().components.push(...created);
       this.selectedIds = created.map((item) => item.id);
+      this.setPropsOpen(true);
       this.commit("Added table");
       return;
     }
@@ -1964,6 +1988,7 @@ export class SlideEditor {
       const all = [card, title, ...barItems].map((c) => clampComponent(c, this.clampOpts()));
       this.current().components.push(...all);
       this.selectedIds = all.map((c) => c.id);
+      this.setPropsOpen(true);
       this.commit("Added chart");
       return;
     }
@@ -2024,6 +2049,281 @@ export class SlideEditor {
       this.status = error instanceof Error ? error.message : "Could not import file";
       this.renderStatus();
     }
+  }
+
+  setPropsOpen(open: boolean) {
+    this.propsOpen = open;
+    if (open && this.root.dataset.props === "hidden" && this.root.dataset.mode !== "inline") {
+      this.root.dataset.props = "compact";
+    }
+    this.syncPanelsState();
+  }
+
+  private analyzeTableGroup(groupId: string): {
+    cells: SlideComponent[];
+    bgContainers: SlideComponent[];
+    rows: SlideComponent[][];
+    cols: SlideComponent[][];
+  } | null {
+    const members = this.current().components.filter((c) => c.groupId === groupId);
+    if (!members.length) return null;
+
+    const bgContainers: SlideComponent[] = [];
+    const cells: SlideComponent[] = [];
+    const textualCount = members.filter((c) => isTextual(c)).length;
+
+    for (const m of members) {
+      if (m.type === "container" && textualCount >= 2) {
+        const enclosed = members.filter(
+          (other) =>
+            other.id !== m.id &&
+            other.x >= m.x - 8 &&
+            other.y >= m.y - 8 &&
+            other.x + other.width <= m.x + m.width + 8 &&
+            other.y + other.height <= m.y + m.height + 8,
+        );
+        if (enclosed.length >= 2) {
+          bgContainers.push(m);
+          continue;
+        }
+      }
+      cells.push(m);
+    }
+
+    if (!cells.length) return null;
+
+    const sortedByY = [...cells].sort((a, b) => a.y - b.y || a.x - b.x);
+    const rows: SlideComponent[][] = [];
+    for (const cell of sortedByY) {
+      const lastRow = rows[rows.length - 1];
+      if (lastRow && Math.abs(cell.y - lastRow[0]!.y) <= 16) {
+        lastRow.push(cell);
+      } else {
+        rows.push([cell]);
+      }
+    }
+    for (const r of rows) r.sort((a, b) => a.x - b.x);
+
+    const sortedByX = [...cells].sort((a, b) => a.x - b.x || a.y - b.y);
+    const cols: SlideComponent[][] = [];
+    for (const cell of sortedByX) {
+      const lastCol = cols[cols.length - 1];
+      if (lastCol && Math.abs(cell.x - lastCol[0]!.x) <= 16) {
+        lastCol.push(cell);
+      } else {
+        cols.push([cell]);
+      }
+    }
+    for (const col of cols) col.sort((a, b) => a.y - b.y);
+
+    return { cells, bgContainers, rows, cols };
+  }
+
+  isTableGroup(groupId: string): boolean {
+    const info = this.analyzeTableGroup(groupId);
+    if (!info) return false;
+    if (groupId.startsWith("grp-table")) {
+      return info.rows.length >= 1 && info.cols.length >= 1;
+    }
+    return (
+      info.cells.length >= 4 &&
+      info.rows.length >= 2 &&
+      info.cols.length >= 2 &&
+      info.cells.every((c) => isTextual(c)) &&
+      info.rows[0]!.length === info.rows[1]!.length
+    );
+  }
+
+  getActiveTableGroupId(): string | null {
+    const primaryGid = this.selected()?.groupId;
+    if (primaryGid && this.isTableGroup(primaryGid)) return primaryGid;
+    const anyGid = this.selectedAll().find((c) => c.groupId && this.isTableGroup(c.groupId))?.groupId;
+    return anyGid ?? null;
+  }
+
+  addTableRow(groupId?: string) {
+    const gid = groupId ?? this.getActiveTableGroupId();
+    if (!gid) return;
+    const info = this.analyzeTableGroup(gid);
+    if (!info || !info.rows.length) return;
+
+    const lastRow = info.rows[info.rows.length - 1]!;
+    const rowTop = Math.min(...lastRow.map((c) => c.y));
+    const rowBottom = Math.max(...lastRow.map((c) => c.y + c.height));
+    const rowH = Math.max(36, Math.round(rowBottom - rowTop));
+    let gapY = 0;
+    if (info.rows.length >= 2) {
+      const prevRow = info.rows[info.rows.length - 2]!;
+      const prevBottom = Math.max(...prevRow.map((c) => c.y + c.height));
+      gapY = Math.max(0, Math.round(rowTop - prevBottom));
+    }
+    const nextY = Math.round(rowBottom + gapY);
+    const deltaH = rowH + gapY;
+    const rowNumber = info.rows.length;
+    const wasOnlyHeader = info.rows.length === 1;
+
+    const created: SlideComponent[] = lastRow.map((template, cIdx) => {
+      const cell: SlideComponent = {
+        ...structuredClone(template),
+        id: uid(template.type),
+        groupId: gid,
+        y: nextY,
+        height: template.height,
+        name: `Cell ${rowNumber},${cIdx + 1}`,
+        text: cIdx === 0 ? `Item ${rowNumber}` : "—",
+        html: undefined,
+      };
+      if (wasOnlyHeader) {
+        cell.fontWeight = 500;
+        if (cell.background === "#f1f5f9") cell.background = "#ffffff";
+        if (cell.color === "#0f172a") cell.color = "#334155";
+      }
+      return clampComponent(cell, this.clampOpts());
+    });
+
+    for (const bg of info.bgContainers) {
+      if (bg.y + bg.height >= rowBottom - 8) {
+        bg.height += deltaH;
+      }
+    }
+
+    const slide = this.current();
+    if (this.deck.mode !== "slide" && nextY + rowH + 40 > (slide.height ?? SLIDE_HEIGHT)) {
+      slide.height = Math.max(slide.height ?? SLIDE_HEIGHT, nextY + rowH + 48);
+    }
+
+    slide.components.push(...created);
+    const allMembers = slide.components.filter((c) => c.groupId === gid).map((c) => c.id);
+    this.selectedIds = allMembers;
+    this.setPropsOpen(true);
+    this.commit("Added table row");
+  }
+
+  removeTableRow(groupId?: string) {
+    const gid = groupId ?? this.getActiveTableGroupId();
+    if (!gid) return;
+    const info = this.analyzeTableGroup(gid);
+    if (!info || info.rows.length <= 1) return;
+
+    const lastRow = info.rows[info.rows.length - 1]!;
+    const prevRow = info.rows[info.rows.length - 2]!;
+    const lastBottom = Math.max(...lastRow.map((c) => c.y + c.height));
+    const prevBottom = Math.max(...prevRow.map((c) => c.y + c.height));
+    const shrinkH = Math.max(0, Math.round(lastBottom - prevBottom));
+    const removeIds = new Set(lastRow.map((c) => c.id));
+
+    for (const bg of info.bgContainers) {
+      if (shrinkH > 0 && bg.height > shrinkH + 24) {
+        bg.height -= shrinkH;
+      }
+    }
+
+    const slide = this.current();
+    slide.components = slide.components.filter((c) => !removeIds.has(c.id));
+    this.selectedIds = slide.components.filter((c) => c.groupId === gid).map((c) => c.id);
+    this.commit("Removed table row");
+  }
+
+  addTableColumn(groupId?: string) {
+    const gid = groupId ?? this.getActiveTableGroupId();
+    if (!gid) return;
+    const info = this.analyzeTableGroup(gid);
+    if (!info || !info.cols.length) return;
+
+    const size = this.size();
+    const lastCol = info.cols[info.cols.length - 1]!;
+    const colLeft = Math.min(...lastCol.map((c) => c.x));
+    let colRight = Math.max(...lastCol.map((c) => c.x + c.width));
+    let colW = Math.max(80, Math.round(colRight - colLeft));
+    let gapX = 0;
+    if (info.cols.length >= 2) {
+      const prevCol = info.cols[info.cols.length - 2]!;
+      const prevRight = Math.max(...prevCol.map((c) => c.x + c.width));
+      gapX = Math.max(0, Math.round(colLeft - prevRight));
+    }
+
+    const tableLeft = Math.min(...info.cells.map((c) => c.x));
+    const maxRight = size.width - 24;
+    if (colRight + gapX + colW > maxRight) {
+      const currentSpan = Math.max(120, colRight - tableLeft);
+      const targetSpan = Math.max(currentSpan, maxRight - tableLeft);
+      const scale = targetSpan / (currentSpan + gapX + colW);
+      for (const cell of info.cells) {
+        cell.x = Math.round(tableLeft + (cell.x - tableLeft) * scale);
+        cell.width = Math.max(60, Math.round(cell.width * scale));
+      }
+      colRight = Math.max(...lastCol.map((c) => c.x + c.width));
+      colW = Math.max(60, Math.round(colW * scale));
+      gapX = Math.round(gapX * scale);
+    } else {
+      for (const bg of info.bgContainers) {
+        if (bg.x + bg.width >= colRight - 8) {
+          bg.width += colW + gapX;
+        }
+      }
+    }
+
+    const nextX = Math.round(colRight + gapX);
+    const nextColIndex = info.cols.length + 1;
+    const colLetter = String.fromCharCode(65 + ((nextColIndex - 1) % 26));
+
+    const created: SlideComponent[] = info.rows.map((row, rIdx) => {
+      const template = row[row.length - 1]!;
+      const isHeader = rIdx === 0 && (info.rows.length > 1 || (template.fontWeight ?? 400) >= 600);
+      const cell: SlideComponent = {
+        ...structuredClone(template),
+        id: uid(template.type),
+        groupId: gid,
+        x: nextX,
+        y: template.y,
+        width: colW,
+        height: template.height,
+        name: isHeader ? `Header ${nextColIndex}` : `Cell ${rIdx},${nextColIndex}`,
+        text: isHeader ? `Column ${colLetter}` : "—",
+        html: undefined,
+      };
+      return clampComponent(cell, this.clampOpts());
+    });
+
+    const slide = this.current();
+    slide.components.push(...created);
+    this.selectedIds = slide.components.filter((c) => c.groupId === gid).map((c) => c.id);
+    this.setPropsOpen(true);
+    this.commit("Added table column");
+  }
+
+  removeTableColumn(groupId?: string) {
+    const gid = groupId ?? this.getActiveTableGroupId();
+    if (!gid) return;
+    const info = this.analyzeTableGroup(gid);
+    if (!info || info.cols.length <= 1) return;
+
+    const lastCol = info.cols[info.cols.length - 1]!;
+    const prevCol = info.cols[info.cols.length - 2]!;
+    const lastRight = Math.max(...lastCol.map((c) => c.x + c.width));
+    const prevRight = Math.max(...prevCol.map((c) => c.x + c.width));
+    const shrinkW = Math.max(0, Math.round(lastRight - prevRight));
+
+    const removeIds = new Set<string>();
+    for (const row of info.rows) {
+      if (row.length > 1) {
+        removeIds.add(row[row.length - 1]!.id);
+      }
+    }
+    if (!removeIds.size) {
+      for (const c of lastCol) removeIds.add(c.id);
+    }
+
+    for (const bg of info.bgContainers) {
+      if (shrinkW > 0 && bg.width > shrinkW + 40) {
+        bg.width -= shrinkW;
+      }
+    }
+
+    const slide = this.current();
+    slide.components = slide.components.filter((c) => !removeIds.has(c.id));
+    this.selectedIds = slide.components.filter((c) => c.groupId === gid).map((c) => c.id);
+    this.commit("Removed table column");
   }
 
   private syncPanelsState() {
@@ -2118,7 +2418,7 @@ export class SlideEditor {
     const single = selected.length === 1;
     for (const component of selected) {
       const box = document.createElement("div");
-      box.className = single ? "sel" : "sel multi";
+      box.className = single || component.id === this.selectedId ? "sel" : "sel multi";
       box.style.left = `${component.x}px`;
       box.style.top = `${component.y}px`;
       box.style.width = `${component.width}px`;
@@ -2163,6 +2463,47 @@ export class SlideEditor {
       group.style.width = `${bounds.width}px`;
       group.style.height = `${bounds.height}px`;
       overlay.append(group);
+    }
+    const tableGid = this.getActiveTableGroupId();
+    if (tableGid) {
+      const info = this.analyzeTableGroup(tableGid);
+      if (info) {
+        const tableMembers = this.current().components.filter((c) => c.groupId === tableGid);
+        const bounds = groupBounds(tableMembers.length ? tableMembers : selected);
+        const rowCount = info.rows.length;
+        const colCount = info.cols.length;
+        const bar = document.createElement("div");
+        bar.className = "table-floating-bar";
+        const barY = bounds.y >= 46 ? bounds.y - 42 : bounds.y + bounds.height + 10;
+        bar.style.left = `${Math.round(bounds.x + bounds.width / 2)}px`;
+        bar.style.top = `${Math.round(barY)}px`;
+        bar.innerHTML = `
+          <span class="table-float-label">Table ${rowCount}×${colCount}</span>
+          <button type="button" class="table-float-btn" data-table-act="add-row" title="Add row at bottom">+ Row</button>
+          <button type="button" class="table-float-btn" data-table-act="remove-row" title="Remove bottom row" ${rowCount <= 1 ? "disabled" : ""}>− Row</button>
+          <span class="table-float-sep" aria-hidden="true"></span>
+          <button type="button" class="table-float-btn" data-table-act="add-col" title="Add column on right">+ Column</button>
+          <button type="button" class="table-float-btn" data-table-act="remove-col" title="Remove rightmost column" ${colCount <= 1 ? "disabled" : ""}>− Column</button>
+        `;
+        bar.addEventListener("pointerdown", (e) => e.stopPropagation());
+        bar.querySelector("[data-table-act=\"add-row\"]")?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.addTableRow(tableGid);
+        });
+        bar.querySelector("[data-table-act=\"remove-row\"]")?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.removeTableRow(tableGid);
+        });
+        bar.querySelector("[data-table-act=\"add-col\"]")?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.addTableColumn(tableGid);
+        });
+        bar.querySelector("[data-table-act=\"remove-col\"]")?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.removeTableColumn(tableGid);
+        });
+        overlay.append(bar);
+      }
     }
   }
 
@@ -2226,6 +2567,7 @@ export class SlideEditor {
         } else {
           this.selectedId = component.id;
         }
+        this.setPropsOpen(this.selectedIds.length > 0);
         this.renderOverlay();
         this.renderLayers();
         this.renderProps();
@@ -2428,10 +2770,9 @@ export class SlideEditor {
         });
       }
       entries.push({
-        label: "Customize…",
+        label: "Style…",
         action: () => {
-          this.propsOpen = true;
-          this.syncPanelsState();
+          this.setPropsOpen(true);
           this.renderProps();
         },
       });
@@ -2440,6 +2781,26 @@ export class SlideEditor {
         shortcut: "⌘D",
         action: () => this.duplicate(),
       });
+
+      const tableGid = this.getActiveTableGroupId();
+      if (tableGid) {
+        const tableInfo = this.analyzeTableGroup(tableGid);
+        entries.push(
+          { divider: true },
+          { label: "Add table row", action: () => this.addTableRow(tableGid) },
+          {
+            label: "Remove table row",
+            disabled: (tableInfo?.rows.length ?? 1) <= 1,
+            action: () => this.removeTableRow(tableGid),
+          },
+          { label: "Add table column", action: () => this.addTableColumn(tableGid) },
+          {
+            label: "Remove table column",
+            disabled: (tableInfo?.cols.length ?? 1) <= 1,
+            action: () => this.removeTableColumn(tableGid),
+          },
+        );
+      }
 
       const hasGroup = selected.some((c) => Boolean(c.groupId));
       const canGroupCard =
@@ -2477,6 +2838,8 @@ export class SlideEditor {
         { label: "Add arrow", shortcut: "A", action: () => this.placeComponent("arrow", point.x, point.y) },
         { label: "Add box", shortcut: "F", action: () => this.placeComponent("container", point.x, point.y) },
         { label: "Add picture", shortcut: "I", action: () => this.placeComponent("image", point.x, point.y) },
+        { label: "Add callout note", action: () => this.quickInsert("sticky", point) },
+        { label: "Add table", action: () => this.quickInsert("table", point) },
         { divider: true },
         {
           label: "Fit to width",
@@ -2712,7 +3075,6 @@ export class SlideEditor {
               <button type="button" data-quick-add="container">+ Box</button>
               <button type="button" data-quick-add="sticky">+ Callout</button>
               <button type="button" data-quick-add="table">+ Table</button>
-              <button type="button" data-quick-add="chart">+ Chart</button>
               <button type="button" data-quick-add="image">+ Picture</button>
               <button type="button" data-quick-add="input">+ Fill-in box</button>
             </div>
@@ -2819,6 +3181,37 @@ export class SlideEditor {
       return;
     }
 
+    const activeTableGid = this.getActiveTableGroupId();
+    const activeTableInfo = activeTableGid ? this.analyzeTableGroup(activeTableGid) : null;
+    const tableCardMarkup = activeTableInfo
+      ? `
+        <div class="essentials-card table-props-card">
+          <div class="essentials-head">
+            <div class="essentials-title">
+              <span class="essentials-icon">${SECTION_ICONS.layout}</span>
+              <strong>Table</strong>
+              <span class="table-summary-badge">${activeTableInfo.rows.length} × ${activeTableInfo.cols.length}</span>
+            </div>
+          </div>
+          <div class="preset-grid-2">
+            <button type="button" id="table-add-row">+ Add row</button>
+            <button type="button" id="table-remove-row" ${activeTableInfo.rows.length <= 1 ? "disabled" : ""}>− Remove row</button>
+            <button type="button" id="table-add-col">+ Add column</button>
+            <button type="button" id="table-remove-col" ${activeTableInfo.cols.length <= 1 ? "disabled" : ""}>− Remove column</button>
+          </div>
+          <p class="hint">Click a cell twice to type on the canvas, or edit the active cell below.</p>
+        </div>
+      `
+      : "";
+
+    const bindTableCardButtons = () => {
+      if (!activeTableGid) return;
+      props.querySelector("#table-add-row")?.addEventListener("click", () => this.addTableRow(activeTableGid));
+      props.querySelector("#table-remove-row")?.addEventListener("click", () => this.removeTableRow(activeTableGid));
+      props.querySelector("#table-add-col")?.addEventListener("click", () => this.addTableColumn(activeTableGid));
+      props.querySelector("#table-remove-col")?.addEventListener("click", () => this.removeTableColumn(activeTableGid));
+    };
+
     if (this.selectedIds.length > 1) {
       const group = this.selectedAll();
       const bounds = groupBounds(group);
@@ -2828,6 +3221,7 @@ export class SlideEditor {
       const textHex = cssColorToHex(firstTextColor);
       const bgNone = isTransparent(firstBg);
       const bgHex = bgNone ? "#ffffff" : cssColorToHex(firstBg);
+      const activeCell = activeTableInfo && isTextual(selected) ? selected : null;
 
       props.innerHTML = `
         <div class="essentials-card">
@@ -2875,6 +3269,45 @@ export class SlideEditor {
             </label>
           </div>
         </div>
+
+        ${tableCardMarkup}
+
+        ${
+          activeCell
+            ? `
+        <div class="essentials-card">
+          <div class="essentials-head">
+            <div class="essentials-title">
+              <span class="essentials-icon">${SECTION_ICONS.text}</span>
+              <strong>Selected Cell (${escape(activeCell.name || "Cell")})</strong>
+            </div>
+          </div>
+          <div class="field">
+            <label>Cell text</label>
+            <textarea id="prop-text" rows="2">${escape(activeCell.text ?? "")}</textarea>
+          </div>
+          <div class="quick-bar">
+            <label class="quick-color-chip" title="Cell text color">
+              <span class="quick-color-dot" style="background:${cssColorToHex(activeCell.color ?? "#111827")}"></span>
+              <span>Cell text</span>
+              <input id="cell-text-color" type="color" value="${cssColorToHex(activeCell.color ?? "#111827")}" />
+            </label>
+            <label class="quick-color-chip" title="Cell background">
+              <span class="quick-color-dot ${isTransparent(activeCell.background) ? "none" : ""}" ${isTransparent(activeCell.background) ? "" : `style="background:${cssColorToHex(activeCell.background ?? "#ffffff")}"`}></span>
+              <span>Cell fill</span>
+              <input id="cell-bg-color" type="color" value="${isTransparent(activeCell.background) ? "#ffffff" : cssColorToHex(activeCell.background ?? "#ffffff")}" />
+            </label>
+            <div class="quick-toggles">
+              <button class="quick-toggle" id="cell-bold" type="button" data-active="${(activeCell.fontWeight ?? 400) >= 600}" title="Bold"><strong>B</strong></button>
+              <button class="quick-toggle" id="cell-align-left" type="button" data-active="${(activeCell.textAlign ?? "left") === "left"}" title="Align left" style="width:auto;padding:0 6px;font-size:11px">Left</button>
+              <button class="quick-toggle" id="cell-align-center" type="button" data-active="${activeCell.textAlign === "center"}" title="Align center" style="width:auto;padding:0 6px;font-size:11px">Center</button>
+              <button class="quick-toggle" id="cell-align-right" type="button" data-active="${activeCell.textAlign === "right"}" title="Align right" style="width:auto;padding:0 6px;font-size:11px">Right</button>
+            </div>
+          </div>
+        </div>
+        `
+            : ""
+        }
 
         ${this.accordionHtml(
           "group-colors",
@@ -3010,6 +3443,41 @@ export class SlideEditor {
         this.propsOpen = false;
         this.syncPanelsState();
       });
+      bindTableCardButtons();
+      if (activeCell) {
+        this.bindField(
+          "prop-text",
+          (value) => {
+            this.mutateSelected({ text: value, html: undefined }, "Edited cell text", false);
+            const node = this.textNode(activeCell.id);
+            if (node) node.textContent = value;
+          },
+          "input",
+        );
+        const cellTextColor = props.querySelector<HTMLInputElement>("#cell-text-color");
+        cellTextColor?.addEventListener("input", () => this.previewSelected({ color: cellTextColor.value }));
+        cellTextColor?.addEventListener("change", () =>
+          this.mutateSelected({ color: cellTextColor.value }, "Cell text color"),
+        );
+        const cellBgColor = props.querySelector<HTMLInputElement>("#cell-bg-color");
+        cellBgColor?.addEventListener("input", () => this.previewSelected({ background: cellBgColor.value }));
+        cellBgColor?.addEventListener("change", () =>
+          this.mutateSelected({ background: cellBgColor.value }, "Cell background"),
+        );
+        props.querySelector("#cell-bold")?.addEventListener("click", () => {
+          const bold = (activeCell.fontWeight ?? 400) >= 600;
+          this.mutateSelected({ fontWeight: bold ? 400 : 700 }, bold ? "Regular cell text" : "Bold cell text");
+        });
+        props.querySelector("#cell-align-left")?.addEventListener("click", () =>
+          this.mutateSelected({ textAlign: "left" }, "Cell alignment"),
+        );
+        props.querySelector("#cell-align-center")?.addEventListener("click", () =>
+          this.mutateSelected({ textAlign: "center" }, "Cell alignment"),
+        );
+        props.querySelector("#cell-align-right")?.addEventListener("click", () =>
+          this.mutateSelected({ textAlign: "right" }, "Cell alignment"),
+        );
+      }
       props.querySelector("#group-size-down")?.addEventListener("click", () => this.scaleTextSize(-1));
       props.querySelector("#group-size-up")?.addEventListener("click", () => this.scaleTextSize(1));
       props.querySelector("#group-dup")?.addEventListener("click", () => this.duplicate());
@@ -3136,6 +3604,8 @@ export class SlideEditor {
         </div>
 
       </div>
+
+      ${tableCardMarkup}
 
       ${
         selected.type === "arrow"
@@ -3476,6 +3946,7 @@ export class SlideEditor {
     `;
 
     this.bindAccordions();
+    bindTableCardButtons();
 
     // Bind quick actions & layer ordering
     props.querySelector("#props-close-btn")?.addEventListener("click", () => {

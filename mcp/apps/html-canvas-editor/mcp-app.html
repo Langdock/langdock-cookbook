@@ -17,79 +17,49 @@
         <div class="topbar-left">
           <div class="brand">
             <strong id="deck-title">Langdock slides</strong>
-            <span id="status">Loading…</span>
+            <span id="status" hidden>Loading…</span>
           </div>
           <button class="btn pill" id="mode-btn" type="button" title="Switch between open Page view and framed Slide view">
             <svg class="mode-icon mode-icon-page" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></svg>
             <svg class="mode-icon mode-icon-slide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7 9h10M7 13h6" /></svg>
             <span id="mode-btn-label">Page</span>
           </button>
-        </div>
-
-        <div class="topbar-center">
-          <div class="insert-group" role="group" aria-label="Add to page">
-            <div class="add-menu-wrap" id="add-menu-wrap">
-              <button class="btn primary sm-insert" id="add-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="Add elements to page">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-                <span>Add</span>
-                <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-              </button>
-              <div class="add-popover" id="add-menu-popover" role="menu" hidden>
-                <div class="add-popover-head">Add to current view</div>
-                <div class="add-tile-grid">
-                  <button class="add-tile" type="button" role="menuitem" data-insert-kind="text">
-                    <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M5 6h14M12 6v13" /></svg></span>
-                    <span class="add-tile-text"><strong>Text</strong><small>Heading or note</small></span>
-                  </button>
-                  <button class="add-tile" type="button" role="menuitem" data-insert-kind="arrow">
-                    <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg></span>
-                    <span class="add-tile-text"><strong>Arrow</strong><small>Point or connect</small></span>
-                  </button>
-                  <button class="add-tile" type="button" role="menuitem" data-insert-kind="container">
-                    <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /></svg></span>
-                    <span class="add-tile-text"><strong>Box / Card</strong><small>Group or highlight</small></span>
-                  </button>
-                  <button class="add-tile" type="button" role="menuitem" data-insert-kind="image">
-                    <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="m7 14 3.5-3.5 6.5 6.5" /><circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" /></svg></span>
-                    <span class="add-tile-text"><strong>Picture</strong><small>Upload image</small></span>
-                  </button>
-                  <button class="add-tile" type="button" role="menuitem" data-insert-kind="sticky">
-                    <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z" /><path d="M15 3v6h6" /></svg></span>
-                    <span class="add-tile-text"><strong>Sticky note</strong><small>Callout badge</small></span>
-                  </button>
-                  <button class="add-tile" type="button" role="menuitem" data-insert-kind="table">
-                    <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M3 14h18M9 4v16M15 4v16" /></svg></span>
-                    <span class="add-tile-text"><strong>Table</strong><small>Rows &amp; columns</small></span>
-                  </button>
-                  <button class="add-tile" type="button" role="menuitem" data-insert-kind="chart">
-                    <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16" /><rect x="6" y="11" width="3" height="6" rx="1" /><rect x="11" y="7" width="3" height="10" rx="1" /><rect x="16" y="4" width="3" height="13" rx="1" /></svg></span>
-                    <span class="add-tile-text"><strong>Chart</strong><small>Visual bar chart</small></span>
-                  </button>
-                </div>
+          <div class="add-menu-wrap" id="add-menu-wrap">
+            <button class="btn primary sm-insert" id="add-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="Add elements to page">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+              <span>Add</span>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </button>
+            <div class="add-popover" id="add-menu-popover" role="menu" hidden>
+              <div class="add-popover-head">Add to current view</div>
+              <div class="add-tile-grid">
+                <button class="add-tile" type="button" role="menuitem" data-insert-kind="text">
+                  <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M5 6h14M12 6v13" /></svg></span>
+                  <span class="add-tile-text"><strong>Text</strong><small>Heading or note</small></span>
+                </button>
+                <button class="add-tile" type="button" role="menuitem" data-insert-kind="arrow">
+                  <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg></span>
+                  <span class="add-tile-text"><strong>Arrow</strong><small>Point or connect</small></span>
+                </button>
+                <button class="add-tile" type="button" role="menuitem" data-insert-kind="container">
+                  <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /></svg></span>
+                  <span class="add-tile-text"><strong>Box / Card</strong><small>Group or highlight</small></span>
+                </button>
+                <button class="add-tile" type="button" role="menuitem" data-insert-kind="image">
+                  <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="m7 14 3.5-3.5 6.5 6.5" /><circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" /></svg></span>
+                  <span class="add-tile-text"><strong>Picture</strong><small>Upload image</small></span>
+                </button>
+                <button class="add-tile" type="button" role="menuitem" data-insert-kind="sticky">
+                  <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z" /><path d="M15 3v6h6" /></svg></span>
+                  <span class="add-tile-text"><strong>Sticky note</strong><small>Callout badge</small></span>
+                </button>
+                <button class="add-tile" type="button" role="menuitem" data-insert-kind="table">
+                  <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M3 14h18M9 4v16M15 4v16" /></svg></span>
+                  <span class="add-tile-text"><strong>Table</strong><small>Rows &amp; columns</small></span>
+                </button>
               </div>
             </div>
-            <button class="btn ghost sm-insert" id="add-text-btn" type="button" title="Add text (T)">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M5 6h14M12 6v14" /></svg>
-              <span>+ Text</span>
-            </button>
-            <button class="btn ghost sm-insert" id="add-arrow-btn" type="button" title="Add arrow (A)">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
-              <span>+ Arrow</span>
-            </button>
-            <button class="btn ghost sm-insert" id="add-box-btn" type="button" title="Add card or box (F)">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
-              <span>+ Box</span>
-            </button>
-            <button class="btn ghost sm-insert" id="add-image-btn" type="button" title="Add picture (I)" hidden>
-              <span>+ Image</span>
-            </button>
           </div>
-          <span class="sep"></span>
-          <div class="text-scale-group" role="group" aria-label="Text size">
-            <button class="btn ghost sm-insert text-scale-btn" id="topbar-text-smaller" type="button" title="Make text smaller (selected or whole page)" aria-label="Make text smaller">A−</button>
-            <button class="btn ghost sm-insert text-scale-btn" id="topbar-text-larger" type="button" title="Make text larger (selected or whole page)" aria-label="Make text larger">A+</button>
-          </div>
-          <span class="sep"></span>
           <div class="history-group" role="group" aria-label="History">
             <button class="btn icon ghost" id="undo-btn" type="button" title="Undo (⌘Z)" aria-label="Undo" disabled>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11" /></svg>
@@ -98,20 +68,21 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13" /></svg>
             </button>
           </div>
-          <span class="sep"></span>
+        </div>
+
+        <div class="topbar-actions">
           <div class="zoom-controls" role="group" aria-label="Canvas zoom">
             <button class="btn icon ghost" id="zoom-out-btn" type="button" title="Zoom out" aria-label="Zoom out">−</button>
             <button class="btn ghost" id="fit-btn" type="button" title="Fit to window">100%</button>
             <button class="btn icon ghost" id="zoom-in-btn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
           </div>
-        </div>
-
-        <div class="topbar-actions">
-          <button class="btn icon ghost" id="layers-toggle-btn" type="button" title="Toggle layers list" aria-label="Toggle layers list" aria-pressed="false">
+          <button class="btn ghost topbar-panel-btn" id="layers-toggle-btn" type="button" title="Toggle layers list" aria-label="Toggle layers list" aria-pressed="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" /><path d="m3 12 9 4.5 9-4.5" /><path d="m3 16.5 9 4.5 9-4.5" /></svg>
+            <span>Layers</span>
           </button>
-          <button class="btn icon ghost" id="inspector-toggle-btn" type="button" title="Toggle style menu" aria-label="Toggle style menu" aria-pressed="false">
+          <button class="btn ghost topbar-panel-btn" id="inspector-toggle-btn" type="button" title="Toggle style menu" aria-label="Toggle style menu" aria-pressed="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" /><line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" /><line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" /><line x1="2" y1="14" x2="6" y2="14" /><line x1="10" y1="8" x2="14" y2="8" /><line x1="18" y1="16" x2="22" y2="16" /></svg>
+            <span>Style</span>
           </button>
           <button class="btn play" id="play-btn" type="button" title="Play animations" aria-label="Play animations">
             <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.6v12.8a1 1 0 0 0 1.5.86l10.2-6.4a1 1 0 0 0 0-1.72L9.5 4.74A1 1 0 0 0 8 5.6Z" /></svg>
@@ -157,14 +128,7 @@
             </div>
           </details>
 
-          <button class="btn icon ghost" id="theme-btn" type="button" title="Switch to light mode" aria-label="Switch to light mode">
-            <!-- sun (shown in dark mode) -->
-            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" /></svg>
-            <!-- moon (shown in light mode) -->
-            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></svg>
-          </button>
-          <!-- Side panel only: toggle the tool/layer/props panels, or go full screen. -->
-          <button class="btn icon ghost" id="panels-btn" type="button" title="Show panels" aria-label="Show panels" aria-pressed="false">
+          <button class="btn icon ghost" id="panels-btn" type="button" title="Show panels" aria-label="Show panels" aria-pressed="false" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M9 5v14M15 5v14" /></svg>
           </button>
           <button class="btn icon ghost" id="maximize-btn" type="button" title="Full screen" aria-label="Full screen">
