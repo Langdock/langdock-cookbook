@@ -185,8 +185,33 @@ export function componentNode(component: SlideComponent, fillable = false): HTML
     text.style.letterSpacing = normalized.letterSpacing != null ? `${normalized.letterSpacing}px` : "";
     el.append(text);
   } else if (normalized.type === "arrow") {
-    const { svg, labelHtml, midLocalX, midLocalY } = renderArrowSvgMarkup(normalized);
-    el.innerHTML = `${svg}${labelHtml || `<div class="arrow-label text" data-empty="true" style="left:${Math.round(midLocalX * 10) / 10}px;top:${Math.round(midLocalY * 10) / 10}px;color:${normalized.strokeColor || normalized.color || "#2563eb"};border-color:${normalized.strokeColor || normalized.color || "#2563eb"};font-size:${normalized.fontSize ?? 15}px;font-weight:${normalized.fontWeight ?? 600};font-family:${normalized.fontFamily ?? "Inter, system-ui, sans-serif"}"></div>`}`;
+    const { svg, midLocalX, midLocalY } = renderArrowSvgMarkup(normalized);
+    el.innerHTML = svg;
+    const label = document.createElement("div");
+    label.className = "arrow-label text";
+    const labelText = (normalized.text ?? "").trim();
+    if (!labelText) label.dataset.empty = "true";
+    label.style.left = `${Math.round(midLocalX * 10) / 10}px`;
+    label.style.top = `${Math.round(midLocalY * 10) / 10}px`;
+    const strokeCol = normalized.strokeColor || normalized.color || "#2563eb";
+    label.style.color = normalized.color || strokeCol;
+    label.style.borderColor = strokeCol;
+    label.style.fontSize = `${normalized.fontSize ?? 15}px`;
+    label.style.fontWeight = String(normalized.fontWeight ?? 600);
+    label.style.fontFamily = normalized.fontFamily ?? "Inter, system-ui, sans-serif";
+    label.style.fontStyle = normalized.fontStyle ?? "normal";
+    label.style.textDecoration = normalized.textDecoration ?? "none";
+    if (labelText && canRenderInlineHtml(normalized)) {
+      const template = document.createElement("template");
+      template.innerHTML = normalized.html!;
+      for (const child of [...template.content.childNodes]) {
+        const clean = sanitizeInlineNode(child, document);
+        if (clean) label.append(clean);
+      }
+    } else {
+      label.textContent = labelText;
+    }
+    el.append(label);
   } else if (normalized.type === "image") {
     if (normalized.src) {
       const img = document.createElement("img");
@@ -201,7 +226,34 @@ export function componentNode(component: SlideComponent, fillable = false): HTML
       el.append(ph);
     }
   } else if (normalized.type === "html") {
-    el.innerHTML = normalized.html ?? "";
+    const template = document.createElement("template");
+    template.innerHTML = normalized.html ?? "";
+    const blockedTags = new Set(["SCRIPT", "IFRAME", "OBJECT", "EMBED", "APPLET", "BASE", "META", "LINK", "FORM"]);
+    const walk = (root: ParentNode) => {
+      for (const child of [...root.childNodes]) {
+        if (child instanceof Element) {
+          if (blockedTags.has(child.tagName.toUpperCase())) {
+            child.remove();
+            continue;
+          }
+          for (const attr of [...child.attributes]) {
+            const name = attr.name.toLowerCase();
+            const val = attr.value.trim();
+            if (name.startsWith("on") || name === "srcdoc") {
+              child.removeAttribute(attr.name);
+            } else if (
+              (name === "href" || name === "src" || name === "xlink:href" || name === "action" || name === "formaction") &&
+              /^(?:javascript|vbscript|data\s*:\s*text\/html)/i.test(val.replace(/[\s\u0000-\u001f]+/g, ""))
+            ) {
+              child.removeAttribute(attr.name);
+            }
+          }
+          walk(child);
+        }
+      }
+    };
+    walk(template.content);
+    el.append(template.content);
   }
   return el;
 }

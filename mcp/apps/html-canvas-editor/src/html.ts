@@ -40,8 +40,22 @@ function sanitizeExportInlineHtml(html: string): string {
   return html
     .replace(/<script\b[\s\S]*?<\/script>/gi, "")
     .replace(/<style\b[\s\S]*?<\/style>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/<\/?(?!(?:strong|b|em|i|u|s|mark|small|sub|sup|code|a|span|br|wbr)(?:[\s/>]|$))[a-z][^>]*>/gi, "")
+    .replace(/(?:\s|\/)on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (full, d, s, u) => {
+      const raw = (d ?? s ?? u ?? "").trim();
+      const decoded = unescapeHtml(raw).replace(/[\s\u0000-\u001f]+/g, "");
+      return /^(?:https?:|mailto:|tel:|#|\/)/i.test(decoded) ? full : "";
+    })
     .replace(/javascript\s*:/gi, "");
+}
+
+function sanitizeBlockExportHtml(html: string): string {
+  return html
+    .replace(/<(?:script|iframe|object|embed|applet|base|meta|link|form)\b[\s\S]*?(?:<\/(?:script|iframe|object|embed|applet|form)>|>)/gi, "")
+    .replace(/(?:\s|\/)on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(?:\s|\/)srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/(?:javascript|vbscript)\s*:/gi, "");
 }
 
 function canExportInlineHtml(component: SlideComponent): boolean {
@@ -122,7 +136,13 @@ function renderComponent(component: SlideComponent): string {
   }
 
   if (normalized.type === "arrow") {
-    const { svg, labelHtml } = renderArrowSvgMarkup(normalized);
+    const { svg, labelHtml, midLocalX, midLocalY } = renderArrowSvgMarkup(normalized);
+    const strokeCol = escapeHtml(normalized.strokeColor || normalized.color || "#2563eb");
+    const labelCol = escapeHtml(normalized.color || normalized.strokeColor || "#2563eb");
+    const richLabelHtml =
+      normalized.text && canExportInlineHtml(normalized)
+        ? `<div class="arrow-label text" style="left:${Math.round(midLocalX * 10) / 10}px;top:${Math.round(midLocalY * 10) / 10}px;color:${labelCol};border-color:${strokeCol};font-size:${normalized.fontSize ?? 15}px;font-weight:${normalized.fontWeight ?? 600};font-family:${escapeHtml(normalized.fontFamily ?? "Inter, system-ui, sans-serif")}${normalized.fontStyle ? `;font-style:${escapeHtml(normalized.fontStyle)}` : ""}${normalized.textDecoration ? `;text-decoration:${escapeHtml(normalized.textDecoration)}` : ""}">${sanitizeExportInlineHtml(normalized.html!)}</div>`
+        : labelHtml;
     const arrowAttrs = [
       `data-component-type="arrow"`,
       `data-x1="${normalized.x1}"`,
@@ -133,14 +153,19 @@ function renderComponent(component: SlideComponent): string {
       `data-arrow-heads="${normalized.arrowHeads ?? "end"}"`,
       `data-arrow-dash="${normalized.arrowDash ?? "solid"}"`,
       `data-arrow-curve="${normalized.arrowCurve ?? -28}"`,
-      `data-stroke-color="${escapeHtml(normalized.strokeColor || normalized.color || "#2563eb")}"`,
+      `data-stroke-color="${strokeCol}"`,
+      normalized.color ? `data-color="${escapeHtml(normalized.color)}"` : "",
       `data-stroke-width="${normalized.strokeWidth ?? 3}"`,
       normalized.text ? `data-label="${escapeHtml(normalized.text)}"` : "",
       normalized.fontSize ? `data-font-size="${normalized.fontSize}"` : "",
+      normalized.fontWeight ? `data-font-weight="${normalized.fontWeight}"` : "",
+      normalized.fontFamily ? `data-font-family="${escapeHtml(normalized.fontFamily)}"` : "",
+      normalized.fontStyle ? `data-font-style="${escapeHtml(normalized.fontStyle)}"` : "",
+      normalized.textDecoration ? `data-text-decoration="${escapeHtml(normalized.textDecoration)}"` : "",
     ]
       .filter(Boolean)
       .join(" ");
-    return `<div ${common} ${arrowAttrs}>${svg}${labelHtml}</div>`;
+    return `<div ${common} ${arrowAttrs}>${svg}${richLabelHtml}</div>`;
   }
 
   if (normalized.type === "input") {
@@ -157,7 +182,7 @@ function renderComponent(component: SlideComponent): string {
   }
 
   if (normalized.type === "html") {
-    return `<div ${common}>${normalized.html ?? ""}</div>`;
+    return `<div ${common}>${sanitizeBlockExportHtml(normalized.html ?? "")}</div>`;
   }
 
   return `<div ${common}></div>`;
@@ -337,11 +362,11 @@ export function deckToHtml(deck: Deck): string {
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-${deck.fontCss ? `  <style>\n${deck.fontCss}\n  </style>\n` : ""}  <style>${PRESENTATION_CSS}${animations}
+${deck.fontCss ? `  <style>\n${deck.fontCss.replace(/<\/style/gi, "")}\n  </style>\n` : ""}  <style>${PRESENTATION_CSS}${animations}
   </style>
 </head>
 <body>
-  <main class="deck"${fillable ? ` data-stamp="${stampOf(payload)}"` : ""}>
+  <main class="deck" data-mode="${escapeHtml(deck.mode ?? "free")}"${fillable ? ` data-stamp="${stampOf(payload)}"` : ""}>
 ${deck.slides.map((slide, index) => renderSlide(slide, index, deck)).join("\n")}
   </main>
   <div class="counter"></div>
@@ -458,11 +483,20 @@ function parseExportedDeck(html: string): Deck | null {
         component.arrowDash = (attr(tag, "data-arrow-dash") as ArrowDash) || "solid";
         component.arrowCurve = attr(tag, "data-arrow-curve") ? Number(attr(tag, "data-arrow-curve")) : -28;
         component.strokeColor = unescapeHtml(attr(tag, "data-stroke-color")) || "#2563eb";
-        component.color = component.strokeColor;
+        component.color = unescapeHtml(attr(tag, "data-color")) || component.strokeColor;
         component.strokeWidth = attr(tag, "data-stroke-width") ? Number(attr(tag, "data-stroke-width")) : 3;
         const labelAttr = unescapeHtml(attr(tag, "data-label"));
         if (labelAttr) component.text = labelAttr;
+        const labelNodeHtml = inner.match(/<div\b[^>]*class="[^"]*\barrow-label\b[^"]*"[^>]*>([\s\S]*?)<\/div>\s*$/i)?.[1] ?? "";
+        if (/<(?:strong|b|em|i|u|s|mark|small|sub|sup|code|a|span|br)\b/i.test(labelNodeHtml)) {
+          component.html = sanitizeExportInlineHtml(labelNodeHtml);
+        }
         if (attr(tag, "data-font-size")) component.fontSize = Number(attr(tag, "data-font-size"));
+        if (attr(tag, "data-font-weight")) component.fontWeight = Number(attr(tag, "data-font-weight"));
+        if (attr(tag, "data-font-family")) component.fontFamily = unescapeHtml(attr(tag, "data-font-family"));
+        const arrowFontStyle = attr(tag, "data-font-style");
+        if (arrowFontStyle === "italic" || arrowFontStyle === "normal") component.fontStyle = arrowFontStyle;
+        if (attr(tag, "data-text-decoration")) component.textDecoration = unescapeHtml(attr(tag, "data-text-decoration"));
         slide.components.push(syncArrowBounds(component));
         continue;
       }
@@ -524,20 +558,21 @@ function parseExportedDeck(html: string): Deck | null {
         component.src = inner.match(/src="([^"]*)"/)?.[1] ?? "";
       }
       if (type === "html") {
-        component.html = inner;
+        component.html = sanitizeBlockExportHtml(inner);
       }
       slide.components.push(component);
     }
     slides.push(slide);
   }
   if (!slides.some((slide) => slide.components.length)) return null;
-  const title = html.match(/<title>([^<]+)<\/title>/i)?.[1] ?? "Imported deck";
+  const title = unescapeHtml(html.match(/<title>([^<]+)<\/title>/i)?.[1] ?? "Imported deck");
+  const mainMode = html.match(/<main\b[^>]*class="[^"]*\bdeck\b[^"]*"[^>]*\bdata-mode="(slide|free)"/i)?.[1] as "slide" | "free" | undefined;
   const firstSlide = slides[0];
   return {
     title,
     width: firstSlide?.width ?? SLIDE_WIDTH,
     height: firstSlide?.height ?? SLIDE_HEIGHT,
-    mode: "free",
+    mode: mainMode ?? "free",
     slides,
     source: "user",
     updatedAt: new Date().toISOString(),
@@ -800,7 +835,7 @@ function extractApproxSlide(markup: string, index: number): Slide {
       width: slide.width ?? SLIDE_WIDTH,
       height: slide.height ?? SLIDE_HEIGHT,
       opacity: 1,
-      html: markup.trim(),
+      html: sanitizeBlockExportHtml(markup.trim()),
     });
   } else if (!slide.height && y + 80 > SLIDE_HEIGHT) {
     // Allow tall HTML documents to grow naturally instead of boxing at 1080px

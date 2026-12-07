@@ -37,7 +37,7 @@ test("exports input fields as fillable textareas that survive a re-import", () =
   const html = deckToHtml(deck);
   assert.match(html, /<textarea data-field [^>]*placeholder="Your &quot;answer&quot;"/);
   assert.match(html, /class="save"/, "a fillable deck can save a filled-in copy");
-  assert.match(html, /<main class="deck" data-stamp="[a-z0-9]+">/);
+  assert.match(html, /<main class="deck"[^>]*data-stamp="[a-z0-9]+">/);
   assert.ok(!html.includes("<b>yes</b>"), "typed text is escaped, never markup");
 
   // Lossless through the embedded deck JSON.
@@ -349,6 +349,45 @@ test("creates, bends, and round-trips arrow components through HTML", () => {
   assert.equal(restoredArrow.strokeColor, "#D97706");
   assert.equal(restoredArrow.strokeWidth, 4);
   assert.equal(restoredArrow.text, "Key dependency");
+});
+
+test("round-trips arrow label typography, rich inline HTML, and deck mode without deck-data script", () => {
+  const deck = emptyDeck("Arrow Typography");
+  deck.mode = "free";
+  const arrow = {
+    ...defaultComponent("arrow", 120, 140),
+    x1: 120,
+    y1: 180,
+    x2: 460,
+    y2: 260,
+    arrowStyle: "elbow" as const,
+    text: "Urgent dependency",
+    html: "<strong>Urgent</strong> <em>dependency</em>",
+    fontSize: 22,
+    fontWeight: 700,
+    fontStyle: "italic" as const,
+    textDecoration: "underline",
+    fontFamily: "Georgia, serif",
+    color: "#be123c",
+  };
+  deck.slides[0]!.components = [arrow];
+  const exported = deckToHtml(deck);
+  assert.match(exported, /data-mode="free"/);
+  assert.match(exported, /<strong>Urgent<\/strong> <em>dependency<\/em>/);
+
+  const bare = exported.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const restored = htmlToDeck(bare);
+  assert.equal(restored.mode, "free");
+  const restoredArrow = restored.slides[0]!.components.find((c) => c.id === arrow.id);
+  assert.ok(restoredArrow);
+  assert.equal(restoredArrow.html, "<strong>Urgent</strong> <em>dependency</em>");
+  assert.equal(restoredArrow.text, "Urgent dependency");
+  assert.equal(restoredArrow.fontSize, 22);
+  assert.equal(restoredArrow.fontWeight, 700);
+  assert.equal(restoredArrow.fontStyle, "italic");
+  assert.equal(restoredArrow.textDecoration, "underline");
+  assert.equal(restoredArrow.fontFamily, "Georgia, serif");
+  assert.equal(restoredArrow.color, "#be123c");
 });
 
 test("round-trips table cell components with grp-table groupId", () => {

@@ -640,7 +640,12 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
       const y1 = Number(el.getAttribute("data-y1"));
       const x2 = Number(el.getAttribute("data-x2"));
       const y2 = Number(el.getAttribute("data-y2"));
-      const labelText = el.getAttribute("data-label") ?? el.querySelector(".arrow-label")?.textContent?.trim() ?? "";
+      const labelEl = el.querySelector(".arrow-label");
+      const labelText = el.getAttribute("data-label") ?? labelEl?.textContent?.trim() ?? "";
+      const labelInnerHtml = labelEl?.innerHTML?.trim() ?? "";
+      const fontSizeAttr = Number(el.getAttribute("data-font-size"));
+      const fontWeightAttr = Number(el.getAttribute("data-font-weight"));
+      const fontFamilyAttr = el.getAttribute("data-font-family") || undefined;
       const arrowComp: SlideComponent = {
         id: el.getAttribute("data-id") || uid("arrow"),
         type: "arrow",
@@ -656,8 +661,13 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
         arrowDash: (el.getAttribute("data-arrow-dash") as ArrowDash) || "solid",
         arrowCurve: Number(el.getAttribute("data-arrow-curve")) || 0,
         strokeColor: el.getAttribute("data-stroke-color") || "#2563eb",
+        color: el.getAttribute("data-stroke-color") || "#2563eb",
         strokeWidth: Number(el.getAttribute("data-stroke-width")) || 3,
         text: labelText,
+        html: /<(strong|b|em|i|u|s|mark|small|sub|sup|code|a|span|br)\b/i.test(labelInnerHtml) ? labelInnerHtml : undefined,
+        fontSize: Number.isFinite(fontSizeAttr) && fontSizeAttr > 0 ? fontSizeAttr : undefined,
+        fontWeight: Number.isFinite(fontWeightAttr) && fontWeightAttr > 0 ? fontWeightAttr : undefined,
+        fontFamily: fontFamilyAttr,
         groupId: el.getAttribute("data-group") || undefined,
       };
       add(syncArrowBounds(arrowComp));
@@ -680,7 +690,7 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
 
     // Inline icons/illustrations become image layers; text inside is skipped.
     if (tagUpper === "SVG") {
-      const src = svgToDataUri(el, style, rect);
+      const src = svgToDataUri(el as unknown as SVGSVGElement, style, rect);
       if (src) {
         add({
           id: uid("image"),
@@ -895,8 +905,7 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
     flushRun();
   };
 
-  const rootOpacity = Number.parseFloat(rootStyle.opacity);
-  const initialOpacity = Number.isFinite(rootOpacity) && rootOpacity > 0 ? 1 : 1;
+  const initialOpacity = 1;
   // Also handle direct text nodes on root if any
   const rootInlineNodes = [...root.childNodes].filter(
     (n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
@@ -1362,8 +1371,28 @@ function applySlideMasterTemplates(scope: ParentNode, docTitle: string) {
   });
 }
 
-const FONT_HOST =
-  /fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|api\.fontshare\.com|fonts\.cdnfonts\.com|@fontsource|rsms\.me\/inter/i;
+const ALLOWED_FONT_HOSTS = new Set([
+  "fonts.googleapis.com",
+  "fonts.bunny.net",
+  "use.typekit.net",
+  "api.fontshare.com",
+  "fonts.cdnfonts.com",
+  "rsms.me",
+]);
+
+function isAllowedFontUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /["'()<>\s;]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed, "https://fonts.googleapis.com");
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (ALLOWED_FONT_HOSTS.has(host)) return true;
+    return (host === "cdn.jsdelivr.net" || host === "unpkg.com") && /@fontsource\//i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The CSS the imported deck's typography depends on: webfont stylesheets and
@@ -1373,15 +1402,18 @@ const FONT_HOST =
 export function collectFontCss(doc: Document): string {
   const parts: string[] = [];
   doc.querySelectorAll('link[rel~="stylesheet"]').forEach((link) => {
-    const href = link.getAttribute("href") ?? "";
-    if (FONT_HOST.test(href)) parts.push(`@import url("${href}");`);
+    const href = (link.getAttribute("href") ?? "").trim();
+    if (isAllowedFontUrl(href)) parts.push(`@import url("${href}");`);
   });
   doc.querySelectorAll("style").forEach((style) => {
-    const css = style.textContent ?? "";
+    const css = (style.textContent ?? "").replace(/<\/style/gi, "");
     for (const match of css.matchAll(/@import\s+(?:url\()?\s*["']?([^"')\s;]+)["']?\s*\)?[^;]*;/g)) {
-      if (FONT_HOST.test(match[1] ?? "")) parts.push(match[0]);
+      const url = match[1] ?? "";
+      if (isAllowedFontUrl(url)) parts.push(`@import url("${url}");`);
     }
-    for (const match of css.matchAll(/@font-face\s*\{[^}]*\}/g)) parts.push(match[0]);
+    for (const match of css.matchAll(/@font-face\s*\{[^}]*\}/g)) {
+      parts.push(match[0].replace(/<\/style/gi, ""));
+    }
   });
   return [...new Set(parts)].join("\n");
 }

@@ -523,8 +523,9 @@ export function renderArrowSvgMarkup(comp: SlideComponent): {
   const svg = `<svg class="arrow-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" fill="none" style="overflow:visible;display:block;width:100%;height:100%"><path class="arrow-hit" d="${shaftD}" stroke="transparent" stroke-width="${Math.max(18, sw + 14)}" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path class="arrow-shaft" d="${shaftD}" stroke="${escapeXml(color)}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dashAttr} fill="none"/>${headPaths.map((d) => `<path class="arrow-head" d="${d}" stroke="${escapeXml(color)}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`).join("")}</svg>`;
 
   const labelText = (synced.text ?? "").trim();
+  const labelCol = synced.color || color;
   const labelHtml = labelText
-    ? `<div class="arrow-label text" style="left:${round1(midLocalX)}px;top:${round1(midLocalY)}px;color:${escapeXml(color)};border-color:${escapeXml(color)};font-size:${synced.fontSize ?? 15}px;font-weight:${synced.fontWeight ?? 600};font-family:${escapeXml(synced.fontFamily ?? "Inter, system-ui, sans-serif")}">${escapeXml(labelText)}</div>`
+    ? `<div class="arrow-label text" style="left:${round1(midLocalX)}px;top:${round1(midLocalY)}px;color:${escapeXml(labelCol)};border-color:${escapeXml(color)};font-size:${synced.fontSize ?? 15}px;font-weight:${synced.fontWeight ?? 600};font-family:${escapeXml(synced.fontFamily ?? "Inter, system-ui, sans-serif")}${synced.fontStyle ? `;font-style:${escapeXml(synced.fontStyle)}` : ""}${synced.textDecoration ? `;text-decoration:${escapeXml(synced.textDecoration)}` : ""}">${escapeXml(labelText)}</div>`
     : "";
 
   return { svg, labelHtml, midLocalX, midLocalY };

@@ -89,7 +89,7 @@ The server starts on `http://localhost:8788`:
 | `PORT` | No | Port to listen on (default: `8788`) |
 | `PUBLIC_URL` | No | Public base URL injected into the app HTML for download links and live SSE streams when running behind a reverse proxy (defaults to `X-Forwarded-Proto` / `X-Forwarded-Host` or the request host) |
 | `MCP_AUTH_TOKEN` | No | Optional Bearer token; when set, `/mcp` requires `Authorization: Bearer <MCP_AUTH_TOKEN>` |
-| `DATA_DIR` | No | Directory for persisted deck JSON snapshots (default: `./data`) |
+| `DECK_DATA_DIR` | No | Directory for persisted deck JSON snapshots (default: `./data`; set to `none` or `off` for in-memory only) |
 
 ---
 
@@ -140,7 +140,7 @@ Arbitrary HTML documents and slide decks are flattened in the browser into edita
 - When an agent modifies HTML via `update_canvas`, `parseAgentHtml` in `server.ts` detects changes against the embedded `<script id="deck-data">` JSON so fresh agent markup is always re-flattened cleanly while preserving fonts, mode, and animations.
 
 ### Native PowerPoint Import & Export (`src/pptx-import.ts`, `src/pptx.ts`)
-- **Import**: `.pptx` files passed to `open_slide_canvas` via `file` are parsed directly from Office Open XML (resolving layout/master/theme placeholders, scheme colors, fonts, and entrance animations into editable canvas layers).
+- **Import**: `.pptx` files passed to `open_slide_canvas` via `file`, selected via **Import**, or dropped onto the canvas are parsed directly from Office Open XML in both Node.js and the browser (resolving layout/master/theme placeholders, scheme colors, fonts, and entrance animations into editable canvas layers).
 - **Export**: `export_slides_pptx` (or the **Export ▾ → PowerPoint (.pptx)** button in the top bar) writes Office Open XML directly (`jszip` + `@resvg/resvg-js` for SVG rasterization)—converting text boxes, cards, images, and arrows/connectors into native PowerPoint shapes.
 
 ### Responsive MCP App Surfaces (`src/mcp-app.ts`)

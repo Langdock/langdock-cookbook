@@ -155,8 +155,7 @@ textarea:focus-visible {
 .topbar .brand,
 .topbar .title-group,
 #deck-title,
-#status,
-#panels-btn {
+#status {
   display: none !important;
 }
 
@@ -178,14 +177,6 @@ textarea:focus-visible {
   text-overflow: ellipsis;
 }
 
-.topbar-center {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.insert-group,
 .history-group,
 .zoom-controls {
   display: inline-flex;
@@ -203,14 +194,6 @@ textarea:focus-visible {
 .topbar-actions {
   align-items: center;
   justify-content: flex-end;
-  flex-shrink: 0;
-}
-
-.topbar .sep {
-  width: 1px;
-  height: 18px;
-  margin: 0 4px;
-  background: var(--line-strong);
   flex-shrink: 0;
 }
 
@@ -667,21 +650,15 @@ button.btn.sm-insert.active {
 }
 
 /* Responsive topbar adaptations */
-#app[data-narrow="1"] .brand span,
-#app[data-narrow="1"] .topbar .sep {
+#app[data-narrow="1"] .brand span {
   display: none;
 }
 
-/* Theme toggle: sun in dark mode, moon in light mode. */
-:root[data-theme="light"] #theme-btn .icon-sun,
-:root:not([data-theme="light"]) #theme-btn .icon-moon {
-  display: none;
-}
-
-/* Side panel: full screen lives in the top bar. */
+/* Inline card & side panel: full screen button lives in the top bar. */
 #maximize-btn {
   display: none;
 }
+#app[data-mode="inline"] #maximize-btn,
 #app[data-mode="pip"] #maximize-btn {
   display: inline-flex;
 }
@@ -779,13 +756,7 @@ button.btn.play:disabled {
 #app[data-mode="inline"][data-filmstrip="false"] {
   grid-template-rows: 40px minmax(0, 1fr);
 }
-#app[data-mode="inline"] .topbar-center,
-#app[data-mode="inline"] #add-menu-wrap,
-#app[data-mode="inline"] .history-group,
-#app[data-mode="inline"] .zoom-controls,
 #app[data-mode="inline"] #layers-toggle-btn,
-#app[data-mode="inline"] #inspector-toggle-btn,
-#app[data-mode="inline"] #theme-btn,
 #app[data-mode="inline"] .brand span {
   display: none;
 }

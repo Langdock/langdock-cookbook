@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import JSZip from "jszip";
 import type { Deck, LayerAnimation, Slide, SlideComponent } from "./types.ts";
 import { SLIDE_HEIGHT, SLIDE_WIDTH, renderArrowSvgMarkup, syncArrowBounds } from "./types.ts";
@@ -624,11 +626,52 @@ class MediaStore {
   }
 }
 
+function isPrivateOrLocalIp(ip: string): boolean {
+  const normalized = ip.toLowerCase().replace(/^::ffff:/, "");
+  if (isIP(normalized) === 4) {
+    const parts = normalized.split(".").map(Number);
+    const [a = 0, b = 0] = parts;
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return (
+    normalized === "::1" ||
+    normalized === "::" ||
+    normalized.startsWith("fe80:") ||
+    normalized.startsWith("fc") ||
+    normalized.startsWith("fd")
+  );
+}
+
+async function isSafePublicUrl(rawUrl: string): Promise<boolean> {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false;
+    if (isIP(host)) return !isPrivateOrLocalIp(host);
+    const records = await lookup(host, { all: true });
+    return records.length > 0 && records.every((r) => !isPrivateOrLocalIp(r.address));
+  } catch {
+    return false;
+  }
+}
+
 async function defaultFetch(url: string): Promise<Uint8Array | null> {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(8000), redirect: "follow" });
+    if (!(await isSafePublicUrl(url))) return null;
+    const response = await fetch(url, { signal: AbortSignal.timeout(8000), redirect: "error" });
     if (!response.ok) return null;
-    return new Uint8Array(await response.arrayBuffer());
+    const buf = await response.arrayBuffer();
+    if (buf.byteLength > 10 * 1024 * 1024) return null;
+    return new Uint8Array(buf);
   } catch {
     return null;
   }

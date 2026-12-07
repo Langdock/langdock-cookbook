@@ -18,6 +18,8 @@ import { SLIDE_HEIGHT, SLIDE_WIDTH, emptyDeck, emptySlide } from "./types.ts";
 
 const DECK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SNAPSHOT_TTL_MS = 15 * 60 * 1000;
+const MAX_DECKS = 500;
+const MAX_SNAPSHOTS = 200;
 
 type Entry<T> = { value: T; expires: number };
 type DeckListener = (deck: Deck) => void;
@@ -30,29 +32,57 @@ const listeners = new Map<string, Set<DeckListener>>();
  * Decks are also written to disk so a redeploy or restart does not lose a
  * user's edits. `DATA_DIR` (for example a mounted volume) or ./data.
  */
-const dataDir = process.env.DATA_DIR || path.resolve("data");
-const ID_PATTERN = /^[a-z0-9]{8,40}$/i;
+const isTestRun =
+  process.env.NODE_ENV === "test" ||
+  Boolean(process.env.NODE_TEST_CONTEXT) ||
+  process.execArgv.includes("--test") ||
+  process.argv.includes("--test");
+const persistEnabled = process.env.DATA_DIR ? process.env.DATA_DIR !== "memory" : !isTestRun;
+const dataDir =
+  process.env.DATA_DIR && process.env.DATA_DIR !== "memory"
+    ? path.resolve(process.env.DATA_DIR)
+    : path.resolve("data");
+const ID_PATTERN = /^[a-z0-9_-]{8,64}$/i;
+
+export function isValidDeckId(id: string | undefined): id is string {
+  return Boolean(id && ID_PATTERN.test(id));
+}
 
 function deckPath(id: string): string {
-  return path.join(dataDir, `${id}.json`);
+  if (!isValidDeckId(id)) {
+    throw new Error("Invalid deck id");
+  }
+  const resolved = path.resolve(dataDir, `${id}.json`);
+  if (!resolved.startsWith(dataDir + path.sep)) {
+    throw new Error("Invalid deck path");
+  }
+  return resolved;
 }
 
 function persist(entry: Entry<Deck>) {
+  if (!persistEnabled || !isValidDeckId(entry.value.id)) return;
   try {
     fs.mkdirSync(dataDir, { recursive: true });
-    const tmp = `${deckPath(entry.value.id!)}.tmp`;
+    const target = deckPath(entry.value.id);
+    const tmp = `${target}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(entry));
-    fs.renameSync(tmp, deckPath(entry.value.id!));
+    fs.renameSync(tmp, target);
   } catch (error) {
     console.error("Could not persist deck:", error);
   }
 }
 
 function unlink(id: string) {
-  fs.rm(deckPath(id), { force: true }, () => undefined);
+  if (!persistEnabled || !isValidDeckId(id)) return;
+  try {
+    fs.rm(deckPath(id), { force: true }, () => undefined);
+  } catch {
+    // ignore invalid id
+  }
 }
 
 function loadFromDisk() {
+  if (!persistEnabled) return;
   let files: string[] = [];
   try {
     files = fs.readdirSync(dataDir).filter((name) => name.endsWith(".json"));
@@ -63,7 +93,7 @@ function loadFromDisk() {
   for (const file of files) {
     try {
       const entry = JSON.parse(fs.readFileSync(path.join(dataDir, file), "utf8")) as Entry<Deck>;
-      if (entry?.value?.id && entry.expires > now) {
+      if (isValidDeckId(entry?.value?.id) && entry.expires > now) {
         entry.value.revision = entry.value.revision ?? 1;
         entry.value.mode = entry.value.mode ?? "free";
         decks.set(entry.value.id, entry);
@@ -78,7 +108,7 @@ function loadFromDisk() {
 }
 loadFromDisk();
 
-function prune<T>(map: Map<string, Entry<T>>, onDisk = false) {
+function prune<T>(map: Map<string, Entry<T>>, onDisk = false, maxEntries = MAX_DECKS) {
   const now = Date.now();
   for (const [key, entry] of map) {
     if (entry.expires < now) {
@@ -86,11 +116,17 @@ function prune<T>(map: Map<string, Entry<T>>, onDisk = false) {
       if (onDisk) unlink(key);
     }
   }
+  while (map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (!oldestKey) break;
+    map.delete(oldestKey);
+    if (onDisk) unlink(oldestKey);
+  }
 }
 
 function newId(): string {
-  // Short, URL-safe, unguessable enough for a 7-day in-memory record.
-  return randomUUID().replace(/-/g, "").slice(0, 20);
+  // 128-bit URL-safe capability id for a 7-day record.
+  return randomUUID().replace(/-/g, "");
 }
 
 function normalize(deck: Deck, id: string, source: DeckSource, revision: number): Deck {
@@ -141,8 +177,8 @@ function put(deck: Deck): Deck {
 export const deckStore = {
   /** Look up a deck. Undefined when unknown or expired. */
   get(id: string | undefined): Deck | undefined {
-    if (!id) return undefined;
-    prune(decks, true);
+    if (!isValidDeckId(id)) return undefined;
+    prune(decks, true, MAX_DECKS);
     return decks.get(id)?.value;
   },
 
@@ -228,14 +264,15 @@ export const deckStore = {
 
   /** Immutable copy for a one-off download link. */
   snapshot(deck: Deck): string {
-    prune(snapshots);
+    prune(snapshots, false, MAX_SNAPSHOTS);
     const id = randomUUID();
     snapshots.set(id, { value: structuredClone(deck), expires: Date.now() + SNAPSHOT_TTL_MS });
     return id;
   },
 
   readSnapshot(id: string): Deck | undefined {
-    prune(snapshots);
+    if (!isValidDeckId(id)) return undefined;
+    prune(snapshots, false, MAX_SNAPSHOTS);
     return snapshots.get(id)?.value;
   },
 };

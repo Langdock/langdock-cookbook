@@ -9,6 +9,7 @@ import {
 } from "./color.ts";
 import { ensureFontStyles, flattenHtmlDocument, needsFlatten, prepareDeckFonts } from "./flatten.ts";
 import { STEP_GAP_MS, animationValue, deckToHtml } from "./html.ts";
+import { isPptx, pptxToDeck } from "./pptx-import.ts";
 import { Presenter } from "./presenter.ts";
 import type { FieldEdit } from "./presenter.ts";
 import { componentNode, ensureAnimationKeyframes, sanitizeInlineHtmlFragment, stripInlineHtmlToText } from "./render.ts";
@@ -41,7 +42,7 @@ import {
 import "./editor.css";
 
 export type Tool = "select" | "text" | "image" | "container" | "input" | "arrow";
-export type InsertKind = "text" | "arrow" | "container" | "image" | "input" | "sticky" | "table" | "chart";
+export type InsertKind = "text" | "arrow" | "container" | "image" | "input" | "sticky" | "table";
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 type ArrowHandle = "start" | "end" | "bend";
 
@@ -342,12 +343,6 @@ export class SlideEditor {
       this.commit(this.deck.mode === "slide" ? "Slide view" : "Page view");
       this.fit();
     });
-    this.root.querySelector("#add-text-btn")?.addEventListener("click", () => this.quickInsert("text"));
-    this.root.querySelector("#add-arrow-btn")?.addEventListener("click", () => this.quickInsert("arrow"));
-    this.root.querySelector("#add-box-btn")?.addEventListener("click", () => this.quickInsert("container"));
-    this.root.querySelector("#add-image-btn")?.addEventListener("click", () => this.quickInsert("image"));
-    this.root.querySelector("#topbar-text-smaller")?.addEventListener("click", () => this.scaleTextSize(-1));
-    this.root.querySelector("#topbar-text-larger")?.addEventListener("click", () => this.scaleTextSize(1));
 
     const addMenuBtn = this.root.querySelector<HTMLButtonElement>("#add-menu-btn");
     const addMenuPopover = this.root.querySelector<HTMLElement>("#add-menu-popover");
@@ -957,7 +952,7 @@ export class SlideEditor {
     el.style.top = `${component.y}px`;
     el.style.width = `${component.width}px`;
     el.style.height = `${component.height}px`;
-    const { svg, geom } = renderArrowSvgMarkup(component);
+    const { svg, midLocalX, midLocalY } = renderArrowSvgMarkup(component);
     const oldSvg = el.querySelector("svg");
     if (oldSvg) {
       const temp = document.createElement("div");
@@ -967,8 +962,8 @@ export class SlideEditor {
     }
     const label = el.querySelector<HTMLElement>(".arrow-label");
     if (label) {
-      label.style.left = `${Math.round((geom.midX - geom.x) * 10) / 10}px`;
-      label.style.top = `${Math.round((geom.midY - geom.y) * 10) / 10}px`;
+      label.style.left = `${Math.round(midLocalX * 10) / 10}px`;
+      label.style.top = `${Math.round(midLocalY * 10) / 10}px`;
     }
   }
 
@@ -1046,11 +1041,17 @@ export class SlideEditor {
   private async onDrop(event: DragEvent) {
     event.preventDefault();
     const file = event.dataTransfer?.files?.[0];
-    if (!file?.type.startsWith("image/")) return;
-    const point = this.clientToSlide(event);
-    const created = this.placeComponent("image", point.x, point.y, false);
-    this.pendingImageId = created.id;
-    await this.assignImage(file);
+    if (!file) return;
+    if (file.type.startsWith("image/")) {
+      const point = this.clientToSlide(event);
+      const created = this.placeComponent("image", point.x, point.y, false);
+      this.pendingImageId = created.id;
+      await this.assignImage(file);
+      return;
+    }
+    if (/\.(pptx|html?|htm)$/i.test(file.name) || file.type === "text/html" || file.type.includes("presentation")) {
+      await this.importUserFile(file);
+    }
   }
 
   private placeComponent(type: Exclude<Tool, "select">, x: number, y: number, pickImage = true) {
@@ -1924,74 +1925,6 @@ export class SlideEditor {
       this.commit("Added table");
       return;
     }
-    if (kind === "chart") {
-      const gid = uid("grp");
-      const cardW = 460;
-      const cardH = 280;
-      const startX = snap(cx - cardW / 2, true);
-      const startY = snap(cy - cardH / 2, true);
-      const card = defaultComponent("container", startX, startY);
-      card.groupId = gid;
-      card.name = "Chart card";
-      card.width = cardW;
-      card.height = cardH;
-      card.background = "#ffffff";
-      card.borderColor = "#e2e8f0";
-      card.borderWidth = 1;
-      card.borderStyle = "solid";
-      card.border = "1px solid #e2e8f0";
-      card.borderRadius = 16;
-
-      const title = defaultComponent("text", startX + 24, startY + 20);
-      title.groupId = gid;
-      title.name = "Chart title";
-      title.text = "Quarterly Overview";
-      title.width = cardW - 48;
-      title.height = 36;
-      title.fontSize = 22;
-      title.fontWeight = 700;
-      title.color = "#0f172a";
-
-      const bars = [
-        { label: "Q1", h: 90, color: "#93c5fd" },
-        { label: "Q2", h: 135, color: "#60a5fa" },
-        { label: "Q3", h: 175, color: "#4469fc" },
-      ];
-      const barItems: SlideComponent[] = [];
-      bars.forEach((b, idx) => {
-        const bx = startX + 64 + idx * 120;
-        const by = startY + cardH - 52 - b.h;
-        const bar = defaultComponent("container", bx, by);
-        bar.groupId = gid;
-        bar.name = `Bar ${b.label}`;
-        bar.width = 72;
-        bar.height = b.h;
-        bar.background = b.color;
-        bar.borderStyle = "none";
-        bar.borderWidth = 0;
-        bar.border = undefined;
-        bar.borderRadius = 8;
-
-        const lbl = defaultComponent("text", bx, startY + cardH - 44);
-        lbl.groupId = gid;
-        lbl.name = `Label ${b.label}`;
-        lbl.text = b.label;
-        lbl.width = 72;
-        lbl.height = 28;
-        lbl.fontSize = 16;
-        lbl.fontWeight = 600;
-        lbl.textAlign = "center";
-        lbl.color = "#475569";
-        barItems.push(bar, lbl);
-      });
-
-      const all = [card, title, ...barItems].map((c) => clampComponent(c, this.clampOpts()));
-      this.current().components.push(...all);
-      this.selectedIds = all.map((c) => c.id);
-      this.setPropsOpen(true);
-      this.commit("Added chart");
-      return;
-    }
   }
 
   /** Scale font size up or down on selected text items, or all text on the current page when none are selected. */
@@ -2026,7 +1959,7 @@ export class SlideEditor {
     this.commit(direction > 0 ? "Larger text" : "Smaller text");
   }
 
-  /** Import an HTML document or image file from disk. */
+  /** Import an HTML document, PowerPoint (.pptx), or image file from disk. */
   private async importUserFile(file: File) {
     if (file.type.startsWith("image/")) {
       const { x, y } = this.getViewportCenterInSlideCoords();
@@ -2038,7 +1971,17 @@ export class SlideEditor {
     try {
       this.status = "Importing file…";
       this.renderStatus();
-      const htmlText = await file.text();
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (isPptx(bytes, file.name, file.type)) {
+        const imported = await pptxToDeck(bytes, file.name.replace(/\.pptx$/i, "") || "Imported presentation");
+        imported.id = this.deck.id;
+        imported.mode = "slide";
+        this.setDeck(imported, "Imported PowerPoint");
+        this.onChange?.(this.committed);
+        this.fit();
+        return;
+      }
+      const htmlText = new TextDecoder().decode(bytes);
       const flattened = await flattenHtmlDocument(htmlText);
       flattened.id = this.deck.id;
       flattened.title = file.name.replace(/\.(html?|htm)$/i, "") || flattened.title;
@@ -2053,7 +1996,7 @@ export class SlideEditor {
 
   setPropsOpen(open: boolean) {
     this.propsOpen = open;
-    if (open && this.root.dataset.props === "hidden" && this.root.dataset.mode !== "inline") {
+    if (open && this.root.dataset.props === "hidden") {
       this.root.dataset.props = "compact";
     }
     this.syncPanelsState();
@@ -3076,7 +3019,6 @@ export class SlideEditor {
               <button type="button" data-quick-add="sticky">+ Callout</button>
               <button type="button" data-quick-add="table">+ Table</button>
               <button type="button" data-quick-add="image">+ Picture</button>
-              <button type="button" data-quick-add="input">+ Fill-in box</button>
             </div>
             <button class="btn wide" type="button" id="page-add-slide">+ Add blank page</button>
           `,
@@ -4709,8 +4651,8 @@ function hitTestArrow(component: SlideComponent, x: number, y: number): boolean 
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     const mt = 1 - t;
-    const px = mt * mt * geom.x1 + 2 * mt * t * geom.ctrlX + t * t * geom.x2;
-    const py = mt * mt * geom.y1 + 2 * mt * t * geom.ctrlY + t * t * geom.y2;
+    const px = mt * mt * geom.x1 + 2 * mt * t * geom.cx + t * t * geom.x2;
+    const py = mt * mt * geom.y1 + 2 * mt * t * geom.cy + t * t * geom.y2;
     if (distToSegment(x, y, prevX, prevY, px, py) <= tol) return true;
     prevX = px;
     prevY = py;

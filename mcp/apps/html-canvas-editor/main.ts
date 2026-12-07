@@ -2,12 +2,13 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import cors from "cors";
 import express from "express";
 import type { Request, Response } from "express";
+import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deckToHtml, fileSlug } from "./src/html.ts";
 import { PPTX_MIME, deckToPptx } from "./src/pptx.ts";
-import { deckStore } from "./src/store.ts";
+import { deckStore, isValidDeckId } from "./src/store.ts";
 import { createServer } from "./server.ts";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
@@ -38,7 +39,9 @@ function requireMcpAuth(req: Request, res: Response, next: () => void) {
     next();
     return;
   }
-  if (req.headers.authorization !== `Bearer ${token}`) {
+  const expected = Buffer.from(`Bearer ${token}`, "utf8");
+  const actual = Buffer.from(String(req.headers.authorization ?? ""), "utf8");
+  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
@@ -54,7 +57,7 @@ async function start() {
   const app = express();
   app.use(cors());
   // Decks carry their images and fonts inline.
-  app.use(express.json({ limit: "64mb" }));
+  app.use(express.json({ limit: "32mb" }));
 
   app.get("/health", (_req, res) => {
     res.type("text/plain").send("ok\n");
@@ -85,6 +88,10 @@ async function start() {
   // immediately reflects agent updates made via `update_canvas` or `open_slide_canvas`.
   app.get("/api/decks/:id/events", (req, res) => {
     const id = String(req.params.id);
+    if (!isValidDeckId(id)) {
+      res.status(400).json({ error: "Invalid deck id" });
+      return;
+    }
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
@@ -151,7 +158,12 @@ async function start() {
   });
 
   app.get("/api/decks/:id", (req, res) => {
-    const deck = deckStore.get(String(req.params.id));
+    const id = String(req.params.id);
+    if (!isValidDeckId(id)) {
+      res.status(400).json({ error: "Invalid deck id" });
+      return;
+    }
+    const deck = deckStore.get(id);
     if (!deck) {
       res.status(404).json({ error: "Unknown deck" });
       return;
@@ -160,8 +172,13 @@ async function start() {
   });
 
   app.put("/api/decks/:id", (req, res) => {
+    const id = String(req.params.id);
+    if (!isValidDeckId(id)) {
+      res.status(400).json({ error: "Invalid deck id" });
+      return;
+    }
     try {
-      res.json(deckStore.save({ ...req.body, id: String(req.params.id) }, "user"));
+      res.json(deckStore.save({ ...req.body, id }, "user"));
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : "Invalid deck" });
     }

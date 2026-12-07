@@ -590,8 +590,8 @@ function mediaDataUri(ctx: Ctx, path: string): Promise<string | null> {
       const ext = path.split(".").pop()?.toLowerCase() ?? "";
       const mime: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", svg: "image/svg+xml", webp: "image/webp", bmp: "image/bmp" };
       if (!mime[ext]) return null; // emf/wmf/tiff: browsers cannot show them
-      const bytes = await file.async("uint8array");
-      return `data:${mime[ext]};base64,${Buffer.from(bytes).toString("base64")}`;
+      const base64 = await file.async("base64");
+      return `data:${mime[ext]};base64,${base64}`;
     })();
     ctx.media.set(path, pending);
   }

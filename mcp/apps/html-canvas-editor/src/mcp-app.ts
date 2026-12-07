@@ -33,7 +33,6 @@ const editor = new SlideEditor(appRoot, sampleDeck());
 type Mode = "inline" | "pip" | "fullscreen" | "standalone";
 const INLINE_HEIGHT = 600; // the host's cap for inline cards
 let mode: Mode = standalone ? "standalone" : "inline";
-let panelsOpen = false;
 let hostConnected = false;
 
 function applyLayout() {
@@ -41,13 +40,13 @@ function applyLayout() {
   let rail: "full" | "compact" | "hidden";
   let props: "full" | "compact" | "hidden";
   if (mode === "inline") {
-    rail = "hidden";
-    props = "hidden";
-  } else if (mode === "pip" && !panelsOpen) {
+    rail = appRoot.dataset.layersOpen === "true" ? "compact" : "hidden";
+    props = appRoot.dataset.propsOpen === "true" ? "compact" : "hidden";
+  } else if (mode === "pip") {
     rail = "compact";
     props = "compact";
   } else if (width < 560) {
-    rail = "hidden";
+    rail = appRoot.dataset.layersOpen === "true" ? "compact" : "hidden";
     props = "compact";
   } else if (width < 900) {
     rail = "compact";
@@ -60,11 +59,6 @@ function applyLayout() {
   appRoot.dataset.rail = rail;
   appRoot.dataset.props = props;
   appRoot.dataset.narrow = width < 900 ? "1" : "0";
-  const panelsBtn = document.getElementById("panels-btn");
-  if (panelsBtn) {
-    panelsBtn.setAttribute("aria-pressed", String(panelsOpen));
-    panelsBtn.title = panelsOpen ? "Hide panels" : "Show panels";
-  }
   editor.wheelPans = mode !== "inline";
   editor.refit();
 }
@@ -80,45 +74,17 @@ window.addEventListener("resize", applyLayout);
 applyLayout();
 
 /**
- * Light/dark. Precedence: what the user picked with the toggle (remembered
- * per browser), then the host's theme (Langdock's own setting, also pushed
- * on change), then the OS preference. Only the editor chrome changes; slides
+ * Light/dark. Follows the host's theme (Langdock's own setting, pushed on
+ * change), then the OS preference. Only the editor chrome changes; slides
  * keep their own colours.
  */
 type Theme = "light" | "dark";
-const THEME_KEY = "slide-canvas-theme";
 const osTheme = window.matchMedia("(prefers-color-scheme: light)");
 let hostTheme: Theme | undefined;
 
-function storedTheme(): Theme | undefined {
-  try {
-    const value = localStorage.getItem(THEME_KEY);
-    return value === "light" || value === "dark" ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function applyTheme() {
-  const theme: Theme = storedTheme() ?? hostTheme ?? (osTheme.matches ? "light" : "dark");
+  const theme: Theme = hostTheme ?? (osTheme.matches ? "light" : "dark");
   document.documentElement.dataset.theme = theme;
-  const button = document.getElementById("theme-btn");
-  if (button) {
-    const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
-    button.title = label;
-    button.setAttribute("aria-label", label);
-  }
-}
-
-function toggleTheme() {
-  const next: Theme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-  try {
-    localStorage.setItem(THEME_KEY, next);
-  } catch {
-    // private mode: the choice just lasts for this session
-    hostTheme = next;
-  }
-  applyTheme();
 }
 
 osTheme.addEventListener("change", applyTheme);
@@ -166,10 +132,19 @@ async function syncModelContext(deck: Deck) {
       const items = slide.components
         .slice(0, 25)
         .map((c) => {
-          const preview =
-            c.type === "text" || c.type === "input"
-              ? JSON.stringify((c.text ?? "").slice(0, 80))
-              : c.type;
+          let preview: string;
+          if (c.type === "text" || c.type === "input") {
+            preview = JSON.stringify((c.text ?? "").slice(0, 80));
+          } else if (c.type === "arrow") {
+            const x1 = Math.round(c.x1 ?? c.x);
+            const y1 = Math.round(c.y1 ?? c.y + c.height / 2);
+            const x2 = Math.round(c.x2 ?? c.x + c.width);
+            const y2 = Math.round(c.y2 ?? c.y + c.height / 2);
+            const label = c.text ? `, label=${JSON.stringify(c.text.slice(0, 60))}` : "";
+            preview = `arrow(${x1},${y1} -> ${x2},${y2}, style=${c.arrowStyle ?? "straight"}${label})`;
+          } else {
+            preview = c.type;
+          }
           return `  - [${c.type}] ${c.name} @(${Math.round(c.x)},${Math.round(c.y)}) ${Math.round(c.width)}x${Math.round(c.height)}: ${preview}`;
         })
         .join("\n");
@@ -645,18 +620,12 @@ editor.onPresentEnd = () => {
       .catch(() => undefined);
   });
 };
-document.getElementById("panels-btn")?.addEventListener("click", () => {
-  panelsOpen = !panelsOpen;
-  applyLayout();
-});
 document.getElementById("maximize-btn")!.addEventListener("click", () => {
   void app
     .requestDisplayMode({ mode: "fullscreen" })
     .then((result) => setMode(result.mode))
     .catch(() => setStatus("Host did not allow full screen"));
 });
-
-document.getElementById("theme-btn")?.addEventListener("click", toggleTheme);
 
 app.onhostcontextchanged = (context) => {
   if (context.displayMode) setMode(context.displayMode);

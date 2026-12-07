@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../server.ts";
-import { deckStore } from "./store.ts";
+import { deckStore, isValidDeckId } from "./store.ts";
 import type { Deck } from "./types.ts";
 
 async function withMcpClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
@@ -174,5 +174,57 @@ test("open_slide_canvas with existing deckId and new html updates in place inste
     });
     assert.ok(!latestRead.isError);
     assert.equal((latestRead.structuredContent as { deckId: string }).deckId, deckId);
+  });
+});
+
+test("deckStore and MCP tools reject path-traversal deckIds and format arrow layers in read_canvas", async () => {
+  assert.equal(isValidDeckId("../../../etc/passwd"), false);
+  assert.equal(isValidDeckId("deck..evil"), false);
+  assert.equal(isValidDeckId("short"), false);
+  assert.equal(isValidDeckId("a1b2c3d4e5f60718293a4b5c6d7e8f90"), true);
+  assert.equal(deckStore.get("../../../etc/passwd"), undefined);
+
+  await withMcpClient(async (client) => {
+    const invalidRead = await client.callTool({
+      name: "read_canvas",
+      arguments: { deckId: "../../../etc/passwd" },
+    });
+    assert.equal(invalidRead.isError, true);
+
+    const opened = await client.callTool({
+      name: "open_slide_canvas",
+      arguments: {
+        title: "Architecture Flow",
+        mode: "free",
+        html: "<main><h1>Service A</h1></main>",
+      },
+    });
+    const deckId = (opened.structuredContent as { deckId: string }).deckId;
+    const current = structuredClone(deckStore.get(deckId)!);
+    current.slides[0]!.components.push({
+      id: "arrow-1",
+      type: "arrow",
+      name: "Flow Arrow",
+      x: 100,
+      y: 180,
+      width: 300,
+      height: 48,
+      x1: 120,
+      y1: 204,
+      x2: 380,
+      y2: 204,
+      arrowStyle: "curved",
+      text: "gRPC",
+      opacity: 1,
+    });
+    deckStore.save(current, "user");
+
+    const readRes = await client.callTool({
+      name: "read_canvas",
+      arguments: { deckId },
+    });
+    assert.ok(!readRes.isError);
+    const summary = (readRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+    assert.match(summary, /\[arrow\] id=arrow-1 name="Flow Arrow" @[0-9(),x ]+: arrow\(120,204 -> 380,204, style=curved, label="gRPC"\)/);
   });
 });

@@ -90,9 +90,8 @@ function titleFromFile(file: FileInput): string {
 }
 
 /**
- * Some "HTML files" are just a shell that iframes the real page (preview
- * wrappers do this). Editing the shell gives a blank dark slide, so unwrap:
- * use `srcdoc` when present, fetch an http(s) `src` otherwise.
+ * Some "HTML files" are just a shell that iframes the real page via `srcdoc`.
+ * Unwrap inline `srcdoc` so the user edits the inner document directly.
  */
 async function unwrapIframeShell(html: string): Promise<string> {
   const body = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)?.[1] ?? html;
@@ -107,17 +106,7 @@ async function unwrapIframeShell(html: string): Promise<string> {
     const raw = srcdoc[1] ?? srcdoc[2] ?? "";
     return raw.replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
   }
-  const src = attrs.match(/\bsrc\s*=\s*"([^"]*)"|\bsrc\s*=\s*'([^']*)'/i);
-  const url = src?.[1] ?? src?.[2];
-  if (!url || !/^https?:\/\//i.test(url)) return html;
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(8000), redirect: "follow" });
-    if (!response.ok) return html;
-    const text = await response.text();
-    return text.length <= 5_000_000 && looksLikeHtml(text) ? text : html;
-  } catch {
-    return html;
-  }
+  return html;
 }
 
 /** A path or filename where markup was expected (e.g. `/mnt/data/deck.html`). */
@@ -300,11 +289,13 @@ function formatCanvasState(deck: Deck, html: string): string {
       const preview =
         comp.type === "text" || comp.type === "input"
           ? JSON.stringify((comp.text ?? "").slice(0, 140))
-          : comp.type === "html"
-            ? `html(${(comp.html ?? "").length} chars)`
-            : comp.type === "image"
-              ? `image(${comp.name})`
-              : "container";
+          : comp.type === "arrow"
+            ? `arrow(${Math.round(comp.x1 ?? comp.x)},${Math.round(comp.y1 ?? comp.y)} -> ${Math.round(comp.x2 ?? comp.x + comp.width)},${Math.round(comp.y2 ?? comp.y)}, style=${comp.arrowStyle ?? "curved"}${comp.text ? `, label=${JSON.stringify(comp.text.slice(0, 80))}` : ""})`
+            : comp.type === "html"
+              ? `html(${(comp.html ?? "").length} chars)`
+              : comp.type === "image"
+                ? `image(${comp.name})`
+                : "container";
       lines.push(`   - [${comp.type}] id=${comp.id} name="${comp.name}" ${pos}${styleBits ? ` (${styleBits})` : ""}: ${preview}`);
     }
   });
