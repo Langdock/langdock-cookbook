@@ -601,3 +601,82 @@ test("parseExportedDeck preserves existing data-component layers even when an ag
   assert.ok(parsed.slides[0]!.components.some((c) => c.type === "text" && c.text === "Agent Callout"));
   assert.ok(parsed.slides[0]!.components.some((c) => c.type === "text" && c.text === "Added without data-component attribute"));
 });
+
+import { detectDeclaredPageSize, printPageCss } from "./html.ts";
+
+test("detectDeclaredPageSize recognizes A4/A3/Letter, physical units, and ignores max-width", () => {
+  assert.deepEqual(detectDeclaredPageSize("<style>@page { size: A4; margin: 0; }</style><body>Hi</body>"), {
+    width: 794,
+    height: 1123,
+  });
+  assert.deepEqual(detectDeclaredPageSize("<style>@page { size: A4 portrait; }</style><body>Hi</body>"), {
+    width: 794,
+    height: 1123,
+  });
+  assert.deepEqual(detectDeclaredPageSize("<style>@page { size: A4 landscape; }</style><body>Hi</body>"), {
+    width: 1123,
+    height: 794,
+  });
+  assert.deepEqual(detectDeclaredPageSize("<style>@page { size: 210mm 297mm; }</style><body>Hi</body>"), {
+    width: 794,
+    height: 1123,
+  });
+  assert.deepEqual(detectDeclaredPageSize("<style>.page { width: 794px; height: 1123px; }</style><div class='page'>Hi</div>"), {
+    width: 794,
+    height: 1123,
+  });
+  // max-width and border-width must not be mistaken for page width
+  assert.equal(
+    detectDeclaredPageSize("<style>body { max-width: 600px; border-width: 2px; }</style><body><p>Hello</p></body>"),
+    null,
+  );
+});
+
+test("htmlToDeck preserves A4 dimensions in free mode and keeps 1920x1080 slide / 1280 free defaults", () => {
+  const a4Portrait = htmlToDeck(`<!DOCTYPE html><html><head><style>@page { size: A4; margin: 0; }</style></head><body><h1>Datasheet</h1><p>Content</p></body></html>`);
+  assert.equal(a4Portrait.mode, "free");
+  assert.equal(a4Portrait.width, 794);
+  assert.equal(a4Portrait.height, 1123);
+
+  const a4Landscape = htmlToDeck(`<!DOCTYPE html><html><head><style>@page { size: A4 landscape; }</style></head><body><h1>Brochure</h1></body></html>`);
+  assert.equal(a4Landscape.mode, "free");
+  assert.equal(a4Landscape.width, 1123);
+  assert.equal(a4Landscape.height, 794);
+
+  const slide16x9 = htmlToDeck(`<!DOCTYPE html><html><head><style>@page { size: 1920px 1080px; }</style></head><body><section class="slide"><h1>Deck</h1></section></body></html>`);
+  assert.equal(slide16x9.mode, "slide");
+  assert.equal(slide16x9.width, 1920);
+  assert.equal(slide16x9.height, 1080);
+
+  const plainFree = htmlToDeck(`<!DOCTYPE html><html><body><h1>Note</h1><p>No explicit size</p></body></html>`);
+  assert.equal(plainFree.mode, "free");
+  assert.equal(plainFree.width, 1280);
+});
+
+test("printPageCss generates dynamic @page rules for uniform and mixed-size slides", () => {
+  const deck = emptyDeck("A4 Report");
+  deck.width = 794;
+  deck.height = 1123;
+  deck.slides = [
+    { id: "s1", name: "Page 1", background: "#fff", components: [] },
+    { id: "s2", name: "Page 2", background: "#fff", width: 1123, height: 794, components: [] },
+  ];
+  const css = printPageCss(deck);
+  assert.match(css, /@page\s*\{\s*size:\s*794px 1123px;\s*margin:\s*0;\s*\}/);
+  assert.match(css, /@page ld-page-2\s*\{\s*size:\s*1123px 794px;\s*margin:\s*0;\s*\}/);
+  const exported = deckToHtml(deck);
+  assert.match(exported, /-webkit-print-color-adjust:\s*exact/);
+  assert.match(exported, /\.slide:last-child\s*\{[^}]*break-after:\s*auto/);
+});
+
+test("htmlToDeck preserves bullet and numbered list markers on leaf list items", () => {
+  const deck = htmlToDeck(`<!DOCTYPE html><html><body>
+    <ul><li>Laser cutting</li><li>Bending</li></ul>
+    <ol><li>First step</li><li>Second step</li></ol>
+  </body></html>`);
+  const texts = deck.slides[0]!.components.filter((c) => c.type === "text").map((c) => c.text ?? "");
+  assert.ok(texts.some((t) => t.startsWith("• ") && t.includes("Laser cutting")));
+  assert.ok(texts.some((t) => t.startsWith("• ") && t.includes("Bending")));
+  assert.ok(texts.some((t) => t.startsWith("1. ") && t.includes("First step")));
+  assert.ok(texts.some((t) => t.startsWith("2. ") && t.includes("Second step")));
+});

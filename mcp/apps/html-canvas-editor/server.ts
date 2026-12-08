@@ -7,9 +7,11 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-// zod v4 API: `.meta({ format: "file" })` is how Langdock detects file inputs.
+// zod v4 API: `.meta({ format: "file" })` marks file attachment inputs for MCP hosts.
 import { z } from "zod/v4";
+import { getCspResourceDomains, getCustomFontUrls, getExtraFontHosts } from "./src/fonts.ts";
 import { deckToHtml, deckSummary, fileSlug, htmlToDeck } from "./src/html.ts";
+import { PDF_MIME, deckToPdf, htmlToPdf } from "./src/pdf.ts";
 import { PPTX_MIME, deckToPptx } from "./src/pptx.ts";
 import { isPptx, pptxToDeck } from "./src/pptx-import.ts";
 import { deckStore } from "./src/store.ts";
@@ -19,7 +21,7 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const CANVAS_URI = "ui://html-canvas/editor.html";
 const BASE_URL_MARKER = 'window.__CANVAS_BASE__=""';
 
-export function deckFileUri(deckId: string, ext: "html" | "pptx" = "html"): string {
+export function deckFileUri(deckId: string, ext: "html" | "pptx" | "pdf" = "html"): string {
   return `file:///slides/${deckId}.${ext}`;
 }
 
@@ -44,9 +46,9 @@ const deckSchema = z.object({
 });
 
 /**
- * Langdock file input. When a user attaches an .html or .pptx file in chat and the
- * model references it, Langdock resolves it into this object before the call
- * reaches us (docs: "File Input in MCP Tools").
+ * File attachment input. When a user attaches an .html or .pptx file in chat and
+ * the model references it, the MCP host resolves it into this object before the
+ * call reaches us.
  */
 const fileSchema = z
   .object({
@@ -70,9 +72,33 @@ function looksLikeHtml(text: string): boolean {
 
 type Source = { kind: "html"; html: string; fallbackTitle?: string } | { kind: "pptx"; bytes: Uint8Array; fallbackTitle?: string };
 
+const PDF_INPUT_ERROR =
+  "PDF files are not supported as input. Provide an .html or .pptx file to edit; PDF is an export format available via export_slides_pdf.";
+
+function isPdfBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 5) return false;
+  const header = Buffer.from(bytes.subarray(0, 16)).toString("latin1").replace(/^\uFEFF/, "").trimStart();
+  return header.startsWith("%PDF-");
+}
+
+function isPdfRawString(value: string): boolean {
+  const trimmed = value.replace(/^\uFEFF/, "").trimStart();
+  if (trimmed.startsWith("%PDF-")) return true;
+  if (!trimmed.includes("<") && trimmed.length < 400 && /\.pdf$/i.test(trimmed)) return true;
+  return false;
+}
+
+function extractHtmlTitle(html: string): string | undefined {
+  const raw = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim();
+  return raw || undefined;
+}
+
 /** Attached file → HTML text or PPTX bytes. The user never has to say which. */
 function decodeFile(file: FileInput): Source {
   const bytes = new Uint8Array(Buffer.from(file.base64, "base64"));
+  if (isPdfBytes(bytes) || /\.pdf$/i.test(file.fileName) || /^application\/pdf\b/i.test(file.mimeType)) {
+    throw new Error(`${file.fileName}: ${PDF_INPUT_ERROR}`);
+  }
   const fallbackTitle = titleFromFile(file);
   if (isPptx(bytes, file.fileName, file.mimeType)) return { kind: "pptx", bytes, fallbackTitle };
   if (/\.pptx?$/i.test(file.fileName) || /powerpoint|presentation/i.test(file.mimeType)) {
@@ -127,6 +153,9 @@ async function resolveSource(input: { file?: FileInput; html?: string }): Promis
   }
   const inline = input.html?.trim();
   if (!inline) return null;
+  if (isPdfRawString(inline)) {
+    throw new Error(PDF_INPUT_ERROR);
+  }
   if (looksLikeFileReference(inline)) {
     throw new Error(
       `\`html\` received a file reference ("${inline}") instead of HTML markup. Attached files must be passed in the \`file\` parameter (pass the same reference there); \`html\` is only for raw markup.`,
@@ -331,16 +360,25 @@ function unknownDeck(deckId: string) {
   );
 }
 
-async function readCanvasHtml(baseUrl: string): Promise<string> {
+export async function readCanvasHtml(baseUrl: string): Promise<string> {
   const html = await fs.readFile(path.join(rootDir, "dist", "mcp-app.html"), "utf8");
+  const customFontUrls = getCustomFontUrls();
+  const extraFontHosts = getExtraFontHosts();
+  const bootstrapGlobals = [
+    `window.__CANVAS_BASE__=${JSON.stringify(baseUrl)}`,
+    customFontUrls.length ? `window.__CUSTOM_FONT_URLS__=${JSON.stringify(customFontUrls)}` : "",
+    extraFontHosts.length ? `window.__EXTRA_FONT_HOSTS__=${JSON.stringify(extraFontHosts)}` : "",
+  ]
+    .filter(Boolean)
+    .join(";");
   // The app runs inside the host's sandbox origin, so it needs to know where
   // this server lives to open download links and live SSE streams.
-  return html.replace(BASE_URL_MARKER, `window.__CANVAS_BASE__=${JSON.stringify(baseUrl)}`);
+  return html.replace(BASE_URL_MARKER, bootstrapGlobals);
 }
 
 export function createServer(baseUrl = ""): McpServer {
   const server = new McpServer(
-    { name: "langdock-slide-canvas", version: "0.3.0" },
+    { name: "html-canvas-editor", version: "1.0.0" },
     {
       instructions: [
         "Interactive HTML & Slide Canvas: a visual editor where users can click to edit text inline, drag, resize, group, and customize both unboxed pages (`mode: \"free\"`) and 16:9 presentation slide decks (`mode: \"slide\"`).",
@@ -348,7 +386,7 @@ export function createServer(baseUrl = ""): McpServer {
         "RULE 2 — FOLLOW-UP EDITS TO AN ALREADY-OPEN CANVAS: Once `open_slide_canvas` has opened a canvas and returned its `deckId`, the user's inline text and visual edits are saved automatically to that `deckId`. Before making follow-up changes to that open canvas, call `read_canvas` to get the user's latest edits, then call `update_canvas` with that `deckId` to update the existing widget live in place without spawning a duplicate card.",
         "RULE 3 — CHOOSING `mode`: You are free to pick `mode: \"free\"` (Page view: reports, dashboards, one-pagers, docs, tables, arbitrary web layouts) or `mode: \"slide\"` (Slide view: 16:9 presentations, pitch decks, multi-slide decks, full-screen presenter mode), or omit `mode` to auto-detect from the file/markup (`.pptx` and slide markup open in `\"slide\"` mode; general HTML pages open in `\"free\"` mode). You can also switch modes anytime via `update_canvas({ deckId, mode })`.",
         "If the user attached an .html or .pptx file, pass it in the `file` parameter of `open_slide_canvas` directly; never paste a file path into `html`.",
-        "Only call `export_slides_html` or `export_slides_pptx` when the user asks for a file download. Do not call `save_deck`; the canvas UI uses it internally.",
+        "Only call `export_slides_html`, `export_slides_pptx`, or `export_slides_pdf` when the user asks for a file download or PDF export. PDF files cannot be imported as input (.html or .pptx only). Do not call `save_deck`; the canvas UI uses it internally.",
       ].join(" "),
     },
   );
@@ -514,13 +552,29 @@ export function createServer(baseUrl = ""): McpServer {
     server,
     CANVAS_URI,
     CANVAS_URI,
-    { mimeType: RESOURCE_MIME_TYPE },
+    {
+      mimeType: RESOURCE_MIME_TYPE,
+      _meta: {
+        ui: {
+          csp: {
+            resourceDomains: getCspResourceDomains(baseUrl),
+          },
+        },
+      },
+    },
     async () => ({
       contents: [
         {
           uri: CANVAS_URI,
           mimeType: RESOURCE_MIME_TYPE,
           text: await readCanvasHtml(baseUrl),
+          _meta: {
+            ui: {
+              csp: {
+                resourceDomains: getCspResourceDomains(baseUrl),
+              },
+            },
+          },
         },
       ],
     }),
@@ -560,7 +614,7 @@ export function createServer(baseUrl = ""): McpServer {
     },
   );
 
-  // Per-deck download resource. Langdock turns resources/read contents into
+  // Per-deck download resource. MCP hosts turn resources/read contents into
   // an attachment; the last path segment becomes the filename.
   server.registerResource(
     "deck-html",
@@ -627,6 +681,139 @@ export function createServer(baseUrl = ""): McpServer {
       return {
         contents: [{ uri: uri.href, mimeType: PPTX_MIME, blob: Buffer.from(bytes).toString("base64") }],
       };
+    },
+  );
+
+  server.registerTool(
+    "export_slides_pdf",
+    {
+      title: "Export slides or HTML as PDF",
+      description: [
+        "Render an open canvas deck (by `deckId`) or raw HTML / attached `.html` (directly, without creating a canvas deck) as a print-ready PDF using headless Chromium.",
+        "Preserves declared page sizes (e.g. A4 portrait/landscape or 16:9 slides), backgrounds, and embedded fonts. Read the returned resource link to attach the .pdf file.",
+      ].join(" "),
+      inputSchema: {
+        deckId: deckIdSchema.optional().describe("Deck id to export as PDF. Omit when exporting direct `html`/`file`, or to export the most recently active canvas."),
+        file: fileSchema.optional(),
+        html: z
+          .string()
+          .optional()
+          .describe("Raw HTML markup to render directly to PDF without opening a canvas. NEVER a file path or filename: attached files go in `file`."),
+        title: z.string().optional().describe("Optional title/filename for the exported PDF."),
+      },
+    },
+    async (input) => {
+      try {
+        if (input.file || input.html?.trim()) {
+          const source = await resolveSource(input);
+          if (!source) {
+            return errorResult("Provide `deckId`, `html`, or `file` to export a PDF.");
+          }
+          if (source.kind === "html") {
+            const resolvedTitle =
+              input.title?.trim() || extractHtmlTitle(source.html) || source.fallbackTitle || "Document";
+            const id = deckStore.snapshotPdfHtml(source.html, resolvedTitle);
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: `Prepared PDF export for "${resolvedTitle}". Read the linked resource to attach the PDF file.`,
+                },
+                {
+                  type: "resource_link" as const,
+                  uri: deckFileUri(id, "pdf"),
+                  name: `${fileSlug(resolvedTitle)}.pdf`,
+                  mimeType: PDF_MIME,
+                  description: "Read this resource to attach the exported .pdf",
+                },
+              ],
+              structuredContent: {
+                downloadUrl: baseUrl ? `${baseUrl}/download/${id}.pdf` : undefined,
+              },
+            };
+          }
+          const parsed = await pptxToDeck(source.bytes, source.fallbackTitle);
+          const resolvedTitle = input.title?.trim() || parsed.title || source.fallbackTitle || "Presentation";
+          parsed.title = resolvedTitle;
+          const id = deckStore.snapshot(parsed);
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: `${deckSummary(parsed)}. Read the linked resource to attach the PDF file.`,
+              },
+              {
+                type: "resource_link" as const,
+                uri: deckFileUri(id, "pdf"),
+                name: `${fileSlug(resolvedTitle)}.pdf`,
+                mimeType: PDF_MIME,
+                description: "Read this resource to attach the exported .pdf",
+              },
+            ],
+            structuredContent: {
+              downloadUrl: baseUrl ? `${baseUrl}/download/${id}.pdf` : undefined,
+            },
+          };
+        }
+
+        const deck = input.deckId ? deckStore.get(input.deckId) : deckStore.latest();
+        if (!deck) {
+          return input.deckId
+            ? unknownDeck(input.deckId)
+            : errorResult("No active canvas found. Pass `deckId`, `html`, or `file`, or call open_slide_canvas first.");
+        }
+        const resolvedTitle = input.title?.trim() || deck.title;
+        const id = deckStore.snapshot({ ...deck, title: resolvedTitle });
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: `${deckSummary(deck)}. Read the linked resource to attach the PDF file.`,
+            },
+            {
+              type: "resource_link" as const,
+              uri: deckFileUri(deck.id!, "pdf"),
+              name: `${fileSlug(resolvedTitle)}.pdf`,
+              mimeType: PDF_MIME,
+              description: "Read this resource to attach the deck as a downloadable .pdf",
+            },
+          ],
+          structuredContent: {
+            deckId: deck.id,
+            downloadUrl: baseUrl ? `${baseUrl}/download/${id}.pdf` : undefined,
+          },
+        };
+      } catch (error) {
+        return errorResult(error instanceof Error ? error.message : String(error));
+      }
+    },
+  );
+
+  server.registerResource(
+    "deck-pdf",
+    new ResourceTemplate("file:///slides/{deckId}.pdf", { list: undefined }),
+    {
+      title: "Slide deck or HTML PDF file",
+      description: "The deck or HTML snapshot with this id rendered as a downloadable .pdf.",
+      mimeType: PDF_MIME,
+    },
+    async (uri, { deckId }) => {
+      const id = String(deckId);
+      const deck = deckStore.get(id) ?? deckStore.readSnapshot(id);
+      if (deck) {
+        const bytes = await deckToPdf(deck);
+        return {
+          contents: [{ uri: uri.href, mimeType: PDF_MIME, blob: Buffer.from(bytes).toString("base64") }],
+        };
+      }
+      const htmlSnap = deckStore.readPdfHtmlSnapshot(id);
+      if (htmlSnap) {
+        const bytes = await htmlToPdf(htmlSnap.html);
+        return {
+          contents: [{ uri: uri.href, mimeType: PDF_MIME, blob: Buffer.from(bytes).toString("base64") }],
+        };
+      }
+      throw new Error(`Unknown deck ${id}`);
     },
   );
 

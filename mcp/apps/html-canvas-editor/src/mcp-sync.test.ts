@@ -341,3 +341,145 @@ test("open_slide_canvas and read_canvas preserve <style>, :root vars, position:a
     assert.match(readText, /"Live Sync"/);
   });
 });
+
+test("deterministic PDF input rejection across open_slide_canvas, update_canvas, and export_slides_pdf", async () => {
+  await withMcpClient(async (client) => {
+    // Synthetic PDF containing `<p-` so naive HTML regexes would otherwise misclassify it as HTML
+    const fakePdf = "%PDF-1.4\n1 0 obj << /Length 12 >> stream\n<p-binary-data>\nendstream\n%%EOF";
+    const fakePdfBase64 = Buffer.from(fakePdf, "latin1").toString("base64");
+
+    const byFile = await client.callTool({
+      name: "open_slide_canvas",
+      arguments: {
+        file: {
+          fileName: "brochure.pdf",
+          mimeType: "application/pdf",
+          base64: fakePdfBase64,
+        },
+      },
+    });
+    assert.equal(byFile.isError, true);
+    const byFileText = (byFile.content as Array<{ text?: string }>)[0]?.text ?? "";
+    assert.match(byFileText, /PDF/i);
+    assert.match(byFileText, /export_slides_pdf/);
+
+    // Even if mislabeled with text/html and .html extension, %PDF- magic bytes must reject deterministically
+    const mislabeledFile = await client.callTool({
+      name: "open_slide_canvas",
+      arguments: {
+        file: {
+          fileName: "renamed.html",
+          mimeType: "text/html",
+          base64: fakePdfBase64,
+        },
+      },
+    });
+    assert.equal(mislabeledFile.isError, true);
+    assert.match((mislabeledFile.content as Array<{ text?: string }>)[0]?.text ?? "", /PDF/i);
+
+    // Raw %PDF- string passed to `html` parameter must reject before `looksLikeHtml`
+    const rawPdfHtml = await client.callTool({
+      name: "open_slide_canvas",
+      arguments: {
+        html: fakePdf,
+      },
+    });
+    assert.equal(rawPdfHtml.isError, true);
+    assert.match((rawPdfHtml.content as Array<{ text?: string }>)[0]?.text ?? "", /PDF/i);
+
+    // File path ending in .pdf passed to `html`
+    const pdfPath = await client.callTool({
+      name: "open_slide_canvas",
+      arguments: {
+        html: "/mnt/data/datasheet.pdf",
+      },
+    });
+    assert.equal(pdfPath.isError, true);
+    assert.match((pdfPath.content as Array<{ text?: string }>)[0]?.text ?? "", /PDF/i);
+
+    // export_slides_pdf also rejects .pdf input deterministically
+    const exportPdfInput = await client.callTool({
+      name: "export_slides_pdf",
+      arguments: {
+        file: {
+          fileName: "already.pdf",
+          mimeType: "application/pdf",
+          base64: fakePdfBase64,
+        },
+      },
+    });
+    assert.equal(exportPdfInput.isError, true);
+    assert.match((exportPdfInput.content as Array<{ text?: string }>)[0]?.text ?? "", /PDF/i);
+  });
+});
+
+test("export_slides_pdf supports deckId, direct html without creating a deck, attached html file, and latest fallback", async () => {
+  await withMcpClient(async (client) => {
+    const opened = await client.callTool({
+      name: "open_slide_canvas",
+      arguments: {
+        title: "Existing Deck",
+        html: "<!DOCTYPE html><html><head><title>Existing Deck</title></head><body><h1>Hello</h1></body></html>",
+      },
+    });
+    assert.ok(!opened.isError);
+    const deckId = (opened.structuredContent as { deckId: string }).deckId;
+
+    // 1. Export by deckId
+    const byDeck = await client.callTool({
+      name: "export_slides_pdf",
+      arguments: { deckId },
+    });
+    assert.ok(!byDeck.isError);
+    const byDeckContent = byDeck.content as Array<{ type: string; uri?: string; mimeType?: string; name?: string }>;
+    const link1 = byDeckContent.find((c) => c.type === "resource_link");
+    assert.equal(link1?.uri, `file:///slides/${deckId}.pdf`);
+    assert.equal(link1?.mimeType, "application/pdf");
+    assert.equal(link1?.name, "existing-deck.pdf");
+    assert.match((byDeck.structuredContent as { downloadUrl?: string }).downloadUrl ?? "", /\/download\/.+\.pdf$/);
+
+    // 2. Direct HTML export must NOT create a canvas deck
+    const latestBefore = deckStore.latest()?.id;
+    const directHtml = await client.callTool({
+      name: "export_slides_pdf",
+      arguments: {
+        title: "Direct Datasheet",
+        html: "<!DOCTYPE html><html><head><style>@page{size:A4;margin:0;}</style></head><body><h1>Direct</h1></body></html>",
+      },
+    });
+    assert.ok(!directHtml.isError);
+    assert.equal(deckStore.latest()?.id, latestBefore);
+    const link2 = (directHtml.content as Array<{ type: string; uri?: string; mimeType?: string; name?: string }>).find(
+      (c) => c.type === "resource_link",
+    );
+    assert.match(link2?.uri ?? "", /^file:\/\/\/slides\/.+\.pdf$/);
+    assert.notEqual(link2?.uri, `file:///slides/${deckId}.pdf`);
+    assert.equal(link2?.mimeType, "application/pdf");
+    assert.equal(link2?.name, "direct-datasheet.pdf");
+
+    // 3. Direct attached HTML file export
+    const htmlFileBase64 = Buffer.from("<!DOCTYPE html><html><body><h1>Attached</h1></body></html>", "utf8").toString("base64");
+    const directFile = await client.callTool({
+      name: "export_slides_pdf",
+      arguments: {
+        file: { fileName: "product-sheet.html", mimeType: "text/html", base64: htmlFileBase64 },
+      },
+    });
+    assert.ok(!directFile.isError);
+    assert.equal(deckStore.latest()?.id, latestBefore);
+    const link3 = (directFile.content as Array<{ type: string; name?: string; mimeType?: string }>).find(
+      (c) => c.type === "resource_link",
+    );
+    assert.equal(link3?.name, "product-sheet.pdf");
+    assert.equal(link3?.mimeType, "application/pdf");
+
+    // 4. Fallback to latest deck when omitted
+    const fallback = await client.callTool({
+      name: "export_slides_pdf",
+      arguments: {},
+    });
+    assert.ok(!fallback.isError);
+    const link4 = (fallback.content as Array<{ type: string; uri?: string }>).find((c) => c.type === "resource_link");
+    assert.equal(link4?.uri, `file:///slides/${deckId}.pdf`);
+  });
+});

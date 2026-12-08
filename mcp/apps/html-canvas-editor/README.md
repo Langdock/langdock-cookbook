@@ -1,6 +1,6 @@
 # HTML & Slide Canvas Editor (`html-canvas-editor`)
 
-An interactive **HTML & Slide Canvas Editor** MCP App for Langdock that lets non-technical users visually edit any HTML document (reports, dashboards, one-pagers in unboxed **Page** mode) or 16:9 presentation decks (in **Slide** mode) directly inside Langdock chat with **bidirectional live sync**.
+An interactive **HTML & Slide Canvas Editor** MCP App that lets non-technical users visually edit any HTML document (reports, dashboards, one-pagers in unboxed **Page** mode) or 16:9 presentation decks (in **Slide** mode) directly inside chat with **bidirectional live sync**.
 
 Attach an `.html` or `.pptx` file in chat (or ask the assistant to generate one) and open it in the visual canvas. You can click any text or table cell to edit inline, add or remove table rows and columns, drag and resize elements, draw arrows and connectors, group cards with their contents, style any selected element from the contextual **Style** side menu, and collaborate live with the AI assistant on the same canvas without spawning duplicate cards.
 
@@ -16,7 +16,7 @@ Attach an `.html` or `.pptx` file in chat (or ask the assistant to generate one)
 Designed with approachable, jargon-free controls (no CSS, DOM, or hex/px terminology required):
 - **Minimal Topbar & Contextual Auto-Opening `Style` Side Menu**:
   - **Left cluster**: **Mode** pill (`Page` / `Slide`), **`+ Add ▾`** popover button, and **Undo / Redo** (with the document title hidden from the top-left bar for a distraction-free workspace).
-  - **Right cluster**: **Zoom** (`−`, `%`, `+`), clearly labeled **`Layers`** and **`Style`** buttons, and **`Export ▾`** (`HTML` / `PowerPoint (.pptx)`).
+  - **Right cluster**: **Zoom** (`−`, `%`, `+`), clearly labeled **`Layers`** and **`Style`** buttons, and **`Export ▾`** (`HTML` / `PDF (.pdf)` / `PowerPoint (.pptx)`).
   - **Contextual `Style` Inspector**: Clicking any element on the canvas automatically opens the floating right-hand **`Style`** side menu (overlaying cleanly so it never squeezes or shifts the canvas), organized into collapsible cards (`Table + Selected Cell`, `Text & Font` with 1-click `A−` / `A+` scaling, `Color & Background`, `Border, Corners & Shadow`, `Arrow & Connector`, `Layout & Size`). Clicking empty canvas or pressing `Escape` closes it automatically.
 - **First-class inline text editing**: Click an already-selected text element (or double-click / press `Enter`) to type directly on the canvas with the caret placed at the exact clicked character. Includes live auto-save on every keystroke, auto-expanding height so new lines never clip, and `⌘/Ctrl+B`, `⌘/Ctrl+I`, `⌘/Ctrl+U` inline formatting.
 - **First-class interactive tables**:
@@ -38,6 +38,7 @@ The assistant and user collaborate on the same live deck (`deckId`):
 
 - **Node.js** 20+
 - **pnpm**
+- **Chromium** (optional, required for PDF export; included in the provided `Dockerfile`)
 
 ---
 
@@ -46,7 +47,6 @@ The assistant and user collaborate on the same live deck (`deckId`):
 1. Install dependencies:
 
 ```bash
-cd mcp/apps/html-canvas-editor
 pnpm install
 ```
 
@@ -89,7 +89,10 @@ The server starts on `http://localhost:8788`:
 | `PORT` | No | Port to listen on (default: `8788`) |
 | `PUBLIC_URL` | No | Public base URL injected into the app HTML for download links and live SSE streams when running behind a reverse proxy (defaults to `X-Forwarded-Proto` / `X-Forwarded-Host` or the request host) |
 | `MCP_AUTH_TOKEN` | No | Optional Bearer token; when set, `/mcp` requires `Authorization: Bearer <MCP_AUTH_TOKEN>` |
-| `DECK_DATA_DIR` | No | Directory for persisted deck JSON snapshots (default: `./data`; set to `none` or `off` for in-memory only) |
+| `DATA_DIR` | No | Directory for persisted deck JSON snapshots (default: `./data`; set to `memory`, `none`, or `off` for in-memory only; `DECK_DATA_DIR` is also accepted as an alias) |
+| `CHROMIUM_PATH` | No | Path to a Chromium/Chrome executable used for headless PDF export (auto-detected from common system paths if omitted) |
+| `CUSTOM_FONT_URLS` | No | Comma-separated stylesheet URLs (e.g. Adobe Fonts/Typekit, Fontshare, or corporate CDN CSS URLs) automatically loaded in the editor, preserved in exported HTML/PDFs, and added to the MCP App CSP `resourceDomains` |
+| `EXTRA_FONT_HOSTS` | No | Comma-separated additional hostnames permitted by the font sanitizer and MCP App CSP `resourceDomains` when importing HTML documents with external webfonts |
 
 ---
 
@@ -97,7 +100,7 @@ The server starts on `http://localhost:8788`:
 
 | Endpoint | Method | Description |
 |---|---|---|
-| `/mcp` | `GET`, `POST`, `DELETE` | Streamable HTTP MCP endpoint for Langdock |
+| `/mcp` | `GET`, `POST`, `DELETE` | Streamable HTTP MCP endpoint |
 | `/health` | `GET` | Health check (`ok`) |
 | `/` or `/canvas` | `GET` | Standalone visual editor (`?deck=<id>` reloads a specific deck) |
 | `/api/decks` | `POST` | Create a deck from HTML, PPTX (`pptxBase64`), sample, or blank |
@@ -105,7 +108,9 @@ The server starts on `http://localhost:8788`:
 | `/api/decks/:id/events` | `GET` | Server-Sent Events (SSE) stream for live bidirectional sync on `deckId` |
 | `/api/snapshots` | `POST` | Create a short-lived download snapshot from the editor |
 | `/download/:id` | `GET` | Download self-contained `.html` file |
+| `/api/decks/:id/export.pdf` | `GET` | Export a saved deck directly as a print-ready `.pdf` |
 | `/download/:id.pptx` | `GET` | Download native `.pptx` PowerPoint file |
+| `/download/:id.pdf` | `GET` | Download rendered `.pdf` file |
 
 ---
 
@@ -115,18 +120,20 @@ The server starts on `http://localhost:8788`:
 
 | Tool | UI | Description |
 |---|---|---|
-| `open_slide_canvas` | Yes (`ui://html-canvas/editor.html`) | **Call first** to open, load, or create an HTML document, report, dashboard, or `.pptx` deck in the visual canvas. Accepts `file` (Langdock file attachment `.html` or `.pptx`), `html` (raw HTML markup), `deckId`, `title`, and `mode` (`"free"` default for unboxed pages, `"slide"` for 16:9 slides). |
+| `open_slide_canvas` | Yes (`ui://html-canvas/editor.html`) | **Call first** to open, load, or create an HTML document, report, dashboard, or `.pptx` deck in the visual canvas. Accepts `file` (chat file attachment `.html` or `.pptx`), `html` (raw HTML markup), `deckId`, `title`, and `mode` (`"free"` default for unboxed pages, `"slide"` for 16:9 slides). |
 | `read_canvas` | No | Read the latest state, layer breakdown, and HTML of an already-open canvas (`deckId`), including all inline text and visual edits made by the user in the UI. Always call before `update_canvas`. |
 | `update_canvas` | No | Update an already-open canvas (`deckId`) live in place via SSE (`html`, `file`, `title`, or `mode`) without opening a duplicate widget card in chat. |
-| `export_slides_html` | No | Export `deckId` as a self-contained HTML file and return a `resource_link` (`file:///slides/<deckId>.html`) so Langdock attaches the downloadable `.html` file. |
+| `export_slides_html` | No | Export `deckId` as a self-contained HTML file and return a `resource_link` (`file:///slides/<deckId>.html`) so the MCP host attaches the downloadable `.html` file. |
 | `export_slides_pptx` | No | Export `deckId` as a native, editable `.pptx` PowerPoint file and return a `resource_link` (`file:///slides/<deckId>.pptx`). |
+| `export_slides_pdf` | No | Render `deckId` (or direct `html` / attached `.html`) as a print-ready `.pdf` via headless Chromium and return a `resource_link` (`file:///slides/<deckId>.pdf`). |
 | `save_deck` | App-only | Internal fallback save tool (`_meta.ui.visibility: ["app"]`) used by the canvas UI when direct HTTP `PUT` is unavailable. |
 
 ### Resources
 
 - `ui://html-canvas/editor.html` — The single-file bundled interactive editor UI served to the MCP host.
-- `file:///slides/{deckId}.html` — Downloadable HTML file resource for Langdock file output.
-- `file:///slides/{deckId}.pptx` — Downloadable PowerPoint `.pptx` resource for Langdock file output.
+- `file:///slides/{deckId}.html` — Downloadable HTML file resource.
+- `file:///slides/{deckId}.pptx` — Downloadable PowerPoint `.pptx` resource.
+- `file:///slides/{deckId}.pdf` — Downloadable PDF file resource.
 
 ---
 
@@ -150,10 +157,10 @@ Adapts automatically to the MCP host's display mode (`data-mode` on `#app`):
 
 ---
 
-## Client Configuration (Langdock)
+## Client Configuration
 
 1. Run or deploy the server so `/mcp` is reachable over HTTPS.
-2. In Langdock, add a custom MCP integration pointing at `https://<your-host>/mcp` (Streamable HTTP).
+2. In your MCP host, add a Streamable HTTP MCP integration pointing at `https://<your-host>/mcp`.
 3. Try prompts such as:
    - *"Create a one-page executive KPI dashboard and open it in the canvas."*
    - *"Open this attached HTML report in the canvas so I can edit the headings."*
@@ -173,9 +180,28 @@ Adapts automatically to the MCP host's display mode (`data-mode` on `#app`):
 
 ---
 
+## Typography & Bring-Your-Own Fonts
+
+### Out-of-the-Box Open-Source Fonts
+The editor preloads a curated library of 15 open-source and system fonts grouped by style in the **Style → Text & Font** menu:
+- **Sans-Serif**: Modern Sans (`Inter`), Geometric Sans (`Plus Jakarta Sans`), Friendly Sans (`DM Sans`), Tech Display (`Space Grotesk`), Classic Neo-Grotesque (`Roboto`), Humanist Sans (`Open Sans`), Bold Geometric (`Montserrat`)
+- **Serif & Editorial**: Editorial Display (`Playfair Display`), Contemporary Serif (`Lora`), Readable Serif (`Merriweather`), Classic Serif (`Georgia`)
+- **Monospace**: Code & Data (`JetBrains Mono`), Technical Mono (`Fira Code`)
+- **System**: System Default (`-apple-system / Segoe UI`), Standard Sans (`Arial`)
+
+Whenever a document uses any curated or popular Google Font, exported HTML and PDF files automatically include the corresponding `@import` rule so typography stays crisp everywhere.
+
+### Document Fonts & Customer-Deployed Fonts
+- **Automatic Document Font Discovery**: Any custom `@font-face` or `font-family` present in an imported HTML or PowerPoint document is automatically surfaced under **In this document** at the top of the **Font** selector so you can apply your document's brand font to any text element.
+- **Bring Your Own Fonts When Deploying**: Set `CUSTOM_FONT_URLS` (comma-separated CSS stylesheet URLs) and/or `EXTRA_FONT_HOSTS` (comma-separated hostnames) on your container or server environment. The server automatically:
+  1. Adds those origins to the MCP App UI Content-Security-Policy (`_meta.ui.csp.resourceDomains`) so the sandboxed iframe allows loading them.
+  2. Preloads the stylesheets in the visual editor and injects `@import` rules into exported HTML and headless Chromium PDF renders.
+
+---
+
 ## Deployment
 
-This server uses Streamable HTTP (`/mcp`) and can be deployed to any Node.js or container hosting platform (Cloud Run, Fly.io, Railway, Render, AWS, Azure, etc.). Set `PORT` (default `8788`) and optionally `PUBLIC_URL` when running behind a reverse proxy, then point Langdock at `https://<your-host>/mcp`.
+This server uses Streamable HTTP (`/mcp`) and can be deployed to any Node.js or container hosting platform (Cloud Run, Fly.io, Railway, Render, AWS, Azure, etc.). Set `PORT` (default `8788`) and optionally `PUBLIC_URL` when running behind a reverse proxy, then point your MCP host at `https://<your-host>/mcp`.
 
 ### Docker
 

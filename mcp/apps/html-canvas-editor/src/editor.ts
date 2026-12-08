@@ -8,6 +8,13 @@ import {
   resolveComponentBorder,
 } from "./color.ts";
 import { ensureFontStyles, flattenHtmlDocument, needsFlatten, prepareDeckFonts } from "./flatten.ts";
+import {
+  FONT_CATEGORIES,
+  FONT_OPTIONS,
+  collectDeckCustomFonts,
+  friendlyFontName,
+  resolveSelectedFontValue,
+} from "./fonts.ts";
 import { STEP_GAP_MS, animationValue, deckToHtml } from "./html.ts";
 import { isPptx, pptxToDeck } from "./pptx-import.ts";
 import { Presenter } from "./presenter.ts";
@@ -1999,6 +2006,16 @@ export class SlideEditor {
       this.status = "Importing file…";
       this.renderStatus();
       const bytes = new Uint8Array(await file.arrayBuffer());
+      const isPdfMagic =
+        bytes.length >= 5 &&
+        bytes[0] === 0x25 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x44 &&
+        bytes[3] === 0x46 &&
+        bytes[4] === 0x2d;
+      if (isPdfMagic || /\.pdf$/i.test(file.name) || file.type === "application/pdf") {
+        throw new Error("PDF files cannot be imported into the canvas. Import an .html or .pptx file; export to PDF from Export > Download PDF.");
+      }
       if (isPptx(bytes, file.name, file.type)) {
         const imported = await pptxToDeck(bytes, file.name.replace(/\.pptx$/i, "") || "Imported presentation");
         imported.id = this.deck.id;
@@ -3788,8 +3805,12 @@ export class SlideEditor {
     const isUnderlined = currentDecorations.has("underline");
     const isStruck = currentDecorations.has("line-through");
     const currentFont = selected.fontFamily ?? "";
-    const hasCustomFont =
-      Boolean(currentFont) && !FONT_OPTIONS.some((option) => option.value === currentFont);
+    const customFonts = collectDeckCustomFonts(this.deck);
+    const selectedFontValue = resolveSelectedFontValue(currentFont, customFonts);
+    const isUnlistedFont =
+      Boolean(currentFont) &&
+      !FONT_OPTIONS.some((option) => option.value === selectedFontValue) &&
+      !customFonts.some((option) => option.value === selectedFontValue);
     const opacityPct = Math.round((selected.opacity ?? 1) * 100);
     const currentRadius = Math.round(selected.borderRadius ?? 0);
     const currentPadding = Math.round(selected.padding ?? 0);
@@ -4023,13 +4044,31 @@ export class SlideEditor {
                   <label>Font</label>
                   <select id="prop-font">
                     ${
-                      hasCustomFont
-                        ? `<option value="${escape(currentFont)}" selected>${escape(friendlyFontName(currentFont))}</option>`
+                      customFonts.length > 0 || isUnlistedFont
+                        ? `<optgroup label="In this document">
+                      ${
+                        isUnlistedFont
+                          ? `<option value="${escape(currentFont)}" selected>${escape(friendlyFontName(currentFont))}</option>`
+                          : ""
+                      }
+                      ${customFonts
+                        .map(
+                          (option) =>
+                            `<option value="${escape(option.value)}" ${selectedFontValue === option.value ? "selected" : ""}>${escape(option.label)}</option>`,
+                        )
+                        .join("")}
+                    </optgroup>`
                         : ""
                     }
-                    ${FONT_OPTIONS.map(
-                      (option) =>
-                        `<option value="${escape(option.value)}" ${currentFont === option.value ? "selected" : ""}>${option.label}</option>`,
+                    ${FONT_CATEGORIES.map(
+                      (category) => `<optgroup label="${escape(category)}">
+                      ${FONT_OPTIONS.filter((option) => option.category === category)
+                        .map(
+                          (option) =>
+                            `<option value="${escape(option.value)}" ${selectedFontValue === option.value ? "selected" : ""}>${escape(option.label)}</option>`,
+                        )
+                        .join("")}
+                    </optgroup>`,
                     ).join("")}
                   </select>
                 </div>
@@ -4422,6 +4461,8 @@ export class SlideEditor {
       this.bindField("prop-placeholder", (value) => this.mutateSelected({ placeholder: value }, "Edited hint text"));
       this.bindField("prop-font", (value) => {
         this.mutateSelected({ fontFamily: value || undefined }, "Changed font");
+        prepareDeckFonts(this.deck);
+        ensureFontStyles(this.deck.fontCss);
       });
       this.bindField("prop-size-range", (value) => {
         const num = Number(value);
@@ -4796,15 +4837,8 @@ const PAGE_SIZE_PRESETS = [
   { id: "standard", label: "Standard", width: 1440, height: 1080 },
   { id: "square", label: "Square", width: 1080, height: 1080 },
   { id: "vertical", label: "Vertical page", width: 1080, height: 1440 },
-] as const;
-
-const FONT_OPTIONS = [
-  { label: "Modern Sans", value: "Inter, system-ui, sans-serif" },
-  { label: "Clean System", value: "system-ui, -apple-system, sans-serif" },
-  { label: "Classic Sans", value: "'Helvetica Neue', Arial, sans-serif" },
-  { label: "Editorial Serif", value: "Georgia, 'Times New Roman', serif" },
-  { label: "Book Serif", value: "Garamond, 'Palatino Linotype', serif" },
-  { label: "Typewriter", value: "'JetBrains Mono', ui-monospace, monospace" },
+  { id: "a4-portrait", label: "A4 Portrait", width: 794, height: 1123 },
+  { id: "a4-landscape", label: "A4 Landscape", width: 1123, height: 794 },
 ] as const;
 
 const TEXT_SIZE_PRESETS = [
@@ -4894,11 +4928,6 @@ function matchShadowPreset(boxShadow: string | undefined): string {
   const exact = SHADOW_PRESETS.find((preset) => preset.value === raw);
   if (exact) return exact.id;
   return "medium";
-}
-
-function friendlyFontName(fontFamily: string): string {
-  const first = (fontFamily.split(",")[0] ?? "").replace(/['"]/g, "").trim();
-  return first ? `Document font (${first})` : "Default";
 }
 
 function colorControlHtml(opts: {

@@ -1,4 +1,10 @@
 import { cssColorValue, parseBorder, resolveComponentBorder } from "./color.ts";
+import {
+  ensureDeckFontImports,
+  getCustomFontUrls,
+  isAllowedFontUrl,
+  normalizeFontCssOrder,
+} from "./fonts.ts";
 import type { ArrowDash, ArrowHeads, ArrowStyle, Deck, Slide, SlideComponent, TextAlign } from "./types.ts";
 import {
   SLIDE_HEIGHT,
@@ -274,14 +280,34 @@ const PRESENTATION_CSS = `
     body.overview .slide [data-step].pending { opacity: 1 !important; }
     body.overview .slide textarea { pointer-events: none; }
     body.overview .counter, body.overview .progress, body.overview .hint { display: none; }
-    @page { size: ${SLIDE_WIDTH}px ${SLIDE_HEIGHT}px; margin: 0; }
     @media print {
-      html, body { background: #fff; overflow: visible; height: auto; }
+      html, body { background: #fff; overflow: visible; height: auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       .deck { position: static; }
-      .slide { display: block; position: relative; left: auto; top: auto; transform: none; box-shadow: none; page-break-after: always; }
+      .slide { display: block; position: relative; left: auto; top: auto; transform: none; box-shadow: none; overflow: hidden !important; break-after: page; page-break-after: always; break-inside: avoid; page-break-inside: avoid; }
+      .slide:last-child { break-after: auto; page-break-after: auto; }
       .slide [data-step].pending { opacity: 1 !important; }
       .counter, .progress, .hint, .save { display: none; }
     }`;
+
+export function printPageCss(deck: Deck): string {
+  const first = deck.slides[0]
+    ? slideSize(deck, deck.slides[0])
+    : { width: deck.width || SLIDE_WIDTH, height: deck.height || SLIDE_HEIGHT };
+  const baseW = Math.max(1, Math.round(first.width));
+  const baseH = Math.max(1, Math.round(first.height));
+  const rules: string[] = [`@page { size: ${baseW}px ${baseH}px; margin: 0; }`];
+  deck.slides.forEach((slide, index) => {
+    const size = slideSize(deck, slide);
+    const w = Math.max(1, Math.round(size.width));
+    const h = Math.max(1, Math.round(size.height));
+    if (w !== baseW || h !== baseH) {
+      const pageName = `ld-page-${index + 1}`;
+      rules.push(`@page ${pageName} { size: ${w}px ${h}px; margin: 0; }`);
+      rules.push(`.slide[data-slide="${slide.id}"] { page: ${pageName}; }`);
+    }
+  });
+  return "\n    " + rules.join("\n    ");
+}
 
 const PRESENTATION_SCRIPT = `<script>
 (function(){
@@ -348,9 +374,11 @@ setTimeout(function(){if(hint)hint.remove()},8000);
 </script>`;
 
 export function deckToHtml(deck: Deck): string {
+  const effectiveFontCss = ensureDeckFontImports(deck);
   // No id: an exported file re-imported elsewhere must get its own deck.
-  const payload = JSON.stringify({ ...deck, id: undefined, rawHtml: undefined });
+  const payload = JSON.stringify({ ...deck, id: undefined, rawHtml: undefined, fontCss: effectiveFontCss });
   const animations = animationCss(deck);
+  const pageCss = printPageCss(deck);
   // Fillable decks get a stamp (typed text is remembered per export) and a way to save a filled-in copy.
   const fillable = hasInputs(deck);
   return `<!DOCTYPE html>
@@ -362,7 +390,7 @@ export function deckToHtml(deck: Deck): string {
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-${deck.fontCss ? `  <style>\n${deck.fontCss.replace(/<\/style/gi, "")}\n  </style>\n` : ""}  <style>${PRESENTATION_CSS}${animations}
+${effectiveFontCss ? `  <style>\n${effectiveFontCss.replace(/<\/style/gi, "")}\n  </style>\n` : ""}  <style>${PRESENTATION_CSS}${pageCss}${animations}
   </style>
 </head>
 <body>
@@ -630,14 +658,122 @@ export function isSlideDeckMarkup(html: string): boolean {
   return false;
 }
 
+const NAMED_PAGE_SIZES_PX: Record<string, { width: number; height: number }> = {
+  a4: { width: 794, height: 1123 },
+  a3: { width: 1123, height: 1587 },
+  a5: { width: 559, height: 794 },
+  letter: { width: 816, height: 1056 },
+  legal: { width: 816, height: 1344 },
+};
+
+function cssLengthToPx(value: string, unit: string): number | undefined {
+  const num = Number.parseFloat(value);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  switch (unit.toLowerCase()) {
+    case "px": return num;
+    case "mm": return num * (96 / 25.4);
+    case "cm": return num * (96 / 2.54);
+    case "in": return num * 96;
+    case "pt": return num * (96 / 72);
+    default: return undefined;
+  }
+}
+
+/**
+ * Detect explicit page/canvas dimensions declared in HTML via @page { size: ... }
+ * or explicit width/height on html, body, .page, .sheet, .slide, or .a4.
+ */
+export function detectDeclaredPageSize(html: string): { width: number; height?: number } | null {
+  for (const pageMatch of html.matchAll(/@page(?:\s+[a-z0-9_-]+)?\s*\{([^}]*)\}/gi)) {
+    const body = pageMatch[1] ?? "";
+    const sizeMatch = body.match(/(?<![-\w])size\s*:\s*([^;}\n]+)/i);
+    if (!sizeMatch) continue;
+    const tokens = sizeMatch[1]!.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens.length) continue;
+
+    let named: { width: number; height: number } | undefined;
+    let orientation: "portrait" | "landscape" | undefined;
+    const lengths: number[] = [];
+
+    for (const token of tokens) {
+      if (token in NAMED_PAGE_SIZES_PX) {
+        named = NAMED_PAGE_SIZES_PX[token];
+      } else if (token === "landscape" || token === "portrait") {
+        orientation = token;
+      } else {
+        const lenMatch = token.match(/^([\d.]+)(px|mm|cm|in|pt)$/i);
+        if (lenMatch) {
+          const converted = cssLengthToPx(lenMatch[1]!, lenMatch[2]!);
+          if (converted !== undefined) lengths.push(converted);
+        }
+      }
+    }
+
+    if (named) {
+      const w = orientation === "landscape" ? named.height : named.width;
+      const h = orientation === "landscape" ? named.width : named.height;
+      return { width: Math.round(w), height: Math.round(h) };
+    }
+    if (lengths.length >= 2) {
+      const w = Math.round(lengths[0]!);
+      const h = Math.round(lengths[1]!);
+      if (w >= 200 && w <= 4000 && h >= 200 && h <= 6000) {
+        return { width: w, height: h };
+      }
+    }
+    if (lengths.length === 1) {
+      const side = Math.round(lengths[0]!);
+      if (side >= 200 && side <= 4000) {
+        return { width: side, height: side };
+      }
+    }
+  }
+
+  const declBlocks: string[] = [];
+  const styleBodies = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1] ?? "");
+  const cssSource = styleBodies.length ? styleBodies.join("\n") : html;
+  for (const ruleMatch of cssSource.matchAll(/(?:^|[}\s,])(?:body|html|\.page|\.sheet|\.slide|\.a4)(?:[^{]*?)\{([^}]*)\}/gim)) {
+    if (ruleMatch[1]) declBlocks.push(ruleMatch[1]);
+  }
+  for (const inlineMatch of html.matchAll(/<(?:body|main|div|section)\b[^>]*style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    const styleStr = inlineMatch[1] ?? inlineMatch[2] ?? "";
+    if (styleStr) declBlocks.push(styleStr);
+  }
+
+  for (const block of declBlocks) {
+    const wMatch = block.match(/(?<![-\w])width\s*:\s*([\d.]+)(px|mm|cm|in|pt)\b/i);
+    if (!wMatch) continue;
+    const rawW = cssLengthToPx(wMatch[1]!, wMatch[2]!);
+    if (rawW === undefined) continue;
+    const width = Math.round(rawW);
+    if (width < 300 || width > 4000) continue;
+    const hMatch = block.match(/(?<![-\w])(?:height|min-height)\s*:\s*([\d.]+)(px|mm|cm|in|pt)\b/i);
+    const rawH = hMatch ? cssLengthToPx(hMatch[1]!, hMatch[2]!) : undefined;
+    const height = rawH !== undefined && rawH >= 200 && rawH <= 6000 ? Math.round(rawH) : undefined;
+    return height !== undefined ? { width, height } : { width };
+  }
+
+  return null;
+}
+
 export function extractFontCssFromHtml(html: string): string | undefined {
   const chunks: string[] = [];
+  for (const customUrl of getCustomFontUrls()) {
+    chunks.push(`@import url("${customUrl}");`);
+  }
   for (const linkMatch of html.matchAll(/<link\b[^>]*>/gi)) {
     const tag = linkMatch[0];
     const rel = attr(tag, "rel").toLowerCase();
     const href = unescapeHtml(attr(tag, "href")).trim();
-    if (rel === "stylesheet" && href && /fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fontshare\.com/i.test(href)) {
-      chunks.push(`@import url("${href.replace(/["\\\n\r]/g, "")}");`);
+    if (
+      rel.split(/\s+/).includes("stylesheet") &&
+      href &&
+      (isAllowedFontUrl(href) || /font/i.test(href))
+    ) {
+      const cleanedHref = href.replace(/["\\\n\r]/g, "");
+      if (isAllowedFontUrl(cleanedHref)) {
+        chunks.push(`@import url("${cleanedHref}");`);
+      }
     }
   }
   for (const styleMatch of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
@@ -649,7 +785,7 @@ export function extractFontCssFromHtml(html: string): string | undefined {
       chunks.push(face[0].trim());
     }
   }
-  return chunks.length ? chunks.join("\n") : undefined;
+  return normalizeFontCssOrder(chunks.join("\n"));
 }
 
 interface HtmlNode {
@@ -1131,6 +1267,18 @@ function parseLengthPx(
     const pt = Number.parseFloat(trimmed);
     return Number.isFinite(pt) ? pt * (96 / 72) : undefined;
   }
+  if (trimmed.endsWith("mm")) {
+    const mm = Number.parseFloat(trimmed);
+    return Number.isFinite(mm) ? mm * (96 / 25.4) : undefined;
+  }
+  if (trimmed.endsWith("cm")) {
+    const cm = Number.parseFloat(trimmed);
+    return Number.isFinite(cm) ? cm * (96 / 2.54) : undefined;
+  }
+  if (/^-?[\d.]+in$/.test(trimmed)) {
+    const inches = Number.parseFloat(trimmed);
+    return Number.isFinite(inches) ? inches * 96 : undefined;
+  }
   const num = Number.parseFloat(trimmed);
   return Number.isFinite(num) ? num : undefined;
 }
@@ -1353,6 +1501,69 @@ interface LayoutBox {
   height: number;
 }
 
+function formatListNumber(n: number, styleType: string): string {
+  const lower = styleType.toLowerCase();
+  if (lower === "decimal-leading-zero") {
+    return (n >= 0 && n < 10 ? "0" : "") + n + ". ";
+  }
+  if (lower === "lower-alpha" || lower === "lower-latin" || lower === "upper-alpha" || lower === "upper-latin") {
+    if (n <= 0) return n + ". ";
+    let num = n;
+    let out = "";
+    while (num > 0) {
+      num--;
+      out = String.fromCharCode(97 + (num % 26)) + out;
+      num = Math.floor(num / 26);
+    }
+    return (lower.startsWith("upper") ? out.toUpperCase() : out) + ". ";
+  }
+  if (lower === "lower-roman" || lower === "upper-roman") {
+    if (n <= 0 || n >= 4000) return n + ". ";
+    const vals = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+    const syms = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"];
+    let num = n;
+    let out = "";
+    for (let i = 0; i < vals.length; i++) {
+      while (num >= vals[i]!) {
+        out += syms[i]!;
+        num -= vals[i]!;
+      }
+    }
+    return (lower.startsWith("upper") ? out.toUpperCase() : out) + ". ";
+  }
+  return n + ". ";
+}
+
+function approxListMarker(node: HtmlNode, ancestors: HtmlNode[], style: Record<string, string>): string | undefined {
+  if (node.tag !== "li") return undefined;
+  const listStyleType = (style["list-style-type"] || "").trim().toLowerCase();
+  const listStyle = (style["list-style"] || "").trim().toLowerCase();
+  if (listStyleType === "none" || listStyle === "none" || /\bnone\b/.test(listStyle)) return undefined;
+  const parent = ancestors[ancestors.length - 1];
+  if (!parent || (parent.tag !== "ul" && parent.tag !== "ol")) return undefined;
+  if (listStyleType === "circle") return "\u25e6 ";
+  if (listStyleType === "square") return "\u25aa ";
+  if (listStyleType === "disc") return "\u2022 ";
+  if (parent.tag === "ol" || /decimal|alpha|latin|roman/.test(listStyleType)) {
+    const liSiblings = parent.children.filter((c): c is HtmlNode => typeof c !== "string" && c.tag === "li");
+    const reversed = "reversed" in parent.attrs;
+    const startAttr = Number.parseInt(parent.attrs.start ?? "", 10);
+    let current = Number.isFinite(startAttr) ? startAttr : reversed ? liSiblings.length : 1;
+    for (const sib of liSiblings) {
+      const valAttr = Number.parseInt(sib.attrs.value ?? "", 10);
+      if (Number.isFinite(valAttr)) current = valAttr;
+      if (sib === node) {
+        return formatListNumber(current, listStyleType || "decimal");
+      }
+      current += reversed ? -1 : 1;
+    }
+    return "1. ";
+  }
+  return "\u2022 ";
+}
+
+const EXISTING_MARKER_RE = /^(?:[\u2022\u25e6\u25aa\u25ab\u25b8\u25b9\u25ba\u2013\u2014\-*]|\d+[.)]|[a-zA-Z][.)]|[ivxlcdmIVXLCDM]+\.)\s/;
+
 function extractApproxSlideFromDocument(
   slideHtml: string,
   index: number,
@@ -1360,9 +1571,10 @@ function extractApproxSlideFromDocument(
   docBackground?: string,
   docInheritedStyle: Record<string, string> = {},
   isSlideMode = false,
+  declaredPageSize?: { width: number; height?: number } | null,
 ): Slide {
-  const defaultSlideW = isSlideMode ? SLIDE_WIDTH : 1280;
-  const defaultSlideH = isSlideMode ? SLIDE_HEIGHT : SLIDE_HEIGHT;
+  const defaultSlideW = isSlideMode ? SLIDE_WIDTH : (declaredPageSize?.width ?? 1280);
+  const defaultSlideH = isSlideMode ? SLIDE_HEIGHT : (declaredPageSize?.height ?? SLIDE_HEIGHT);
   const parsedNodes = parseHtmlFragment(slideHtml);
 
   let slideNode: HtmlNode | undefined = parsedNodes.find(
@@ -1417,9 +1629,11 @@ function extractApproxSlideFromDocument(
     box: LayoutBox,
     groupId?: string,
     nameHint?: string,
+    listMarker?: string,
   ): number => {
     let workingInnerHtml = node.innerHtml;
     let workingBox = { ...box };
+    let hadLeadingBadge = false;
 
     const firstElChild = node.children.find((c): c is HtmlNode => typeof c !== "string");
     const leadingSpanMatch = workingInnerHtml.match(
@@ -1480,6 +1694,7 @@ function extractApproxSlideFromDocument(
           width: Math.max(80, workingBox.width - badgeW - 16),
         };
         workingInnerHtml = workingInnerHtml.slice(leadingSpanMatch[0].length);
+        hadLeadingBadge = true;
       }
     }
 
@@ -1551,6 +1766,12 @@ function extractApproxSlideFromDocument(
     let inlineHtml: string | undefined;
     if (/<(?:strong|b|em|i|u|s|mark|small|sub|sup|code|a|span|br)\b/i.test(workingInnerHtml)) {
       inlineHtml = sanitizeExportInlineHtml(workingInnerHtml.trim());
+    }
+    if (listMarker && !hadLeadingBadge && !EXISTING_MARKER_RE.test(text)) {
+      text = listMarker + text;
+      if (inlineHtml) {
+        inlineHtml = escapeHtml(listMarker) + inlineHtml;
+      }
     }
 
     pushComp({
@@ -1865,7 +2086,8 @@ function extractApproxSlideFromDocument(
 
     const elChildren = node.children.filter((c): c is HtmlNode => typeof c !== "string");
     if (isLeafTextContainer(node)) {
-      const h = emitTextComponent(node, style, box, inheritedGroupId);
+      const marker = approxListMarker(node, ancestors, style);
+      const h = emitTextComponent(node, style, box, inheritedGroupId, undefined, marker);
       return isAbs ? 0 : h + margins.top + margins.bottom;
     }
 
@@ -2116,13 +2338,15 @@ export function htmlToDeck(html: string): Deck {
   const bodyStyle = bodyNode ? computeNodeStyle(bodyNode, [htmlNode], htmlStyle, stylesheet) : htmlStyle;
   const docBg = extractBackgroundString(bodyStyle) || extractBackgroundString(htmlStyle);
 
+  const declaredPageSize = detectDeclaredPageSize(trimmed);
   const blocks = splitSlideMarkup(trimmed);
   deck.slides = blocks.map((block, index) =>
-    extractApproxSlideFromDocument(block, index, stylesheet, docBg, bodyStyle, slideMode),
+    extractApproxSlideFromDocument(block, index, stylesheet, docBg, bodyStyle, slideMode, declaredPageSize),
   );
   const first = deck.slides[0];
   if (first?.width) deck.width = first.width;
   if (first?.height) deck.height = first.height;
+  ensureDeckFontImports(deck);
   return deck;
 }
 

@@ -1,6 +1,6 @@
 /*
  * Theme: `data-theme="dark" | "light"` on <html>, set from the host context
- * (Langdock's own theme), the user's toggle, or the OS preference. Dark is
+ * (the host's own theme), the user's toggle, or the OS preference. Dark is
  * the default so the app never flashes light in a dark host.
  */
 :root,
@@ -198,7 +198,7 @@ textarea:focus-visible {
   min-width: 0;
 }
 
-/* Buttons: compact, 8px radius, Langdock secondary/primary/ghost */
+/* Buttons: compact, 8px radius, secondary/primary/ghost */
 button.btn,
 summary.btn,
 .layer-actions button {
@@ -2436,7 +2436,7 @@ button.btn:disabled {
 }
 
 /* ============================================================================
- * Progressive Topbar Compaction for Narrow / Side-Panel Viewports (FDE-5095)
+ * Progressive Topbar Compaction for Narrow / Side-Panel Viewports
  * Ensures .topbar-left and .topbar-actions never collide or overlap at any width
  * ============================================================================ */
 @media (max-width: 680px) {

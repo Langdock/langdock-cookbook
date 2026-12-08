@@ -7,15 +7,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deckToHtml, fileSlug } from "./src/html.ts";
+import { PDF_MIME, closePdfBrowser, deckToPdf, htmlToPdf } from "./src/pdf.ts";
 import { PPTX_MIME, deckToPptx } from "./src/pptx.ts";
 import { deckStore, isValidDeckId } from "./src/store.ts";
-import { createServer } from "./server.ts";
+import { createServer, readCanvasHtml } from "./server.ts";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT ?? 8788);
 
-function sendCanvas(_req: Request, res: Response) {
-  res.sendFile(path.join(rootDir, "dist", "mcp-app.html"));
+async function sendCanvas(req: Request, res: Response) {
+  try {
+    const html = await readCanvasHtml(publicBaseUrl(req));
+    res.type("html").send(html);
+  } catch {
+    res.sendFile(path.join(rootDir, "dist", "mcp-app.html"));
+  }
 }
 
 function publicBaseUrl(req: Request): string {
@@ -48,12 +54,7 @@ function requireMcpAuth(req: Request, res: Response, next: () => void) {
   next();
 }
 
-async function start() {
-  const canvasHtml = path.join(rootDir, "dist", "mcp-app.html");
-  if (!fs.existsSync(canvasHtml)) {
-    throw new Error("Missing dist/mcp-app.html. Run `pnpm build` first.");
-  }
-
+export function createApp() {
   const app = express();
   app.use(cors());
   // Decks carry their images and fonts inline.
@@ -172,6 +173,28 @@ async function start() {
     res.json(deck);
   });
 
+  app.get("/api/decks/:id/export.pdf", async (req, res) => {
+    const id = String(req.params.id);
+    if (!isValidDeckId(id)) {
+      res.status(400).json({ error: "Invalid deck id" });
+      return;
+    }
+    const deck = deckStore.get(id);
+    if (!deck) {
+      res.status(404).json({ error: "Unknown deck" });
+      return;
+    }
+    try {
+      const bytes = await deckToPdf(deck);
+      res.setHeader("Content-Disposition", `attachment; filename="${fileSlug(deck.title)}.pdf"`);
+      res.setHeader("Cache-Control", "no-store");
+      res.type(PDF_MIME).send(Buffer.from(bytes));
+    } catch (error) {
+      console.error("PDF export failed:", error);
+      res.status(500).type("text/plain").send("Could not build the PDF file. Please try again.\n");
+    }
+  });
+
   app.put("/api/decks/:id", (req, res) => {
     const id = String(req.params.id);
     if (!isValidDeckId(id)) {
@@ -217,6 +240,28 @@ async function start() {
     }
   });
 
+  // PDF export of a deck snapshot or direct HTML snapshot. Declared before
+  // "/download/:id" so ":id" never swallows the ".pdf" extension.
+  app.get("/download/:id.pdf", async (req, res) => {
+    const id = String(req.params.id);
+    const deck = deckStore.readSnapshot(id);
+    const htmlSnap = deck ? undefined : deckStore.readPdfHtmlSnapshot(id);
+    if (!deck && !htmlSnap) {
+      res.status(404).type("text/plain").send("This download link has expired. Press Download PDF in the editor again.\n");
+      return;
+    }
+    try {
+      const bytes = deck ? await deckToPdf(deck) : await htmlToPdf(htmlSnap!.html);
+      const title = deck ? deck.title : htmlSnap!.title;
+      res.setHeader("Content-Disposition", `attachment; filename="${fileSlug(title)}.pdf"`);
+      res.setHeader("Cache-Control", "no-store");
+      res.type(PDF_MIME).send(Buffer.from(bytes));
+    } catch (error) {
+      console.error("PDF export failed:", error);
+      res.status(500).type("text/plain").send("Could not build the PDF file. Please try again.\n");
+    }
+  });
+
   app.get("/download/:id", (req, res) => {
     const deck = deckStore.readSnapshot(String(req.params.id));
     if (!deck) {
@@ -256,14 +301,36 @@ async function start() {
     }
   });
 
-  app.listen(port, "0.0.0.0", () => {
+  return app;
+}
+
+async function start() {
+  const canvasHtml = path.join(rootDir, "dist", "mcp-app.html");
+  if (!fs.existsSync(canvasHtml)) {
+    throw new Error("Missing dist/mcp-app.html. Run `pnpm build` first.");
+  }
+
+  const app = createApp();
+  const server = app.listen(port, "0.0.0.0", () => {
     console.log(`HTML slide canvas on http://0.0.0.0:${port}`);
     console.log(`Editor: http://localhost:${port}/canvas`);
     console.log(`MCP:    http://localhost:${port}/mcp`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down…`);
+    void closePdfBrowser().finally(() => {
+      server.close(() => process.exit(0));
+    });
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-start().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+const isEntrypoint = Boolean(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url));
+if (isEntrypoint) {
+  start().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}
