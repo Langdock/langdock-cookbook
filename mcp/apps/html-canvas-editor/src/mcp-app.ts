@@ -620,12 +620,6 @@ editor.onPresentEnd = () => {
       .catch(() => undefined);
   });
 };
-document.getElementById("maximize-btn")!.addEventListener("click", () => {
-  void app
-    .requestDisplayMode({ mode: "fullscreen" })
-    .then((result) => setMode(result.mode))
-    .catch(() => setStatus("Host did not allow full screen"));
-});
 
 app.onhostcontextchanged = (context) => {
   if (context.displayMode) setMode(context.displayMode);

@@ -26,7 +26,7 @@ export function deckFileUri(deckId: string, ext: "html" | "pptx" = "html"): stri
 const modeSchema = z
   .enum(["free", "slide"])
   .describe(
-    'Canvas layout mode: "free" (default) for unboxed reports, dashboards, one-pagers, and arbitrary HTML layouts; "slide" for fixed 16:9 presentation slide decks.',
+    'Canvas view mode — choose whichever best fits the content, or omit to auto-detect: "free" (Page view) for unboxed reports, dashboards, one-pagers, documents, tables, and arbitrary web pages; "slide" (Slide view) for 16:9 presentations, pitch decks, multi-slide decks, and full-screen presenter mode.',
   );
 
 const deckSchema = z.object({
@@ -191,8 +191,9 @@ function parseAgentHtml(html: string): Deck {
 
 async function applyDeckUpdate(
   targetId: string,
-  input: { file?: FileInput; html?: string; title?: string; mode?: CanvasMode },
+  input: { file?: FileInput; html?: string; title?: string; mode?: CanvasMode; canvasMode?: CanvasMode },
 ): Promise<Deck> {
+  const requestedMode = input.mode ?? input.canvasMode;
   const existing = deckStore.get(targetId);
   const source = await resolveSource(input);
 
@@ -207,7 +208,7 @@ async function applyDeckUpdate(
         ? parsed.title
         : source.fallbackTitle ?? existing?.title ?? "Untitled deck");
     const resolvedMode: CanvasMode =
-      input.mode ?? existing?.mode ?? parsed.mode ?? (source.kind === "pptx" ? "slide" : "free");
+      requestedMode ?? (source.kind === "pptx" ? "slide" : existing?.mode ?? parsed.mode ?? "free");
     return deckStore.save(
       {
         ...parsed,
@@ -230,7 +231,7 @@ async function applyDeckUpdate(
     {
       ...existing,
       title: input.title ?? existing.title,
-      mode: input.mode ?? existing.mode ?? "free",
+      mode: requestedMode ?? existing.mode ?? "free",
     },
     "agent",
   );
@@ -241,13 +242,28 @@ function deckResult(deck: Deck, extra?: string) {
   // Keep the model-facing text small: the deck itself (which can carry inline
   // images) only matters to the canvas, which gets it via structuredContent.
   const slides = deck.slides
-    .map((slide, index) => `${index + 1}. ${slide.name} (${slide.components.length} layers)`)
+    .map((slide, index) => {
+      const counts: Record<string, number> = {};
+      for (const comp of slide.components) {
+        counts[comp.type] = (counts[comp.type] ?? 0) + 1;
+      }
+      const breakdown = Object.entries(counts)
+        .map(([t, n]) => `${n} ${t}`)
+        .join(", ");
+      const detail = breakdown ? `${slide.components.length} layers: ${breakdown}` : `${slide.components.length} layers`;
+      return `${index + 1}. ${slide.name} (${detail})`;
+    })
     .join("\n");
+  const rawHtmlNote = deck.rawHtml
+    ? "\nrenderEngine: Full HTML + <style> CSS rendered in browser canvas and flattened into editable layers"
+    : "";
+  const antiLoopHint =
+    "\n\nIMPORTANT: Do NOT call open_slide_canvas again to test, probe, or edit — the card is already live in the user's chat. Use update_canvas with this deckId for any changes.";
   return {
     content: [
       {
         type: "text" as const,
-        text: `${header}deckId: ${deck.id}\nmode: ${deck.mode ?? "free"}\nrevision: ${deck.revision ?? 1}\n${deckSummary(deck)}\n${slides}`,
+        text: `${header}deckId: ${deck.id}\nmode: ${deck.mode ?? "free"}\nrevision: ${deck.revision ?? 1}${rawHtmlNote}\n${deckSummary(deck)}\n${slides}${antiLoopHint}`,
       },
     ],
     structuredContent: {
@@ -269,6 +285,7 @@ function formatCanvasState(deck: Deck, html: string): string {
     `updatedAt: ${deck.updatedAt}`,
     `canvasSize: ${deck.width}x${deck.height}`,
     `pages: ${deck.slides.length}`,
+    `nextAction: Pass deckId="${deck.id}" to update_canvas to modify this canvas in place. Do NOT call open_slide_canvas again.`,
     "",
     "### Layers by Page / Slide",
   ];
@@ -326,10 +343,10 @@ export function createServer(baseUrl = ""): McpServer {
     { name: "langdock-slide-canvas", version: "0.3.0" },
     {
       instructions: [
-        "Interactive HTML & Slide Canvas: a visual editor where users can click to edit text inline, drag, resize, group, and customize reports, dashboards, one-pagers, web layouts (`mode: \"free\"`, default), and 16:9 slide decks (`mode: \"slide\"`).",
-        "RULE 1 — OPENING A FILE OR NEW CANVAS: Whenever the user asks to open, view, load, render, or create an HTML or PowerPoint file/document/page in the canvas (and no canvas widget is open yet in this conversation), ALWAYS call `open_slide_canvas` FIRST. Never call `read_canvas` or `update_canvas` before `open_slide_canvas` has opened a canvas.",
+        "Interactive HTML & Slide Canvas: a visual editor where users can click to edit text inline, drag, resize, group, and customize both unboxed pages (`mode: \"free\"`) and 16:9 presentation slide decks (`mode: \"slide\"`).",
+        "RULE 1 — OPENING A FILE OR NEW CANVAS: Whenever the user asks to open, view, load, render, or create an HTML or PowerPoint file/document/page/deck in the canvas (and no canvas widget is open yet in this conversation), ALWAYS call `open_slide_canvas` FIRST. Never call `read_canvas` or `update_canvas` before `open_slide_canvas` has opened a canvas.",
         "RULE 2 — FOLLOW-UP EDITS TO AN ALREADY-OPEN CANVAS: Once `open_slide_canvas` has opened a canvas and returned its `deckId`, the user's inline text and visual edits are saved automatically to that `deckId`. Before making follow-up changes to that open canvas, call `read_canvas` to get the user's latest edits, then call `update_canvas` with that `deckId` to update the existing widget live in place without spawning a duplicate card.",
-        "Default to `mode: \"free\"` (unboxed page canvas that fits full pages and tall reports naturally) unless the user specifically asks for 16:9 presentation slides (`mode: \"slide\"`).",
+        "RULE 3 — CHOOSING `mode`: You are free to pick `mode: \"free\"` (Page view: reports, dashboards, one-pagers, docs, tables, arbitrary web layouts) or `mode: \"slide\"` (Slide view: 16:9 presentations, pitch decks, multi-slide decks, full-screen presenter mode), or omit `mode` to auto-detect from the file/markup (`.pptx` and slide markup open in `\"slide\"` mode; general HTML pages open in `\"free\"` mode). You can also switch modes anytime via `update_canvas({ deckId, mode })`.",
         "If the user attached an .html or .pptx file, pass it in the `file` parameter of `open_slide_canvas` directly; never paste a file path into `html`.",
         "Only call `export_slides_html` or `export_slides_pptx` when the user asks for a file download. Do not call `save_deck`; the canvas UI uses it internally.",
       ].join(" "),
@@ -343,7 +360,7 @@ export function createServer(baseUrl = ""): McpServer {
       title: "Open HTML / slide canvas",
       description: [
         "CALL THIS FIRST whenever the user asks to open, load, view, render, or edit an HTML file, PowerPoint (.pptx), document, report, dashboard, or slide deck in the visual canvas editor.",
-        "Opens the interactive editor widget in the chat (defaulting to unboxed `mode: \"free\"` page view so full pages and tall reports fit naturally without clipping; pass `mode: \"slide\"` only for 16:9 slides).",
+        "Choose `mode: \"free\"` (Page view) for reports, dashboards, one-pagers, and general HTML, or `mode: \"slide\"` (Slide view) for 16:9 presentations and pitch decks — or omit `mode` to auto-detect from the content.",
         "If the user attached an .html or .pptx file, pass it in `file`. Use `html` only for raw HTML markup. Once opened, use `read_canvas` + `update_canvas` for follow-up changes to the same `deckId`.",
       ].join(" "),
       inputSchema: {
@@ -357,15 +374,17 @@ export function createServer(baseUrl = ""): McpServer {
         deckId: deckIdSchema.optional(),
         title: z.string().optional().describe("Canvas or deck title. Defaults to the file's <title> or filename."),
         mode: modeSchema.optional(),
+        canvasMode: modeSchema.optional().describe('Optional alias for `mode` ("free" or "slide").'),
       },
       _meta: { ui: { resourceUri: CANVAS_URI } },
     },
     async (input) => {
       try {
+        const requestedMode = input.mode ?? input.canvasMode;
         if (input.deckId) {
-          const hasUpdates = Boolean(input.file || input.html?.trim() || input.title || input.mode);
+          const hasUpdates = Boolean(input.file || input.html?.trim() || input.title || requestedMode);
           if (hasUpdates) {
-            const updated = await applyDeckUpdate(input.deckId, input);
+            const updated = await applyDeckUpdate(input.deckId, { ...input, mode: requestedMode });
             return deckResult(updated, "Updated the canvas in place.");
           }
           const existing = deckStore.get(input.deckId);
@@ -378,7 +397,7 @@ export function createServer(baseUrl = ""): McpServer {
           if (source.kind === "pptx") {
             deck = await deckStore.createFromPptx(source.bytes, "agent", source.fallbackTitle, {
               title: input.title,
-              mode: input.mode ?? "slide",
+              mode: requestedMode ?? "slide",
             });
           } else {
             const parsed = parseAgentHtml(source.html);
@@ -387,8 +406,8 @@ export function createServer(baseUrl = ""): McpServer {
             } else if (parsed.title === "Imported deck" && source.fallbackTitle) {
               parsed.title = source.fallbackTitle;
             }
-            if (input.mode) {
-              parsed.mode = input.mode;
+            if (requestedMode) {
+              parsed.mode = requestedMode;
             }
             deck = deckStore.create(parsed, "agent");
           }
@@ -399,7 +418,7 @@ export function createServer(baseUrl = ""): McpServer {
               : "Opened the canvas with the provided HTML. Use read_canvas and update_canvas for follow-up changes.",
           );
         }
-        const blank = deckStore.createBlank(input.title, input.mode ?? "free");
+        const blank = deckStore.createBlank(input.title, requestedMode ?? "free");
         return deckResult(blank, "Opened a blank canvas.");
       } catch (error) {
         return errorResult(error instanceof Error ? error.message : String(error));
@@ -467,21 +486,23 @@ export function createServer(baseUrl = ""): McpServer {
           ),
         title: z.string().optional().describe("Optional updated title for the canvas."),
         mode: modeSchema.optional(),
+        canvasMode: modeSchema.optional().describe('Optional alias for `mode` ("free" or "slide").'),
       },
     },
     async (input) => {
       try {
+        const requestedMode = input.mode ?? input.canvasMode;
         const target = input.deckId ? deckStore.get(input.deckId) : deckStore.latest();
         if (!target?.id) {
           return input.deckId
             ? unknownDeck(input.deckId)
             : errorResult("No active canvas found to update. Call open_slide_canvas first.");
         }
-        const hasChanges = Boolean(input.file || input.html?.trim() || input.title || input.mode);
+        const hasChanges = Boolean(input.file || input.html?.trim() || input.title || requestedMode);
         if (!hasChanges) {
           return errorResult("Provide at least one of `html`, `file`, `title`, or `mode` to update the canvas.");
         }
-        const updated = await applyDeckUpdate(target.id, input);
+        const updated = await applyDeckUpdate(target.id, { ...input, mode: requestedMode });
         return deckResult(updated, "Updated the canvas in place (live synced to the open editor).");
       } catch (error) {
         return errorResult(error instanceof Error ? error.message : String(error));

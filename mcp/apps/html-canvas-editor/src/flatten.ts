@@ -440,22 +440,36 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
   revealBuildSteps(root);
   const rootRect = root.getBoundingClientRect();
   const natural = measureNaturalBounds(root, rootRect);
-  const scaleX = isSlideDeck ? SLIDE_WIDTH / Math.max(rootRect.width, 1) : 1;
-  const scaleY = isSlideDeck ? SLIDE_HEIGHT / Math.max(rootRect.height, 1) : 1;
+  const effectiveW = rootRect.width >= 200 ? rootRect.width : natural.width >= 200 ? natural.width : SLIDE_WIDTH;
+  const effectiveH = rootRect.height >= 200 ? rootRect.height : natural.height >= 200 ? natural.height : SLIDE_HEIGHT;
+  const scaleX = isSlideDeck ? SLIDE_WIDTH / Math.max(effectiveW, 1) : 1;
+  const scaleY = isSlideDeck ? SLIDE_HEIGHT / Math.max(effectiveH, 1) : 1;
   const scale = scaleX;
   if (!isSlideDeck) {
     slide.width = natural.width;
     slide.height = natural.height;
-  } else if (natural.height > rootRect.height * 1.15 && rootRect.height > 0) {
+  } else if (natural.height > effectiveH * 1.15 && effectiveH > 0) {
     slide.width = SLIDE_WIDTH;
     slide.height = Math.round(natural.height * scaleX);
   }
   const rootStyle = getComputedStyle(root);
-  const rootBackground = paintedBackground(rootStyle);
+  let rootBackground = paintedBackground(rootStyle);
+  if (!rootBackground) {
+    let anc: Element | null = root.parentElement;
+    while (anc && !rootBackground) {
+      rootBackground = paintedBackground(getComputedStyle(anc));
+      anc = anc.parentElement;
+    }
+  }
   if (rootBackground) slide.background = rootBackground;
   // A translucent slide root shows the page behind it; bake that in.
   if (rootBackground && colorAlpha(rootStyle.backgroundColor) < 1 && !isGradient(rootBackground)) {
-    const behind = root.parentElement ? paintedBackground(getComputedStyle(root.parentElement)) : "";
+    let behind = "";
+    let anc: Element | null = root.parentElement;
+    while (anc && !behind) {
+      behind = paintedBackground(getComputedStyle(anc));
+      anc = anc.parentElement;
+    }
     if (behind) slide.background = `linear-gradient(${rootBackground}, ${rootBackground}) ${behind}`;
   }
 
@@ -1065,19 +1079,30 @@ function finishMotion(root: Element) {
 
 /** Slides in "presentation mode" decks are hidden until active; show them all. */
 function forceVisible(el: Element) {
+  const beforeRect = el.getBoundingClientRect();
+  const cs = getComputedStyle(el);
   el.classList.add(...STATE_CLASSES);
   el.removeAttribute("hidden");
   el.removeAttribute("inert");
   if (el.getAttribute("aria-hidden") === "true") el.setAttribute("aria-hidden", "false");
   const style = (el as HTMLElement).style;
-  style.display = getComputedStyle(el).display === "none" ? "block" : style.display;
+  style.display = cs.display === "none" ? "block" : style.display;
   style.visibility = "visible";
   style.opacity = "1";
   style.transform = "none";
   style.transition = "none";
   style.animation = "none";
-  style.position = style.position === "fixed" || style.position === "absolute" ? "relative" : style.position;
+  if (cs.position === "fixed" || cs.position === "absolute") {
+    style.position = "relative";
+  }
   style.left = style.top = "auto";
+  const afterRect = el.getBoundingClientRect();
+  if (afterRect.height < 120) {
+    style.minHeight = `${Math.max(beforeRect.height >= 120 ? Math.round(beforeRect.height) : SLIDE_HEIGHT, 540)}px`;
+  }
+  if (afterRect.width < 200) {
+    style.minWidth = `${Math.max(beforeRect.width >= 200 ? Math.round(beforeRect.width) : SLIDE_WIDTH, 960)}px`;
+  }
 }
 
 function isSlideSized(el: Element): boolean {
@@ -1098,6 +1123,8 @@ function isFullSlideCandidate(el: Element): boolean {
 }
 
 function hasExplicitSlides(scope: ParentNode & { children: HTMLCollection }): boolean {
+  if (scope.querySelector('main.deck[data-mode="free"], [data-mode="free"]')) return false;
+  if (scope.querySelector('main.deck[data-mode="slide"], [data-mode="slide"]')) return true;
   const matches = [...scope.querySelectorAll(SLIDE_SELECTOR)].filter(
     (el) => !el.matches(CHROME_SELECTOR) && !el.closest(CHROME_SELECTOR) && !el.closest(THUMB_ANCESTOR),
   );

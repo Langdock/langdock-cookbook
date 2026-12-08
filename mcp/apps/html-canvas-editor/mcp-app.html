@@ -12,7 +12,7 @@
     />
   </head>
   <body>
-    <div id="app" data-layers-open="false" data-props-open="false" data-filmstrip="false">
+    <div id="app" data-layers-open="false" data-props-open="false" data-props-expanded="false" data-filmstrip="false">
       <header class="topbar">
         <div class="topbar-left">
           <div class="brand title-group" hidden>
@@ -128,9 +128,6 @@
             </div>
           </details>
 
-          <button class="btn icon ghost" id="maximize-btn" type="button" title="Full screen" aria-label="Full screen">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></svg>
-          </button>
         </div>
       </header>
       <div class="workspace">
@@ -167,7 +164,7 @@
             </div>
           </div>
         </div>
-        <aside class="props" id="props"></aside>
+        <aside class="props" id="props" data-expanded="false"></aside>
         <div id="context-menu" class="context-menu" role="menu" hidden></div>
       </div>
       <div class="filmstrip" id="filmstrip">

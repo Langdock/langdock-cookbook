@@ -70,7 +70,8 @@ async function start() {
       const html = typeof req.body?.html === "string" ? req.body.html : "";
       const pptx = typeof req.body?.pptxBase64 === "string" ? req.body.pptxBase64 : "";
       const title = typeof req.body?.title === "string" ? req.body.title : undefined;
-      const mode = req.body?.mode === "slide" || req.body?.mode === "free" ? req.body.mode : undefined;
+      const rawMode = req.body?.mode ?? req.body?.canvasMode;
+      const mode = rawMode === "slide" || rawMode === "free" ? rawMode : undefined;
       const deck = pptx
         ? await deckStore.createFromPptx(new Uint8Array(Buffer.from(pptx, "base64")), "user", title, { title, mode })
         : html.trim()

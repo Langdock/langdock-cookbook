@@ -1,4 +1,4 @@
-import { parseBorder, resolveComponentBorder } from "./color.ts";
+import { cssColorValue, parseBorder, resolveComponentBorder } from "./color.ts";
 import type { ArrowDash, ArrowHeads, ArrowStyle, Deck, Slide, SlideComponent, TextAlign } from "./types.ts";
 import {
   SLIDE_HEIGHT,
@@ -444,12 +444,17 @@ function parseExportedDeck(html: string): Deck | null {
       height: slideH !== SLIDE_HEIGHT ? slideH : undefined,
       components: [],
     };
-    for (const match of body.matchAll(
-      /<div\b([^>]*data-component(?:-type)?="([^"]+)"[^>]*)>([\s\S]*?)<\/div>(?=\s*(?:<div\b[^>]*data-component(?:-type)?=|$))/gi,
-    )) {
-      const tag = match[1] ?? "";
-      const type = (attr(tag, "data-component") || attr(tag, "data-component-type") || match[2]) as SlideComponent["type"];
-      const inner = match[3] ?? "";
+    const bodyNodes = parseHtmlFragment(body);
+    const nonExportedNodes: HtmlNode[] = [];
+    for (const node of bodyNodes) {
+      const compAttr = node.attrs["data-component"] || node.attrs["data-component-type"];
+      if (!compAttr) {
+        nonExportedNodes.push(node);
+        continue;
+      }
+      const tag = node.rawAttrs;
+      const type = compAttr as SlideComponent["type"];
+      const inner = node.innerHtml;
       const boxStyle = unescapeHtml(attr(tag, "style"));
       const borderStr = styleValue(boxStyle, "border") || undefined;
       const parsedBorder = borderStr ? parseBorder(borderStr) : undefined;
@@ -562,54 +567,652 @@ function parseExportedDeck(html: string): Deck | null {
       }
       slide.components.push(component);
     }
+    if (nonExportedNodes.length > 0) {
+      const stylesheet = parseStylesheetFromHtml(html);
+      const extraMarkup = `<div style="width:${slideW}px;height:${slideH}px">${nonExportedNodes.map((n) => n.outerHtml).join("\n")}</div>`;
+      const extraSlide = extractApproxSlideFromDocument(extraMarkup, slides.length, stylesheet, slide.background, {}, false);
+      const maxExistingBottom = slide.components.reduce((m, c) => Math.max(m, c.y + c.height), 40);
+      for (const extraComp of extraSlide.components) {
+        if (extraComp.type === "html" && extraComp.name === "Imported HTML") continue;
+        const rawNodeStyle = nonExportedNodes.length === 1 ? (nonExportedNodes[0]?.attrs.style ?? "") : "";
+        if (!/\bposition\s*:\s*(?:absolute|fixed)\b/i.test(rawNodeStyle)) {
+          extraComp.y += maxExistingBottom - 20;
+        }
+        slide.components.push(extraComp);
+      }
+    }
     slides.push(slide);
   }
   if (!slides.some((slide) => slide.components.length)) return null;
   const title = unescapeHtml(html.match(/<title>([^<]+)<\/title>/i)?.[1] ?? "Imported deck");
   const mainMode = html.match(/<main\b[^>]*class="[^"]*\bdeck\b[^"]*"[^>]*\bdata-mode="(slide|free)"/i)?.[1] as "slide" | "free" | undefined;
   const firstSlide = slides[0];
+  const fontCss = extractFontCssFromHtml(html);
   return {
     title,
     width: firstSlide?.width ?? SLIDE_WIDTH,
     height: firstSlide?.height ?? SLIDE_HEIGHT,
     mode: mainMode ?? "free",
+    fontCss,
     slides,
     source: "user",
     updatedAt: new Date().toISOString(),
   };
 }
 
-function sectionLooksLikeSlide(sectionMarkup: string): boolean {
-  const openTag = sectionMarkup.match(/^\s*<section\b[^>]*>/i)?.[0] ?? "";
+function sectionLooksLikeSlide(sectionMarkup: string, cssMap?: Map<string, string>): boolean {
+  const openTag = sectionMarkup.match(/^\s*<(?:section|div|article)\b[^>]*>/i)?.[0] ?? "";
   if (/\bdata-slide\b/i.test(openTag)) return true;
   if (/class\s*=\s*["'][^"']*\bslide\b[^"']*["']/i.test(openTag)) return true;
-  const inline = attr(openTag, "style");
-  if (/\b(?:100vh|1080px|720px|1920px)\b/i.test(inline)) return true;
+  let inline = attr(openTag, "style");
+  if (cssMap) {
+    const cls = attr(openTag, "class");
+    for (const c of cls.split(/\s+/).filter(Boolean)) {
+      const rule = cssMap.get(`.${c}`);
+      if (rule) inline = `${rule};${inline}`;
+    }
+  }
+  if (/\b(?:100vh|1080px|720px|1920px|540px)\b/i.test(inline)) return true;
   if (/aspect-ratio\s*:\s*16\s*\/\s*9/i.test(inline)) return true;
   return false;
 }
 
 export function isSlideDeckMarkup(html: string): boolean {
+  const explicitMode = html.match(/<(?:main|body|html)\b[^>]*\bdata-mode\s*=\s*["'](slide|free)["']/i)?.[1]?.toLowerCase();
+  if (explicitMode === "free") return false;
+  if (explicitMode === "slide") return true;
   if (/\bdata-slide\b/i.test(html)) return true;
   if (/class\s*=\s*["'][^"']*\bslide\b[^"']*["']/i.test(html)) return true;
+  if (/(?:^|[}\s])\.slide\s*[,{]/m.test(html)) return true;
+  if (/@page\s*\{[^}]*size\s*:\s*(?:1920px\s+1080px|1280px\s+720px|16in\s+9in|landscape)/i.test(html)) return true;
   const sections = [...html.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/gi)].map((m) => m[0]);
-  if (sections.length > 1 && sections.every(sectionLooksLikeSlide)) return true;
+  if (sections.length >= 1 && sections.every((s) => sectionLooksLikeSlide(s))) return true;
   return false;
 }
 
-function splitSlideMarkup(html: string): string[] {
-  const slideDivs = [
-    ...html.matchAll(/<div\b[^>]*class="[^"]*\bslide\b[^"]*"[^>]*>[\s\S]*?<\/div>/gi),
-    ...html.matchAll(/<section\b[^>]*class="[^"]*\bslide\b[^"]*"[^>]*>[\s\S]*?<\/section>/gi),
-    ...html.matchAll(/<section\b[^>]*data-slide[^>]*>[\s\S]*?<\/section>/gi),
-  ].map((match) => match[0]);
-  if (slideDivs.length) return slideDivs;
-
-  const sections = [...html.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/gi)].map((m) => m[0]);
-  if (sections.length >= 1 && sections.every(sectionLooksLikeSlide)) {
-    return sections;
+export function extractFontCssFromHtml(html: string): string | undefined {
+  const chunks: string[] = [];
+  for (const linkMatch of html.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = linkMatch[0];
+    const rel = attr(tag, "rel").toLowerCase();
+    const href = unescapeHtml(attr(tag, "href")).trim();
+    if (rel === "stylesheet" && href && /fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fontshare\.com/i.test(href)) {
+      chunks.push(`@import url("${href.replace(/["\\\n\r]/g, "")}");`);
+    }
   }
-  return [html];
+  for (const styleMatch of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    const css = styleMatch[1] ?? "";
+    for (const imp of css.matchAll(/@import\s+(?:url\([^)]+\)|"[^"]+"|'[^']+')[^;]*;/gi)) {
+      chunks.push(imp[0].trim());
+    }
+    for (const face of css.matchAll(/@font-face\s*\{[^}]*\}/gi)) {
+      chunks.push(face[0].trim());
+    }
+  }
+  return chunks.length ? chunks.join("\n") : undefined;
+}
+
+interface HtmlNode {
+  tag: string;
+  attrs: Record<string, string>;
+  rawAttrs: string;
+  children: Array<HtmlNode | string>;
+  innerHtml: string;
+  outerHtml: string;
+}
+
+const VOID_HTML_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input",
+  "link", "meta", "param", "source", "track", "wbr",
+]);
+
+const RAW_TEXT_TAGS = new Set(["script", "style", "svg", "textarea"]);
+
+function parseAttrsMap(rawAttrs: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(rawAttrs)) !== null) {
+    const key = m[1]!.toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? "";
+    map[key] = unescapeHtml(val);
+  }
+  return map;
+}
+
+function parseHtmlFragment(html: string): HtmlNode[] {
+  const cleaned = html.replace(/<!--[\s\S]*?-->/g, "");
+  const root: HtmlNode = {
+    tag: "#root",
+    attrs: {},
+    rawAttrs: "",
+    children: [],
+    innerHtml: cleaned,
+    outerHtml: cleaned,
+  };
+  const stack: Array<{ node: HtmlNode; contentStart: number; outerStart: number }> = [
+    { node: root, contentStart: 0, outerStart: 0 },
+  ];
+
+  const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9:-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tagRe.exec(cleaned)) !== null) {
+    const fullTag = match[0];
+    const tagName = match[1]!.toLowerCase();
+    const rawAttrs = match[2] ?? "";
+    const isClosing = fullTag.startsWith("</");
+    const isSelfClosing = !isClosing && (VOID_HTML_TAGS.has(tagName) || /\/\s*>$/.test(fullTag));
+    const current = stack[stack.length - 1]!.node;
+
+    if (match.index > lastIndex) {
+      const textSlice = cleaned.slice(lastIndex, match.index);
+      if (textSlice) current.children.push(textSlice);
+    }
+
+    if (isClosing) {
+      let foundIdx = -1;
+      for (let i = stack.length - 1; i >= 1; i--) {
+        if (stack[i]!.node.tag === tagName) {
+          foundIdx = i;
+          break;
+        }
+      }
+      if (foundIdx !== -1) {
+        while (stack.length > foundIdx) {
+          const popped = stack.pop()!;
+          popped.node.innerHtml = cleaned.slice(popped.contentStart, match.index);
+          popped.node.outerHtml = cleaned.slice(popped.outerStart, tagRe.lastIndex);
+        }
+      }
+      lastIndex = tagRe.lastIndex;
+      continue;
+    }
+
+    const node: HtmlNode = {
+      tag: tagName,
+      attrs: parseAttrsMap(rawAttrs),
+      rawAttrs,
+      children: [],
+      innerHtml: "",
+      outerHtml: fullTag,
+    };
+    current.children.push(node);
+
+    if (isSelfClosing) {
+      lastIndex = tagRe.lastIndex;
+      continue;
+    }
+
+    if (RAW_TEXT_TAGS.has(tagName)) {
+      const closeRe = new RegExp(`<\\/${tagName}\\s*>`, "gi");
+      closeRe.lastIndex = tagRe.lastIndex;
+      const closeMatch = closeRe.exec(cleaned);
+      if (closeMatch) {
+        node.innerHtml = cleaned.slice(tagRe.lastIndex, closeMatch.index);
+        node.outerHtml = cleaned.slice(match.index, closeRe.lastIndex);
+        if (node.innerHtml) node.children.push(node.innerHtml);
+        tagRe.lastIndex = closeRe.lastIndex;
+        lastIndex = closeRe.lastIndex;
+        continue;
+      }
+    }
+
+    stack.push({
+      node,
+      contentStart: tagRe.lastIndex,
+      outerStart: match.index,
+    });
+    lastIndex = tagRe.lastIndex;
+  }
+
+  if (lastIndex < cleaned.length) {
+    const tail = cleaned.slice(lastIndex);
+    if (tail) stack[stack.length - 1]!.node.children.push(tail);
+  }
+
+  while (stack.length > 1) {
+    const popped = stack.pop()!;
+    popped.node.innerHtml = cleaned.slice(popped.contentStart);
+    popped.node.outerHtml = cleaned.slice(popped.outerStart);
+  }
+
+  return root.children.filter((c): c is HtmlNode => typeof c !== "string");
+}
+
+interface CssRuleEntry {
+  selector: string;
+  declarations: Record<string, string>;
+  specificity: number;
+  order: number;
+}
+
+interface ParsedStylesheet {
+  vars: Record<string, string>;
+  rules: CssRuleEntry[];
+}
+
+function parseCssDeclarations(block: string): Record<string, string> {
+  const decls: Record<string, string> = {};
+  const parts = block.split(";");
+  for (const part of parts) {
+    const colon = part.indexOf(":");
+    if (colon === -1) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    let val = part.slice(colon + 1).trim();
+    if (!prop || !val) continue;
+    val = val.replace(/\s*!important\s*$/i, "").trim();
+    decls[prop] = val;
+  }
+  return decls;
+}
+
+function resolveCssVars(value: string, vars: Record<string, string>, depth = 0): string {
+  if (!value || !value.includes("var(") || depth > 6) return value;
+  let result = "";
+  let i = 0;
+  while (i < value.length) {
+    const idx = value.indexOf("var(", i);
+    if (idx === -1) {
+      result += value.slice(i);
+      break;
+    }
+    result += value.slice(i, idx);
+    let p = idx + 4;
+    let parenDepth = 1;
+    while (p < value.length && parenDepth > 0) {
+      if (value[p] === "(") parenDepth++;
+      else if (value[p] === ")") parenDepth--;
+      p++;
+    }
+    const inner = value.slice(idx + 4, p - 1).trim();
+    const comma = inner.indexOf(",");
+    const varName = (comma === -1 ? inner : inner.slice(0, comma)).trim();
+    const fallback = comma === -1 ? "" : inner.slice(comma + 1).trim();
+    const resolved = vars[varName] ?? fallback;
+    result += resolveCssVars(resolved, vars, depth + 1);
+    i = p;
+  }
+  return result.trim();
+}
+
+function computeSelectorSpecificity(sel: string): number {
+  let score = 0;
+  const ids = sel.match(/#[a-zA-Z_-][a-zA-Z0-9_-]*/g);
+  if (ids) score += ids.length * 100;
+  const classes = sel.match(/\.[a-zA-Z_-][a-zA-Z0-9_-]*/g);
+  if (classes) score += classes.length * 10;
+  const attrs = sel.match(/\[[^\]]+\]/g);
+  if (attrs) score += attrs.length * 10;
+  const tags = sel
+    .replace(/#[a-zA-Z_-][a-zA-Z0-9_-]*/g, " ")
+    .replace(/\.[a-zA-Z_-][a-zA-Z0-9_-]*/g, " ")
+    .replace(/\[[^\]]+\]/g, " ")
+    .replace(/:+[a-zA-Z-]+(?:\([^)]*\))?/g, " ")
+    .trim()
+    .split(/[\s>+~]+/)
+    .filter((t) => t && t !== "*");
+  score += tags.length;
+  return score;
+}
+
+function parseStylesheetFromHtml(html: string): ParsedStylesheet {
+  const vars: Record<string, string> = {};
+  const rules: CssRuleEntry[] = [];
+  let order = 0;
+
+  for (const match of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    let css = (match[1] ?? "").replace(/\/\*[\s\S]*?\*\//g, "");
+    css = css.replace(/@(?:keyframes|-webkit-keyframes|font-face)\b[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, "");
+    css = css.replace(/@media\b[^{]*\{([\s\S]*?)\}\s*\}/gi, (_m, inner: string) => `${inner}}`);
+    css = css.replace(/@import\b[^;]*;/gi, "");
+
+    const ruleRe = /([^{}@]+)\{([^{}]*)\}/g;
+    let rm: RegExpExecArray | null;
+    while ((rm = ruleRe.exec(css)) !== null) {
+      const selectorGroup = rm[1]!.trim();
+      const body = rm[2]!.trim();
+      if (!selectorGroup || !body) continue;
+      const decls = parseCssDeclarations(body);
+      for (const [k, v] of Object.entries(decls)) {
+        if (k.startsWith("--")) {
+          vars[k] = v;
+        }
+      }
+      const selectors = selectorGroup.split(",").map((s) => s.trim()).filter(Boolean);
+      for (const selector of selectors) {
+        if (/:(?:hover|focus|active|visited|before|after|first-line|first-letter|placeholder)\b/i.test(selector)) {
+          continue;
+        }
+        rules.push({
+          selector,
+          declarations: decls,
+          specificity: computeSelectorSpecificity(selector),
+          order: order++,
+        });
+      }
+    }
+  }
+
+  for (const key of Object.keys(vars)) {
+    vars[key] = resolveCssVars(vars[key]!, vars);
+  }
+  for (const rule of rules) {
+    for (const [k, v] of Object.entries(rule.declarations)) {
+      rule.declarations[k] = resolveCssVars(v, vars);
+    }
+  }
+
+  return { vars, rules };
+}
+
+function getNodeClasses(node: HtmlNode): string[] {
+  const cls = node.attrs.class ?? "";
+  return cls ? cls.split(/\s+/).filter(Boolean) : [];
+}
+
+function matchesSimpleSelector(node: HtmlNode, simple: string): boolean {
+  let s = simple.trim();
+  if (!s) return false;
+  s = s.replace(/:(?:root|first-child|last-child|nth-child\([^)]*\)|nth-of-type\([^)]*\)|not\([^)]*\))/gi, "").trim();
+  if (!s || s === "*") return true;
+  if (simple.trim() === ":root") return node.tag === "html" || node.tag === ":root";
+
+  const attrMatches = [...s.matchAll(/\[([a-zA-Z0-9_-]+)(?:([~|^$*]?=)["']?([^\]"']*)["']?)?\]/g)];
+  for (const am of attrMatches) {
+    const attrName = am[1]!.toLowerCase();
+    const op = am[2];
+    const expected = am[3] ?? "";
+    const actual = node.attrs[attrName];
+    if (actual === undefined) return false;
+    if (op === "=" && actual !== expected) return false;
+    if (op === "*=" && !actual.includes(expected)) return false;
+    if (op === "^=" && !actual.startsWith(expected)) return false;
+    if (op === "$=" && !actual.endsWith(expected)) return false;
+    if (op === "~=" && !actual.split(/\s+/).includes(expected)) return false;
+  }
+  s = s.replace(/\[[^\]]+\]/g, "");
+
+  const idMatches = [...s.matchAll(/#([a-zA-Z0-9_-]+)/g)];
+  for (const im of idMatches) {
+    if ((node.attrs.id ?? "") !== im[1]) return false;
+  }
+  s = s.replace(/#[a-zA-Z0-9_-]+/g, "");
+
+  const classMatches = [...s.matchAll(/\.([a-zA-Z0-9_-]+)/g)];
+  if (classMatches.length) {
+    const nodeClasses = getNodeClasses(node);
+    for (const cm of classMatches) {
+      if (!nodeClasses.includes(cm[1]!)) return false;
+    }
+  }
+  s = s.replace(/\.[a-zA-Z0-9_-]+/g, "").trim();
+
+  if (s && s !== "*" && s.toLowerCase() !== node.tag) {
+    return false;
+  }
+  return true;
+}
+
+function matchesCompoundSelector(node: HtmlNode, ancestors: HtmlNode[], selector: string): boolean {
+  const normalized = selector.replace(/\s*>\s*/g, " > ").replace(/\s+/g, " ").trim();
+  if (!normalized) return false;
+  const tokens = normalized.split(" ");
+  const parts: Array<{ part: string; combinator: " " | ">" }> = [];
+  let nextComb: " " | ">" = " ";
+  for (const tok of tokens) {
+    if (tok === ">") {
+      nextComb = ">";
+    } else if (tok === "+" || tok === "~") {
+      return false;
+    } else {
+      parts.push({ part: tok, combinator: nextComb });
+      nextComb = " ";
+    }
+  }
+  if (!parts.length) return false;
+  if (!matchesSimpleSelector(node, parts[parts.length - 1]!.part)) return false;
+
+  let ancIdx = ancestors.length - 1;
+  for (let i = parts.length - 2; i >= 0; i--) {
+    const target = parts[i]!.part;
+    const comb = parts[i + 1]!.combinator;
+    if (comb === ">") {
+      if (ancIdx < 0 || !matchesSimpleSelector(ancestors[ancIdx]!, target)) return false;
+      ancIdx--;
+    } else {
+      let found = false;
+      while (ancIdx >= 0) {
+        if (matchesSimpleSelector(ancestors[ancIdx]!, target)) {
+          found = true;
+          ancIdx--;
+          break;
+        }
+        ancIdx--;
+      }
+      if (!found) return false;
+    }
+  }
+  return true;
+}
+
+const INHERITED_CSS_PROPS = new Set([
+  "color",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "font-style",
+  "line-height",
+  "letter-spacing",
+  "text-align",
+  "text-transform",
+]);
+
+function expandShorthandDecls(decls: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(decls)) {
+    out[k] = v;
+    if (k === "inset") {
+      const parts = v.trim().split(/\s+/);
+      if (parts.length === 1) {
+        out.top ??= parts[0]!;
+        out.right ??= parts[0]!;
+        out.bottom ??= parts[0]!;
+        out.left ??= parts[0]!;
+      } else if (parts.length === 2) {
+        out.top ??= parts[0]!;
+        out.bottom ??= parts[0]!;
+        out.right ??= parts[1]!;
+        out.left ??= parts[1]!;
+      } else if (parts.length === 4) {
+        out.top ??= parts[0]!;
+        out.right ??= parts[1]!;
+        out.bottom ??= parts[2]!;
+        out.left ??= parts[3]!;
+      }
+    }
+    if (k === "background-color" && !out.background) {
+      out.background = v;
+    }
+    if (k === "background-image" && /gradient\(/i.test(v)) {
+      out.background = v;
+    }
+  }
+  return out;
+}
+
+function computeNodeStyle(
+  node: HtmlNode,
+  ancestors: HtmlNode[],
+  parentStyle: Record<string, string>,
+  stylesheet: ParsedStylesheet,
+): Record<string, string> {
+  const computed: Record<string, string> = {};
+  for (const prop of INHERITED_CSS_PROPS) {
+    if (parentStyle[prop] !== undefined) {
+      computed[prop] = parentStyle[prop]!;
+    }
+  }
+
+  const matched: CssRuleEntry[] = [];
+  for (const rule of stylesheet.rules) {
+    if (matchesCompoundSelector(node, ancestors, rule.selector)) {
+      matched.push(rule);
+    }
+  }
+  matched.sort((a, b) => (a.specificity !== b.specificity ? a.specificity - b.specificity : a.order - b.order));
+
+  for (const rule of matched) {
+    const expanded = expandShorthandDecls(rule.declarations);
+    for (const [k, v] of Object.entries(expanded)) {
+      computed[k] = v;
+    }
+  }
+
+  if (node.attrs.style) {
+    const inlineDecls = parseCssDeclarations(node.attrs.style);
+    for (const [k, v] of Object.entries(inlineDecls)) {
+      inlineDecls[k] = resolveCssVars(v, stylesheet.vars);
+    }
+    const expandedInline = expandShorthandDecls(inlineDecls);
+    for (const [k, v] of Object.entries(expandedInline)) {
+      computed[k] = v;
+    }
+  }
+
+  for (const [k, v] of Object.entries(computed)) {
+    if (v.startsWith("--")) continue;
+    if (v === "inherit" && parentStyle[k]) {
+      computed[k] = parentStyle[k]!;
+    }
+  }
+
+  return computed;
+}
+
+function parseLengthPx(
+  val: string | undefined,
+  axisSize: number,
+  fontSize = 16,
+  rootFontSize = 16,
+): number | undefined {
+  if (!val) return undefined;
+  const trimmed = val.trim().toLowerCase();
+  if (!trimmed || trimmed === "auto" || trimmed === "none" || trimmed === "normal" || trimmed === "initial") {
+    return undefined;
+  }
+  const calcMatch = trimmed.match(/^calc\(\s*100%\s*([+-])\s*([\d.]+)px\s*\)$/);
+  if (calcMatch) {
+    const delta = Number(calcMatch[2]);
+    return calcMatch[1] === "-" ? axisSize - delta : axisSize + delta;
+  }
+  if (trimmed.endsWith("%")) {
+    const pct = Number.parseFloat(trimmed);
+    return Number.isFinite(pct) ? (pct / 100) * axisSize : undefined;
+  }
+  if (trimmed.endsWith("rem")) {
+    const rem = Number.parseFloat(trimmed);
+    return Number.isFinite(rem) ? rem * rootFontSize : undefined;
+  }
+  if (trimmed.endsWith("em")) {
+    const em = Number.parseFloat(trimmed);
+    return Number.isFinite(em) ? em * fontSize : undefined;
+  }
+  if (trimmed.endsWith("vw")) {
+    const vw = Number.parseFloat(trimmed);
+    return Number.isFinite(vw) ? (vw / 100) * axisSize : undefined;
+  }
+  if (trimmed.endsWith("vh")) {
+    const vh = Number.parseFloat(trimmed);
+    return Number.isFinite(vh) ? (vh / 100) * axisSize : undefined;
+  }
+  if (trimmed.endsWith("pt")) {
+    const pt = Number.parseFloat(trimmed);
+    return Number.isFinite(pt) ? pt * (96 / 72) : undefined;
+  }
+  const num = Number.parseFloat(trimmed);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+function parseBoxSidesPx(
+  style: Record<string, string>,
+  prefix: "padding" | "margin",
+  axisSize: number,
+  fontSize: number,
+): { top: number; right: number; bottom: number; left: number } {
+  let top = 0;
+  let right = 0;
+  let bottom = 0;
+  let left = 0;
+  const raw = style[prefix];
+  if (raw) {
+    const parts = raw.trim().split(/\s+/).map((p) => parseLengthPx(p, axisSize, fontSize) ?? 0);
+    if (parts.length === 1) {
+      top = right = bottom = left = parts[0]!;
+    } else if (parts.length === 2) {
+      top = bottom = parts[0]!;
+      right = left = parts[1]!;
+    } else if (parts.length === 3) {
+      top = parts[0]!;
+      right = left = parts[1]!;
+      bottom = parts[2]!;
+    } else if (parts.length >= 4) {
+      top = parts[0]!;
+      right = parts[1]!;
+      bottom = parts[2]!;
+      left = parts[3]!;
+    }
+  }
+  if (style[`${prefix}-top`]) top = parseLengthPx(style[`${prefix}-top`], axisSize, fontSize) ?? top;
+  if (style[`${prefix}-right`]) right = parseLengthPx(style[`${prefix}-right`], axisSize, fontSize) ?? right;
+  if (style[`${prefix}-bottom`]) bottom = parseLengthPx(style[`${prefix}-bottom`], axisSize, fontSize) ?? bottom;
+  if (style[`${prefix}-left`]) left = parseLengthPx(style[`${prefix}-left`], axisSize, fontSize) ?? left;
+  return { top, right, bottom, left };
+}
+
+function extractBackgroundString(style: Record<string, string>): string | undefined {
+  const bgImg = style["background-image"];
+  if (bgImg && /gradient\(/i.test(bgImg)) {
+    return bgImg;
+  }
+  const bg = style.background || style["background-color"];
+  if (!bg) return undefined;
+  const trimmed = bg.trim();
+  if (!trimmed || trimmed === "none" || trimmed === "transparent" || trimmed === "rgba(0, 0, 0, 0)" || trimmed === "rgba(0,0,0,0)") {
+    return undefined;
+  }
+  if (/gradient\(/i.test(trimmed)) {
+    return trimmed;
+  }
+  const colorToken = trimmed.match(/^(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|hsla?\([^)]+\)|[a-zA-Z]+)/)?.[1];
+  if (colorToken) {
+    if (colorToken.toLowerCase() === "transparent" || colorToken.toLowerCase() === "none") return undefined;
+    return colorToken;
+  }
+  return trimmed;
+}
+
+function extractBorderString(style: Record<string, string>): string | undefined {
+  for (const key of ["border", "border-left", "border-top", "border-bottom", "border-right"]) {
+    const val = style[key];
+    if (val && val !== "none" && val !== "0" && !/^0(?:px)?\b/.test(val.trim())) {
+      const parsed = parseBorder(val);
+      if (parsed.width > 0 && parsed.style !== "none") {
+        return `${parsed.width}px ${parsed.style} ${parsed.color}`;
+      }
+    }
+  }
+  if (style["border-width"] && style["border-color"]) {
+    const w = parseLengthPx(style["border-width"], 0) ?? 0;
+    if (w > 0) {
+      const st = style["border-style"] || "solid";
+      if (st !== "none") {
+        return `${w}px ${st} ${cssColorValue(style["border-color"])}`;
+      }
+    }
+  }
+  return undefined;
 }
 
 function stripTags(value: string): string {
@@ -620,209 +1223,842 @@ function stripTags(value: string): string {
     .replaceAll("&amp;", "&")
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, code) => String.fromCharCode(Number(code)))
     .replace(/[ \t]+/g, " ")
     .replace(/\n\s+/g, "\n")
     .trim();
 }
 
-function extractInlineHtmlMarkup(inner: string): string | undefined {
-  if (!/<(?:strong|b|em|i|u|s|mark|small|sub|sup|code|a|span|br)\b/i.test(inner)) {
-    return undefined;
+const INLINE_FORMATTING_TAGS = new Set([
+  "strong", "b", "em", "i", "u", "s", "mark", "small", "sub", "sup", "code", "a", "span", "br", "kbd", "abbr", "time",
+]);
+
+function findSlideNodesInTree(nodes: HtmlNode[], stylesheet: ParsedStylesheet, ancestors: HtmlNode[] = []): HtmlNode[] {
+  const results: HtmlNode[] = [];
+  for (const node of nodes) {
+    if (node.tag === "style" || node.tag === "script" || node.tag === "head" || node.tag === "meta" || node.tag === "link" || node.tag === "title") {
+      continue;
+    }
+    const classes = getNodeClasses(node);
+    const isSlide =
+      classes.includes("slide") ||
+      node.attrs["data-slide"] !== undefined ||
+      (node.tag === "section" && sectionLooksLikeSlide(node.outerHtml));
+    if (isSlide) {
+      results.push(node);
+      continue;
+    }
+    const childSlides = findSlideNodesInTree(
+      node.children.filter((c): c is HtmlNode => typeof c !== "string"),
+      stylesheet,
+      [...ancestors, node],
+    );
+    if (childSlides.length) {
+      results.push(...childSlides);
+    }
   }
-  return sanitizeExportInlineHtml(inner.trim());
+  return results;
 }
 
-function extractApproxSlide(markup: string, index: number): Slide {
-  const slide = emptySlide(`Slide ${index + 1}`);
-  const bodyTag = markup.match(/<body\b[^>]*>/i)?.[0] ?? "";
-  const open = markup.match(/^\s*<(?:section|div|main|article)\b[^>]*>/i)?.[0] ?? "";
-  const rootStyle = [attr(bodyTag, "style"), attr(open, "style")].filter(Boolean).join(";");
-  const bg =
-    styleValue(rootStyle, "background") ||
-    styleValue(rootStyle, "background-color");
-  if (bg) slide.background = bg;
-  const rootW = px(styleValue(rootStyle, "width"), 0);
-  const rootH = px(styleValue(rootStyle, "height") || styleValue(rootStyle, "min-height"), 0);
-  if (rootW >= 120) slide.width = rootW;
-  if (rootH >= 80) slide.height = rootH;
+function splitSlideMarkup(html: string): string[] {
+  const stylesheet = parseStylesheetFromHtml(html);
+  const tree = parseHtmlFragment(html);
+  const slideNodes = findSlideNodesInTree(tree, stylesheet);
+  if (slideNodes.length > 0) {
+    return slideNodes.map((n) => n.outerHtml);
+  }
+  return [html];
+}
 
-  const cleaned = markup
-    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
-    .replace(/<style\b[\s\S]*?<\/style>/gi, "")
-    .replace(/<head\b[\s\S]*?<\/head>/gi, "");
+const DEFAULT_TAG_FONT_SIZE: Record<string, number> = {
+  h1: 52,
+  h2: 36,
+  h3: 26,
+  h4: 20,
+  h5: 18,
+  h6: 16,
+  p: 18,
+  li: 18,
+  blockquote: 20,
+  th: 15,
+  td: 15,
+  button: 16,
+  label: 14,
+  span: 16,
+  div: 16,
+};
 
-  // Extract styled container cards/boxes if they have explicit backgrounds or borders
-  let y = 80;
-  for (const boxMatch of cleaned.matchAll(/<(div|section|article|aside|header|footer|button|a)\b([^>]*)>([\s\S]*?)<\/\1>/gi)) {
-    const attrs = boxMatch[2] ?? "";
-    const inline = attr(attrs, "style");
-    if (!inline) continue;
-    const boxBg = styleValue(inline, "background") || styleValue(inline, "background-color");
-    const boxBorder = styleValue(inline, "border");
-    if (!boxBg && !boxBorder) continue;
-    const w = px(styleValue(inline, "width"), 480);
-    const h = px(styleValue(inline, "height"), 160);
-    const x = px(styleValue(inline, "left"), 80);
-    const top = styleValue(inline, "top") ? px(styleValue(inline, "top"), y) : y;
-    const radius = styleValue(inline, "border-radius") ? px(styleValue(inline, "border-radius"), 0) : undefined;
-    const pad = styleValue(inline, "padding") ? px(styleValue(inline, "padding"), 0) : undefined;
-    slide.components.push({
-      id: uid("container"),
-      type: "container",
-      name: attr(attrs, "data-name") || attr(attrs, "class").split(/\s+/)[0] || "Container",
-      x,
-      y: top,
-      width: w,
-      height: h,
-      opacity: Number(styleValue(inline, "opacity") || 1),
-      background: boxBg || undefined,
-      border: boxBorder || undefined,
-      borderRadius: radius,
-      padding: pad,
-    });
+const DEFAULT_TAG_FONT_WEIGHT: Record<string, number> = {
+  h1: 700,
+  h2: 700,
+  h3: 600,
+  h4: 600,
+  h5: 600,
+  h6: 600,
+  th: 700,
+  strong: 700,
+  b: 700,
+  button: 600,
+};
+
+function isLeafTextContainer(node: HtmlNode): boolean {
+  if (node.tag === "svg" || node.tag === "table" || node.tag === "img" || node.tag === "hr" || node.tag === "input" || node.tag === "textarea") {
+    return false;
+  }
+  const elChildren = node.children.filter((c): c is HtmlNode => typeof c !== "string");
+  if (elChildren.length === 0) {
+    return stripTags(node.innerHtml).length > 0;
+  }
+  return elChildren.every((child) => INLINE_FORMATTING_TAGS.has(child.tag) && isLeafTextContainer(child));
+}
+
+function estimateTextBlockHeight(text: string, fontSize: number, lineHeightRatio: number, width: number): number {
+  const safeWidth = Math.max(80, width);
+  const avgCharWidth = fontSize * 0.54;
+  const charsPerLine = Math.max(4, Math.floor(safeWidth / avgCharWidth));
+  const explicitLines = text.split("\n");
+  let totalLines = 0;
+  for (const line of explicitLines) {
+    const len = line.trim().length;
+    totalLines += Math.max(1, Math.ceil(len / charsPerLine));
+  }
+  return Math.max(Math.round(fontSize * lineHeightRatio + 8), Math.round(totalLines * fontSize * lineHeightRatio + 8));
+}
+
+function parseGridTemplateTracks(template: string | undefined, availableWidth: number, childCount: number, gap: number): number {
+  if (!template) return Math.max(1, Math.min(childCount || 1, 4));
+  const repeatNum = template.match(/repeat\(\s*(\d+)\s*,/i);
+  if (repeatNum) return Math.max(1, Number(repeatNum[1]));
+  const autoFit = template.match(/repeat\(\s*auto-(?:fit|fill)\s*,\s*minmax\(\s*([\d.]+)px/i);
+  if (autoFit) {
+    const minW = Math.max(60, Number(autoFit[1]));
+    return Math.max(1, Math.floor((availableWidth + gap) / (minW + gap)));
+  }
+  const tokens = template
+    .replace(/\([^)]*\)/g, "1fr")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length >= 1) return tokens.length;
+  return 1;
+}
+
+interface LayoutBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function extractApproxSlideFromDocument(
+  slideHtml: string,
+  index: number,
+  stylesheet: ParsedStylesheet,
+  docBackground?: string,
+  docInheritedStyle: Record<string, string> = {},
+  isSlideMode = false,
+): Slide {
+  const defaultSlideW = isSlideMode ? SLIDE_WIDTH : 1280;
+  const defaultSlideH = isSlideMode ? SLIDE_HEIGHT : SLIDE_HEIGHT;
+  const parsedNodes = parseHtmlFragment(slideHtml);
+
+  let slideNode: HtmlNode | undefined = parsedNodes.find(
+    (n) => n.tag !== "style" && n.tag !== "script" && n.tag !== "link" && n.tag !== "meta" && n.tag !== "title",
+  );
+  if (slideNode && slideNode.tag === "html") {
+    const bodyNode = slideNode.children.find((c): c is HtmlNode => typeof c !== "string" && c.tag === "body");
+    if (bodyNode) slideNode = bodyNode;
   }
 
-  // Extract block-level text elements, keeping inline children (<span>, <strong>, <em>, <a>, etc.)
-  // inside their parent text layer unless a leading badge/pill span is present.
-  const texts = [
-    ...cleaned.matchAll(
-      /<(h[1-6]|p|li|blockquote|button|label|dt|dd|th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi,
-    ),
-  ];
-  for (const match of texts) {
-    let inner = match[3] ?? "";
-    if (/<(div|p|h[1-6]|ul|ol|table|section|article)\b/i.test(inner)) continue;
-    const tag = (match[1] ?? "p").toLowerCase();
-    const attrs = match[2] ?? "";
-    const inline = attr(attrs, "style");
-    const slot = attr(attrs, "data-slot") || attr(attrs, "data-name");
+  const rootAncestors: HtmlNode[] = [{ tag: "html", attrs: {}, rawAttrs: "", children: [], innerHtml: "", outerHtml: "" }];
+  const rootStyle = slideNode
+    ? computeNodeStyle(slideNode, rootAncestors, docInheritedStyle, stylesheet)
+    : { ...docInheritedStyle };
 
-    let textX = px(styleValue(inline, "left"), 80);
-    const top = styleValue(inline, "top") ? px(styleValue(inline, "top"), y) : y;
+  const rawSlideW = parseLengthPx(rootStyle.width, defaultSlideW) ?? defaultSlideW;
+  const rawSlideH = parseLengthPx(rootStyle.height || rootStyle["min-height"], defaultSlideH) ?? defaultSlideH;
+  const targetSlideW = isSlideMode ? SLIDE_WIDTH : rawSlideW;
+  const targetSlideH = isSlideMode ? SLIDE_HEIGHT : rawSlideH;
+  const scaleX = isSlideMode && rawSlideW > 0 ? SLIDE_WIDTH / rawSlideW : 1;
+  const scaleY = isSlideMode && rawSlideH > 0 ? SLIDE_HEIGHT / rawSlideH : 1;
 
-    // Check for a leading badge/pill span (e.g. <span class="badge">VERIFY</span>) inside a list item or row
-    const leadingSpanMatch = inner.match(
-      /^\s*<span\b([^>]*(?:class\s*=\s*["'][^"']*(?:badge|tag|pill|chip|status|label)[^"']*["']|background)[^>]*)>([\s\S]*?)<\/span>\s*/i,
+  const slideBg = extractBackgroundString(rootStyle) || docBackground || "#ffffff";
+  const slide: Slide = {
+    id: slideNode?.attrs["data-slide"] || slideNode?.attrs.id || uid("slide"),
+    name: slideNode?.attrs["data-name"] || `Slide ${index + 1}`,
+    background: slideBg,
+    width: targetSlideW !== SLIDE_WIDTH ? Math.round(targetSlideW) : undefined,
+    height: targetSlideH !== SLIDE_HEIGHT ? Math.round(targetSlideH) : undefined,
+    components: [],
+  };
+
+  const scaleComp = (comp: SlideComponent): SlideComponent => {
+    if (scaleX === 1 && scaleY === 1) return comp;
+    comp.x = Math.round(comp.x * scaleX);
+    comp.y = Math.round(comp.y * scaleY);
+    comp.width = Math.max(12, Math.round(comp.width * scaleX));
+    comp.height = Math.max(4, Math.round(comp.height * scaleY));
+    if (comp.fontSize) comp.fontSize = Math.max(9, Math.round(comp.fontSize * Math.min(scaleX, scaleY)));
+    if (comp.padding) comp.padding = Math.round(comp.padding * Math.min(scaleX, scaleY));
+    if (comp.borderRadius) comp.borderRadius = Math.round(comp.borderRadius * Math.min(scaleX, scaleY));
+    return comp;
+  };
+
+  const pushComp = (comp: SlideComponent) => {
+    slide.components.push(scaleComp(comp));
+  };
+
+  const emitTextComponent = (
+    node: HtmlNode,
+    style: Record<string, string>,
+    box: LayoutBox,
+    groupId?: string,
+    nameHint?: string,
+  ): number => {
+    let workingInnerHtml = node.innerHtml;
+    let workingBox = { ...box };
+
+    const firstElChild = node.children.find((c): c is HtmlNode => typeof c !== "string");
+    const leadingSpanMatch = workingInnerHtml.match(
+      /^\s*<span\b([^>]*)>([\s\S]*?)<\/span>\s*/i,
     );
-    if (leadingSpanMatch) {
-      const badgeAttrs = leadingSpanMatch[1] ?? "";
-      const badgeStyle = attr(badgeAttrs, "style");
+    if (leadingSpanMatch && firstElChild && firstElChild.tag === "span") {
+      const spanStyle = computeNodeStyle(firstElChild, [...rootAncestors, node], style, stylesheet);
+      const spanClasses = getNodeClasses(firstElChild).join(" ");
+      const spanBg = extractBackgroundString(spanStyle);
+      const spanBorder = extractBorderString(spanStyle);
+      const isBadgeSpan =
+        /\b(?:badge|tag|pill|chip|status|label)\b/i.test(spanClasses) ||
+        Boolean(spanBg || spanBorder);
       const badgeText = stripTags(leadingSpanMatch[2] ?? "");
-      if (badgeText) {
-        const badgeW = px(styleValue(badgeStyle, "width"), Math.max(64, badgeText.length * 10 + 20));
-        const badgeH = px(styleValue(badgeStyle, "height"), 28);
-        const badgeBg = styleValue(badgeStyle, "background") || styleValue(badgeStyle, "background-color") || "#fef3c7";
-        const badgeColor = styleValue(badgeStyle, "color") || "#92400e";
-        const badgeRadius = styleValue(badgeStyle, "border-radius") ? px(styleValue(badgeStyle, "border-radius"), 6) : 6;
-        slide.components.push({
+      const remainingText = stripTags(workingInnerHtml.slice(leadingSpanMatch[0].length));
+      if (isBadgeSpan && badgeText && remainingText) {
+        const badgeFs = Math.round(parseLengthPx(spanStyle["font-size"], 12, 12) ?? 12);
+        const badgeW = Math.round(
+          parseLengthPx(spanStyle.width, workingBox.width, badgeFs) ?? Math.max(64, badgeText.length * 10 + 20),
+        );
+        const badgeH = Math.round(parseLengthPx(spanStyle.height, 28, badgeFs) ?? 28);
+        const badgeRadius = Math.round(parseLengthPx(spanStyle["border-radius"], badgeW, badgeFs) ?? 6);
+        pushComp({
           id: uid("container"),
           type: "container",
-          name: attr(badgeAttrs, "class").split(/\s+/)[0] || "Badge",
-          x: textX,
-          y: top,
+          name: getNodeClasses(firstElChild)[0] || "Badge",
+          x: Math.round(workingBox.x),
+          y: Math.round(workingBox.y),
           width: badgeW,
           height: badgeH,
           opacity: 1,
-          background: badgeBg,
+          background: spanBg || "#fef3c7",
           borderRadius: badgeRadius,
+          border: spanBorder,
+          groupId,
         });
-        slide.components.push({
+        pushComp({
           id: uid("text"),
           type: "text",
           name: badgeText,
-          x: textX + 8,
-          y: top + 4,
-          width: badgeW - 8,
+          x: Math.round(workingBox.x + 8),
+          y: Math.round(workingBox.y + 4),
+          width: Math.max(24, badgeW - 8),
           height: badgeH,
           opacity: 1,
           text: badgeText,
-          fontSize: px(styleValue(badgeStyle, "font-size"), 12),
-          fontWeight: Number(styleValue(badgeStyle, "font-weight")) || 700,
-          fontFamily: styleValue(badgeStyle, "font-family") || "Inter, system-ui, sans-serif",
-          color: badgeColor,
+          fontSize: badgeFs,
+          fontWeight: Number(spanStyle["font-weight"]) || 700,
+          fontFamily: spanStyle["font-family"] || "Inter, system-ui, sans-serif",
+          color: spanStyle.color ? cssColorValue(spanStyle.color) : "#92400e",
           textAlign: "left",
           lineHeight: 1.2,
+          groupId,
         });
-        textX += badgeW + 16;
-        inner = inner.slice(leadingSpanMatch[0].length);
+        workingBox = {
+          ...workingBox,
+          x: workingBox.x + badgeW + 16,
+          width: Math.max(80, workingBox.width - badgeW - 16),
+        };
+        workingInnerHtml = workingInnerHtml.slice(leadingSpanMatch[0].length);
       }
     }
 
-    const text = stripTags(inner);
-    if (text.length < 1) continue;
-    const defaultSize =
-      tag === "h1" ? 56 : tag === "h2" ? 40 : tag === "h3" ? 28 : tag === "h4" ? 24 : 22;
-    const fontSize = px(styleValue(inline, "font-size"), defaultSize);
-    const fontWeight = Number(styleValue(inline, "font-weight")) || (tag.startsWith("h") ? 600 : tag === "dt" || tag === "th" ? 600 : 400);
-    const color = styleValue(inline, "color") || "#111827";
-    const textAlign = (styleValue(inline, "text-align") as TextAlign) || "left";
-    const fontStyle = styleValue(inline, "font-style") === "italic" ? "italic" : undefined;
-    const textDecoration =
-      styleValue(inline, "text-decoration").includes("underline")
-        ? "underline"
-        : styleValue(inline, "text-decoration").includes("line-through")
-          ? "line-through"
-          : undefined;
-    const bg = styleValue(inline, "background") || styleValue(inline, "background-color") || undefined;
-    const border = styleValue(inline, "border") || undefined;
-    const borderRadius = styleValue(inline, "border-radius") ? px(styleValue(inline, "border-radius"), 0) : undefined;
-    const padding = styleValue(inline, "padding") ? px(styleValue(inline, "padding"), 0) : undefined;
-    const availW = Math.max(320, (slide.width ?? SLIDE_WIDTH) - textX - 80);
-    const width = px(styleValue(inline, "width"), availW);
-    const height = px(
-      styleValue(inline, "height"),
-      Math.max(48, Math.ceil(text.length / 48) * (fontSize + 12) + (padding ? padding * 2 : 0)),
-    );
+    const rawText = stripTags(workingInnerHtml);
+    if (!rawText) return 0;
 
-    slide.components.push({
-      id: uid("text"),
-      type: "text",
-      name: slot || tag,
-      x: textX,
-      y: top,
-      width,
-      height,
-      opacity: Number(styleValue(inline, "opacity") || 1),
+    let text = rawText;
+    if (style["text-transform"] === "uppercase") text = text.toUpperCase();
+    else if (style["text-transform"] === "lowercase") text = text.toLowerCase();
+
+    const defaultFs = DEFAULT_TAG_FONT_SIZE[node.tag] ?? 16;
+    const fontSize = Math.round(parseLengthPx(style["font-size"], defaultFs, defaultFs) ?? defaultFs);
+    const rawFw = style["font-weight"];
+    let fontWeight = DEFAULT_TAG_FONT_WEIGHT[node.tag] ?? 400;
+    if (rawFw) {
+      if (rawFw === "bold" || rawFw === "bolder") fontWeight = 700;
+      else if (rawFw === "normal" || rawFw === "lighter") fontWeight = 400;
+      else if (Number.isFinite(Number(rawFw))) fontWeight = Number(rawFw);
+    }
+    const color = style.color ? cssColorValue(style.color) : "#0f172a";
+    const textAlign = (style["text-align"] as TextAlign) || "left";
+    const fontStyle = style["font-style"] === "italic" ? "italic" : undefined;
+    const textDecoration = style["text-decoration"] && style["text-decoration"] !== "none" ? style["text-decoration"] : undefined;
+    const fontFamily = style["font-family"] || undefined;
+
+    let lineHeight = 1.3;
+    if (style["line-height"]) {
+      const lhRaw = style["line-height"].trim();
+      if (lhRaw.endsWith("px") || lhRaw.endsWith("rem") || lhRaw.endsWith("em") || lhRaw.endsWith("%")) {
+        const lhPx = parseLengthPx(lhRaw, fontSize, fontSize);
+        if (lhPx && fontSize > 0) lineHeight = Number((lhPx / fontSize).toFixed(2));
+      } else if (Number.isFinite(Number(lhRaw)) && Number(lhRaw) > 0) {
+        lineHeight = Number(lhRaw);
+      }
+    }
+
+    let letterSpacing: number | undefined;
+    if (style["letter-spacing"] && style["letter-spacing"] !== "normal") {
+      letterSpacing = parseLengthPx(style["letter-spacing"], fontSize, fontSize);
+    }
+
+    const bg = extractBackgroundString(style);
+    const borderStr = extractBorderString(style);
+    const parsedBorder = borderStr ? parseBorder(borderStr) : undefined;
+    const radius = parseLengthPx(style["border-radius"], workingBox.width, fontSize);
+    const padSides = parseBoxSidesPx(style, "padding", workingBox.width, fontSize);
+    const padVal = Math.round(Math.max(padSides.top, padSides.right, padSides.bottom, padSides.left));
+
+    const explicitW = parseLengthPx(style.width, workingBox.width, fontSize);
+    const isInlinePill =
+      style.display === "inline-block" ||
+      style.display === "inline-flex" ||
+      node.tag === "span" ||
+      node.tag === "button" ||
+      node.tag === "label";
+    let compW = explicitW ?? workingBox.width;
+    if (!explicitW && isInlinePill && (bg || borderStr)) {
+      compW = Math.min(workingBox.width, Math.max(64, Math.round(text.length * fontSize * 0.62 + padSides.left + padSides.right + 20)));
+    }
+    const estH = estimateTextBlockHeight(
       text,
-      html: extractInlineHtmlMarkup(inner),
+      fontSize,
+      lineHeight,
+      Math.max(60, compW - padSides.left - padSides.right),
+    ) + padSides.top + padSides.bottom;
+    const explicitH = parseLengthPx(style.height, workingBox.height, fontSize);
+    const compH = Math.max(20, Math.round(explicitH ?? estH));
+
+    let inlineHtml: string | undefined;
+    if (/<(?:strong|b|em|i|u|s|mark|small|sub|sup|code|a|span|br)\b/i.test(workingInnerHtml)) {
+      inlineHtml = sanitizeExportInlineHtml(workingInnerHtml.trim());
+    }
+
+    pushComp({
+      id: node.attrs.id || uid("text"),
+      type: "text",
+      name: nameHint || (node.tag.startsWith("h") ? `Heading (${node.tag.toUpperCase()})` : text.slice(0, 28)),
+      x: Math.round(workingBox.x),
+      y: Math.round(workingBox.y),
+      width: Math.max(28, Math.round(compW)),
+      height: compH,
+      opacity: style.opacity ? Number(style.opacity) || 1 : 1,
+      text,
+      html: inlineHtml,
       fontSize,
       fontWeight,
-      fontFamily: styleValue(inline, "font-family") || "Inter, system-ui, sans-serif",
+      fontFamily,
       fontStyle,
       textDecoration,
       color,
       textAlign,
-      lineHeight: Number(styleValue(inline, "line-height")) || 1.25,
+      lineHeight,
+      letterSpacing,
       background: bg,
-      border,
-      borderRadius,
-      padding,
+      borderRadius: radius && radius > 0 ? Math.round(radius) : undefined,
+      border: borderStr,
+      borderWidth: parsedBorder && parsedBorder.width > 0 ? parsedBorder.width : undefined,
+      borderStyle: parsedBorder && parsedBorder.width > 0 ? parsedBorder.style : undefined,
+      borderColor: parsedBorder && parsedBorder.width > 0 ? parsedBorder.color : undefined,
+      padding: padVal > 0 ? padVal : undefined,
+      boxShadow: style["box-shadow"] && style["box-shadow"] !== "none" ? style["box-shadow"] : undefined,
+      groupId,
     });
-    if (!styleValue(inline, "top")) {
-      y = top + height + 24;
-    } else {
-      y = Math.max(y, top + height + 24);
-    }
-  }
+    return compH;
+  };
 
-  for (const match of cleaned.matchAll(/<img\b([^>]*\bsrc="([^"]+)"[^>]*)>/gi)) {
-    const attrs = match[1] ?? "";
-    const inline = attr(attrs, "style");
-    const w = px(styleValue(inline, "width") || attr(attrs, "width"), 640);
-    const h = px(styleValue(inline, "height") || attr(attrs, "height"), 360);
-    slide.components.push({
-      id: uid("image"),
-      type: "image",
-      name: attr(attrs, "alt") || "Image",
-      x: px(styleValue(inline, "left"), 120),
-      y: styleValue(inline, "top") ? px(styleValue(inline, "top"), y) : y,
-      width: w,
-      height: h,
+  const emitTableComponent = (
+    tableNode: HtmlNode,
+    tableStyle: Record<string, string>,
+    ancestors: HtmlNode[],
+    box: LayoutBox,
+  ): number => {
+    const rows: Array<Array<{ node: HtmlNode; style: Record<string, string>; isHeader: boolean }>> = [];
+    const collectRows = (container: HtmlNode, anc: HtmlNode[], parentSt: Record<string, string>) => {
+      for (const child of container.children) {
+        if (typeof child === "string") continue;
+        const st = computeNodeStyle(child, anc, parentSt, stylesheet);
+        if (child.tag === "tr") {
+          const cells: Array<{ node: HtmlNode; style: Record<string, string>; isHeader: boolean }> = [];
+          for (const cell of child.children) {
+            if (typeof cell === "string") continue;
+            if (cell.tag === "th" || cell.tag === "td") {
+              const cellSt = computeNodeStyle(cell, [...anc, child], st, stylesheet);
+              cells.push({ node: cell, style: cellSt, isHeader: cell.tag === "th" || container.tag === "thead" });
+            }
+          }
+          if (cells.length) rows.push(cells);
+        } else if (child.tag === "thead" || child.tag === "tbody" || child.tag === "tfoot") {
+          collectRows(child, [...anc, child], st);
+        }
+      }
+    };
+    collectRows(tableNode, [...ancestors, tableNode], tableStyle);
+    if (!rows.length) return 0;
+
+    const colCount = Math.max(1, ...rows.map((r) => r.length));
+    const tableW = parseLengthPx(tableStyle.width, box.width) ?? box.width;
+    const colW = Math.max(60, Math.floor(tableW / colCount));
+    const tableGroupId = uid("grp-table");
+    let curY = box.y;
+
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const row = rows[rIdx]!;
+      let rowH = 42;
+      for (const cell of row) {
+        const txt = stripTags(cell.node.innerHtml);
+        const fs = Math.round(parseLengthPx(cell.style["font-size"], 14, 14) ?? 14);
+        const h = estimateTextBlockHeight(txt, fs, 1.3, colW - 20) + 16;
+        if (h > rowH) rowH = h;
+      }
+      for (let cIdx = 0; cIdx < row.length; cIdx++) {
+        const cell = row[cIdx]!;
+        const txt = stripTags(cell.node.innerHtml);
+        const fs = Math.round(parseLengthPx(cell.style["font-size"], 14, 14) ?? 14);
+        const bg = extractBackgroundString(cell.style) || (cell.isHeader ? "#f1f5f9" : rIdx % 2 === 1 ? "#f8fafc" : "#ffffff");
+        const borderStr = extractBorderString(cell.style) || "1px solid #e2e8f0";
+        const parsedBorder = parseBorder(borderStr);
+        pushComp({
+          id: uid("text"),
+          type: "text",
+          name: `Cell R${rIdx + 1}C${cIdx + 1}`,
+          x: Math.round(box.x + cIdx * colW),
+          y: Math.round(curY),
+          width: colW,
+          height: rowH,
+          opacity: 1,
+          text: txt,
+          fontSize: fs,
+          fontWeight: cell.isHeader ? 700 : Number(cell.style["font-weight"]) || 400,
+          fontFamily: cell.style["font-family"] || tableStyle["font-family"] || undefined,
+          color: cell.style.color ? cssColorValue(cell.style.color) : "#0f172a",
+          textAlign: (cell.style["text-align"] as TextAlign) || "left",
+          background: bg,
+          border: borderStr,
+          borderWidth: parsedBorder.width || 1,
+          borderStyle: parsedBorder.style || "solid",
+          borderColor: parsedBorder.color || "#e2e8f0",
+          padding: 10,
+          groupId: tableGroupId,
+        });
+      }
+      curY += rowH;
+    }
+
+    pushComp({
+      id: uid("container"),
+      type: "container",
+      name: `Table (${rows.length}×${colCount})`,
+      x: Math.round(box.x),
+      y: Math.round(box.y),
+      width: Math.round(colW * colCount),
+      height: Math.round(curY - box.y),
       opacity: 1,
-      src: match[2],
-      objectFit: "cover",
+      border: extractBorderString(tableStyle) || "1px solid #cbd5e1",
+      borderWidth: 1,
+      borderStyle: "solid",
+      borderColor: "#cbd5e1",
+      borderRadius: parseLengthPx(tableStyle["border-radius"], tableW) ?? 8,
+      groupId: tableGroupId,
     });
-    y += h + 24;
+    return curY - box.y;
+  };
+
+  const resolveAbsoluteBox = (
+    style: Record<string, string>,
+    container: LayoutBox,
+    fontSize: number,
+  ): LayoutBox => {
+    const leftPx = parseLengthPx(style.left, container.width, fontSize);
+    const rightPx = parseLengthPx(style.right, container.width, fontSize);
+    const topPx = parseLengthPx(style.top, container.height, fontSize);
+    const bottomPx = parseLengthPx(style.bottom, container.height, fontSize);
+    let w = parseLengthPx(style.width, container.width, fontSize);
+    let h = parseLengthPx(style.height || style["min-height"], container.height, fontSize);
+
+    if (w === undefined) {
+      if (leftPx !== undefined && rightPx !== undefined) {
+        w = Math.max(24, container.width - leftPx - rightPx);
+      } else {
+        w = Math.max(120, container.width - (leftPx ?? 0) - 48);
+      }
+    }
+    if (h === undefined) {
+      if (topPx !== undefined && bottomPx !== undefined) {
+        h = Math.max(16, container.height - topPx - bottomPx);
+      } else {
+        h = 64;
+      }
+    }
+
+    let x = container.x + (leftPx ?? 0);
+    if (leftPx === undefined && rightPx !== undefined) {
+      x = container.x + container.width - rightPx - w;
+    }
+    let y = container.y + (topPx ?? 0);
+    if (topPx === undefined && bottomPx !== undefined) {
+      y = container.y + container.height - bottomPx - h;
+    }
+
+    return { x, y, width: w, height: h };
+  };
+
+  const walkNode = (
+    node: HtmlNode,
+    ancestors: HtmlNode[],
+    parentStyle: Record<string, string>,
+    flowBox: LayoutBox,
+    posContainer: LayoutBox,
+    inheritedGroupId?: string,
+  ): number => {
+    if (
+      node.tag === "style" ||
+      node.tag === "script" ||
+      node.tag === "head" ||
+      node.tag === "meta" ||
+      node.tag === "link" ||
+      node.tag === "title" ||
+      node.tag === "defs"
+    ) {
+      return 0;
+    }
+
+    const style = computeNodeStyle(node, ancestors, parentStyle, stylesheet);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+      return 0;
+    }
+
+    const fs = parseLengthPx(style["font-size"], 16, 16) ?? 16;
+    const isAbs = style.position === "absolute" || style.position === "fixed";
+    const margins = parseBoxSidesPx(style, "margin", flowBox.width, fs);
+    const paddings = parseBoxSidesPx(style, "padding", flowBox.width, fs);
+
+    let box: LayoutBox;
+    if (isAbs) {
+      box = resolveAbsoluteBox(style, posContainer, fs);
+    } else {
+      const explicitW = parseLengthPx(style.width, flowBox.width, fs);
+      const maxW = parseLengthPx(style["max-width"], flowBox.width, fs);
+      let w = explicitW ?? Math.max(40, flowBox.width - margins.left - margins.right);
+      if (maxW !== undefined && w > maxW) w = maxW;
+      let x = flowBox.x + margins.left;
+      if (style.margin && /\bauto\b/i.test(style.margin) && w < flowBox.width) {
+        x = flowBox.x + Math.round((flowBox.width - w) / 2);
+      }
+      const explicitH = parseLengthPx(style.height || style["min-height"], flowBox.height, fs);
+      box = {
+        x,
+        y: flowBox.y + margins.top,
+        width: w,
+        height: explicitH ?? flowBox.height,
+      };
+    }
+
+    if (node.tag === "hr") {
+      const bg = extractBackgroundString(style) || style["border-color"] || "#cbd5e1";
+      pushComp({
+        id: node.attrs.id || uid("container"),
+        type: "container",
+        name: "Divider",
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.max(24, Math.round(box.width)),
+        height: Math.max(2, Math.round(parseLengthPx(style.height, 2) ?? 2)),
+        opacity: 1,
+        background: bg,
+        groupId: inheritedGroupId,
+      });
+      return isAbs ? 0 : 16 + margins.top + margins.bottom;
+    }
+
+    if (node.tag === "img") {
+      const src = node.attrs.src || "";
+      if (!src) return 0;
+      const imgW = parseLengthPx(style.width || node.attrs.width, box.width, fs) ?? Math.min(480, box.width);
+      const imgH = parseLengthPx(style.height || node.attrs.height, box.height, fs) ?? 260;
+      pushComp({
+        id: node.attrs.id || uid("image"),
+        type: "image",
+        name: node.attrs.alt || "Image",
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.round(imgW),
+        height: Math.round(imgH),
+        opacity: style.opacity ? Number(style.opacity) || 1 : 1,
+        src,
+        borderRadius: parseLengthPx(style["border-radius"], imgW, fs),
+        groupId: inheritedGroupId,
+      });
+      return isAbs ? 0 : imgH + margins.top + margins.bottom;
+    }
+
+    if (node.tag === "svg") {
+      const svgW = parseLengthPx(style.width || node.attrs.width, box.width, fs) ?? Math.min(400, box.width);
+      const svgH = parseLengthPx(style.height || node.attrs.height, box.height, fs) ?? 220;
+      const svgMarkup = node.outerHtml.includes("xmlns=")
+        ? node.outerHtml
+        : node.outerHtml.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+      const dataUri = `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`;
+      pushComp({
+        id: node.attrs.id || uid("image"),
+        type: "image",
+        name: node.attrs["aria-label"] || "Vector graphic",
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.round(svgW),
+        height: Math.round(svgH),
+        opacity: 1,
+        src: dataUri,
+        groupId: inheritedGroupId,
+      });
+      return isAbs ? 0 : svgH + margins.top + margins.bottom;
+    }
+
+    if (node.tag === "table") {
+      const th = emitTableComponent(node, style, ancestors, box);
+      return isAbs ? 0 : th + margins.top + margins.bottom;
+    }
+
+    if (node.tag === "input" || node.tag === "textarea") {
+      const inpW = parseLengthPx(style.width, box.width, fs) ?? Math.min(360, box.width);
+      const inpH = parseLengthPx(style.height, box.height, fs) ?? (node.tag === "textarea" ? 96 : 44);
+      pushComp({
+        id: node.attrs.id || uid("input"),
+        type: "input",
+        name: node.attrs.placeholder || node.attrs.name || "Input",
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.round(inpW),
+        height: Math.round(inpH),
+        opacity: 1,
+        text: node.tag === "textarea" ? stripTags(node.innerHtml) : (node.attrs.value || ""),
+        placeholder: node.attrs.placeholder || "",
+        fontSize: Math.round(fs),
+        color: style.color ? cssColorValue(style.color) : "#0f172a",
+        background: extractBackgroundString(style) || "#ffffff",
+        border: extractBorderString(style) || "1px solid #cbd5e1",
+        borderRadius: parseLengthPx(style["border-radius"], inpW, fs) ?? 8,
+        padding: 10,
+        groupId: inheritedGroupId,
+      });
+      return isAbs ? 0 : inpH + margins.top + margins.bottom;
+    }
+
+    const elChildren = node.children.filter((c): c is HtmlNode => typeof c !== "string");
+    if (isLeafTextContainer(node)) {
+      const h = emitTextComponent(node, style, box, inheritedGroupId);
+      return isAbs ? 0 : h + margins.top + margins.bottom;
+    }
+
+    const bg = extractBackgroundString(style);
+    const borderStr = extractBorderString(style);
+    const boxShadow = style["box-shadow"] && style["box-shadow"] !== "none" ? style["box-shadow"] : undefined;
+    const hasVisualBox = Boolean(bg || borderStr || boxShadow);
+
+    let boxComp: SlideComponent | undefined;
+    const currentGroupId = inheritedGroupId || (hasVisualBox && elChildren.length > 0 ? uid("grp") : undefined);
+
+    if (hasVisualBox) {
+      const parsedBorder = borderStr ? parseBorder(borderStr) : undefined;
+      const radius = parseLengthPx(style["border-radius"], box.width, fs);
+      boxComp = {
+        id: node.attrs.id || uid("container"),
+        type: "container",
+        name:
+          node.attrs["data-name"] ||
+          node.attrs["aria-label"] ||
+          (getNodeClasses(node)[0] ? `Box (.${getNodeClasses(node)[0]})` : "Container"),
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.max(8, Math.round(box.width)),
+        height: Math.max(4, Math.round(parseLengthPx(style.height || style["min-height"], box.height, fs) ?? 48)),
+        opacity: style.opacity ? Number(style.opacity) || 1 : 1,
+        background: bg,
+        borderRadius: radius && radius > 0 ? Math.round(radius) : undefined,
+        border: borderStr,
+        borderWidth: parsedBorder && parsedBorder.width > 0 ? parsedBorder.width : undefined,
+        borderStyle: parsedBorder && parsedBorder.width > 0 ? parsedBorder.style : undefined,
+        borderColor: parsedBorder && parsedBorder.width > 0 ? parsedBorder.color : undefined,
+        boxShadow,
+        groupId: currentGroupId,
+      };
+      pushComp(boxComp);
+    }
+
+    const innerX = box.x + paddings.left;
+    const innerY = box.y + paddings.top;
+    const innerW = Math.max(40, box.width - paddings.left - paddings.right);
+    const innerH = Math.max(24, box.height - paddings.top - paddings.bottom);
+    const nextPosContainer: LayoutBox =
+      isAbs || style.position === "relative"
+        ? { x: box.x, y: box.y, width: box.width, height: box.height }
+        : posContainer;
+    const nextAncestors = [...ancestors, node];
+
+    const display = (style.display || "").toLowerCase();
+    const gapPx =
+      parseLengthPx(style.gap || style["column-gap"] || style["row-gap"], innerW, fs) ??
+      (display.includes("grid") || display.includes("flex") ? 16 : 10);
+
+    const flowChildren = elChildren.filter((child) => {
+      const childSt = computeNodeStyle(child, nextAncestors, style, stylesheet);
+      return childSt.position !== "absolute" && childSt.position !== "fixed" && childSt.display !== "none";
+    });
+    const absChildren = elChildren.filter((child) => {
+      const childSt = computeNodeStyle(child, nextAncestors, style, stylesheet);
+      return (childSt.position === "absolute" || childSt.position === "fixed") && childSt.display !== "none";
+    });
+
+    for (const child of node.children) {
+      if (typeof child === "string") {
+        const directTxt = stripTags(child);
+        if (directTxt) {
+          emitTextComponent(
+            { tag: "span", attrs: {}, rawAttrs: "", children: [child], innerHtml: child, outerHtml: child },
+            style,
+            { x: innerX, y: innerY, width: innerW, height: innerH },
+            currentGroupId,
+          );
+        }
+      }
+    }
+
+    let contentHeight = 0;
+
+    if (display.includes("grid") && flowChildren.length > 0) {
+      const cols = parseGridTemplateTracks(style["grid-template-columns"], innerW, flowChildren.length, gapPx);
+      const colW = Math.max(60, Math.floor((innerW - gapPx * (cols - 1)) / cols));
+      let rowY = innerY;
+      for (let rStart = 0; rStart < flowChildren.length; rStart += cols) {
+        const rowSlice = flowChildren.slice(rStart, rStart + cols);
+        let rowMaxH = 0;
+        for (let cIdx = 0; cIdx < rowSlice.length; cIdx++) {
+          const child = rowSlice[cIdx]!;
+          const cellBox: LayoutBox = {
+            x: innerX + cIdx * (colW + gapPx),
+            y: rowY,
+            width: colW,
+            height: innerH,
+          };
+          const h = walkNode(child, nextAncestors, style, cellBox, nextPosContainer, currentGroupId);
+          if (h > rowMaxH) rowMaxH = h;
+        }
+        rowY += rowMaxH + gapPx;
+      }
+      contentHeight = Math.max(0, rowY - innerY - gapPx);
+    } else if (
+      display.includes("flex") &&
+      (style["flex-direction"] ?? "row").toLowerCase().startsWith("row") &&
+      flowChildren.length > 1
+    ) {
+      const count = flowChildren.length;
+      const colW = Math.max(50, Math.floor((innerW - gapPx * (count - 1)) / count));
+      let curX = innerX;
+      let maxH = 0;
+      for (const child of flowChildren) {
+        const childSt = computeNodeStyle(child, nextAncestors, style, stylesheet);
+        const explicitChildW = parseLengthPx(childSt.width || childSt["flex-basis"], innerW, fs);
+        const w = explicitChildW ?? colW;
+        const childBox: LayoutBox = { x: curX, y: innerY, width: w, height: innerH };
+        const h = walkNode(child, nextAncestors, style, childBox, nextPosContainer, currentGroupId);
+        if (h > maxH) maxH = h;
+        curX += w + gapPx;
+      }
+      contentHeight = maxH;
+    } else {
+      let curY = innerY;
+      for (const child of flowChildren) {
+        const childBox: LayoutBox = { x: innerX, y: curY, width: innerW, height: innerH };
+        const h = walkNode(child, nextAncestors, style, childBox, nextPosContainer, currentGroupId);
+        if (h > 0) {
+          curY += h + (display.includes("flex") ? gapPx : 8);
+        }
+      }
+      contentHeight = Math.max(0, curY - innerY);
+    }
+
+    for (const absChild of absChildren) {
+      walkNode(absChild, nextAncestors, style, box, nextPosContainer, currentGroupId);
+    }
+
+    const explicitH = parseLengthPx(style.height || style["min-height"], box.height, fs);
+    const totalBoxH = Math.max(
+      explicitH ?? 0,
+      contentHeight + paddings.top + paddings.bottom,
+      hasVisualBox ? 24 : 0,
+    );
+
+    if (boxComp && explicitH === undefined && totalBoxH > 0) {
+      boxComp.height = Math.max(4, Math.round(totalBoxH * scaleY));
+    }
+
+    return isAbs ? 0 : totalBoxH + margins.top + margins.bottom;
+  };
+
+  const rootPosBox: LayoutBox = { x: 0, y: 0, width: rawSlideW, height: rawSlideH };
+  const rootPaddings = parseBoxSidesPx(rootStyle, "padding", rawSlideW, 16);
+  const defaultPadX = rootPaddings.left || (isSlideMode ? 48 : 48);
+  const defaultPadY = rootPaddings.top || (isSlideMode ? 40 : 40);
+  const rootFlowBox: LayoutBox = {
+    x: defaultPadX,
+    y: defaultPadY,
+    width: Math.max(200, rawSlideW - defaultPadX - (rootPaddings.right || defaultPadX)),
+    height: Math.max(200, rawSlideH - defaultPadY - (rootPaddings.bottom || defaultPadY)),
+  };
+
+  if (slideNode) {
+    const slideAncestors = [...rootAncestors, slideNode];
+    const children = slideNode.children.filter((c): c is HtmlNode => typeof c !== "string");
+    const absChildren = children.filter((c) => {
+      const st = computeNodeStyle(c, slideAncestors, rootStyle, stylesheet);
+      return st.position === "absolute" || st.position === "fixed";
+    });
+    const flowChildren = children.filter((c) => {
+      const st = computeNodeStyle(c, slideAncestors, rootStyle, stylesheet);
+      return st.position !== "absolute" && st.position !== "fixed";
+    });
+
+    let curY = rootFlowBox.y;
+    for (const child of flowChildren) {
+      const h = walkNode(
+        child,
+        slideAncestors,
+        rootStyle,
+        { x: rootFlowBox.x, y: curY, width: rootFlowBox.width, height: rootFlowBox.height },
+        rootPosBox,
+      );
+      if (h > 0) curY += h + 12;
+    }
+    for (const absChild of absChildren) {
+      walkNode(absChild, slideAncestors, rootStyle, rootFlowBox, rootPosBox);
+    }
+
+    if (slide.components.length === 0 && stripTags(slideNode.innerHtml)) {
+      emitTextComponent(slideNode, rootStyle, rootFlowBox);
+    }
+
+    if (!isSlideMode && curY + 60 > SLIDE_HEIGHT) {
+      slide.height = Math.round(curY + 60);
+    }
   }
 
   if (!slide.components.length) {
@@ -835,13 +2071,16 @@ function extractApproxSlide(markup: string, index: number): Slide {
       width: slide.width ?? SLIDE_WIDTH,
       height: slide.height ?? SLIDE_HEIGHT,
       opacity: 1,
-      html: sanitizeBlockExportHtml(markup.trim()),
+      html: sanitizeBlockExportHtml(slideHtml.trim()),
     });
-  } else if (!slide.height && y + 80 > SLIDE_HEIGHT) {
-    // Allow tall HTML documents to grow naturally instead of boxing at 1080px
-    slide.height = y + 80;
   }
+
   return slide;
+}
+
+function extractApproxSlide(markup: string, index: number): Slide {
+  const stylesheet = parseStylesheetFromHtml(markup);
+  return extractApproxSlideFromDocument(markup, index, stylesheet, undefined, {}, isSlideDeckMarkup(markup));
 }
 
 export function htmlToDeck(html: string): Deck {
@@ -854,12 +2093,32 @@ export function htmlToDeck(html: string): Deck {
   const trimmed = html.trim();
   if (!trimmed) return emptyDeck("Imported deck");
 
-  const title = html.match(/<title>([^<]+)<\/title>/i)?.[1] ?? "Imported deck";
+  const title = unescapeHtml(html.match(/<title>([^<]+)<\/title>/i)?.[1] ?? "Imported deck");
   const deck = emptyDeck(title);
   deck.rawHtml = trimmed;
-  deck.mode = isSlideDeckMarkup(trimmed) ? "slide" : "free";
-  deck.slides = splitSlideMarkup(trimmed).map((block, index) =>
-    extractApproxSlide(block, index),
+  const fontCss = extractFontCssFromHtml(trimmed);
+  if (fontCss) deck.fontCss = fontCss;
+  const slideMode = isSlideDeckMarkup(trimmed);
+  deck.mode = slideMode ? "slide" : "free";
+
+  const stylesheet = parseStylesheetFromHtml(trimmed);
+  const tree = parseHtmlFragment(trimmed);
+  const htmlNode = tree.find((n) => n.tag === "html") ?? {
+    tag: "html",
+    attrs: {},
+    rawAttrs: "",
+    children: tree,
+    innerHtml: trimmed,
+    outerHtml: trimmed,
+  };
+  const bodyNode = htmlNode.children.find((c): c is HtmlNode => typeof c !== "string" && c.tag === "body");
+  const htmlStyle = computeNodeStyle(htmlNode, [], {}, stylesheet);
+  const bodyStyle = bodyNode ? computeNodeStyle(bodyNode, [htmlNode], htmlStyle, stylesheet) : htmlStyle;
+  const docBg = extractBackgroundString(bodyStyle) || extractBackgroundString(htmlStyle);
+
+  const blocks = splitSlideMarkup(trimmed);
+  deck.slides = blocks.map((block, index) =>
+    extractApproxSlideFromDocument(block, index, stylesheet, docBg, bodyStyle, slideMode),
   );
   const first = deck.slides[0];
   if (first?.width) deck.width = first.width;
@@ -868,5 +2127,16 @@ export function htmlToDeck(html: string): Deck {
 }
 
 export function deckSummary(deck: Deck): string {
-  return `${deck.title} · ${deck.slides.length} slide${deck.slides.length === 1 ? "" : "s"} · ${deck.source} · ${deck.updatedAt}`;
+  const totalLayers = deck.slides.reduce((sum, s) => sum + s.components.length, 0);
+  const counts: Record<string, number> = {};
+  for (const s of deck.slides) {
+    for (const c of s.components) {
+      counts[c.type] = (counts[c.type] ?? 0) + 1;
+    }
+  }
+  const breakdown = Object.entries(counts)
+    .map(([type, count]) => `${count} ${type}`)
+    .join(", ");
+  const layerSummary = breakdown ? `${totalLayers} layers (${breakdown})` : `${totalLayers} layers`;
+  return `${deck.title} · ${deck.slides.length} slide${deck.slides.length === 1 ? "" : "s"} · ${layerSummary} · ${deck.source} · ${deck.updatedAt}`;
 }
