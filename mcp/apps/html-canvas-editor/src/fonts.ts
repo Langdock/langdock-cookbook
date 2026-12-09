@@ -493,6 +493,42 @@ export function isAllowedFontUrl(rawUrl: string): boolean {
   }
 }
 
+function addOrigin(origins: Set<string>, rawUrl: string | undefined) {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.origin && parsed.origin !== "null") {
+      origins.add(parsed.origin);
+    }
+  } catch {
+    // ignore invalid URLs
+  }
+}
+
+function getConfiguredPublicUrls(): string[] {
+  const urls: string[] = [];
+  if (typeof process !== "undefined" && process.env) {
+    if (process.env.PUBLIC_BASE_URL) urls.push(process.env.PUBLIC_BASE_URL);
+    if (process.env.PUBLIC_URL) urls.push(process.env.PUBLIC_URL);
+  }
+  return urls;
+}
+
+/**
+ * Build the list of CSP `connectDomains` origins for the MCP App UI resource
+ * so sandboxes allow fetch/EventSource requests back to this canvas server
+ * (live SSE updates, autosave PUT, deck fetches, and export snapshots).
+ */
+export function getCspConnectDomains(baseUrl?: string): string[] {
+  const origins = new Set<string>();
+  addOrigin(origins, baseUrl);
+  for (const url of getConfiguredPublicUrls()) {
+    addOrigin(origins, url);
+  }
+  return [...origins];
+}
+
 /**
  * Build the list of CSP `resourceDomains` origins for the MCP App UI resource
  * so sandboxes allow loading standard open-source fonts and any customer-configured
@@ -516,22 +552,25 @@ export function getCspResourceDomains(baseUrl?: string): string[] {
     origins.add(`https://${host}`);
   }
   for (const url of getCustomFontUrls()) {
-    try {
-      const parsed = new URL(url);
-      if (parsed.origin && parsed.origin !== "null") origins.add(parsed.origin);
-    } catch {
-      // ignore
-    }
+    addOrigin(origins, url);
   }
-  if (baseUrl) {
-    try {
-      const parsed = new URL(baseUrl);
-      if (parsed.origin && parsed.origin !== "null") origins.add(parsed.origin);
-    } catch {
-      // ignore
-    }
+  addOrigin(origins, baseUrl);
+  for (const url of getConfiguredPublicUrls()) {
+    addOrigin(origins, url);
   }
   return [...origins];
+}
+
+/**
+ * Combined MCP Apps CSP policy (`_meta.ui.csp`) declaring both `connectDomains`
+ * (for live sync, autosave, and export snapshots) and `resourceDomains` (for fonts
+ * and static assets).
+ */
+export function getAppCsp(baseUrl?: string): { connectDomains: string[]; resourceDomains: string[] } {
+  return {
+    connectDomains: getCspConnectDomains(baseUrl),
+    resourceDomains: getCspResourceDomains(baseUrl),
+  };
 }
 
 /**

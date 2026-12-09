@@ -1632,7 +1632,15 @@ async function flattenViaIframe(html: string): Promise<Deck | null> {
   document.body.append(iframe);
   try {
     await new Promise<void>((resolve) => {
-      iframe.addEventListener("load", () => resolve(), { once: true });
+      const timer = window.setTimeout(resolve, 2500);
+      iframe.addEventListener(
+        "load",
+        () => {
+          window.clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
       iframe.srcdoc = html;
     });
     let imported: Document | null = null;
@@ -2042,8 +2050,22 @@ export function ensureFontStyles(fontCss: string | undefined) {
   if (style.textContent !== css) style.textContent = css;
 }
 
+function canUseIframeFlatten(): boolean {
+  try {
+    // Inside an MCP host sandbox iframe (often opaque origin and strict `frame-src 'none'`),
+    // appending a nested `<iframe srcdoc>` triggers CSP errors or yields an opaque document.
+    // Use `flattenViaShadow` directly there.
+    if (typeof window === "undefined") return false;
+    if (window.self !== window.top) return false;
+    if (window.origin === "null") return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function flattenHtmlDocument(html: string): Promise<Deck> {
-  const viaIframe = await flattenViaIframe(html).catch(() => null);
+  const viaIframe = canUseIframeFlatten() ? await flattenViaIframe(html).catch(() => null) : null;
   const deck = viaIframe ?? (await flattenViaShadow(html));
   prepareDeckFonts(deck);
   ensureFontStyles(deck.fontCss);

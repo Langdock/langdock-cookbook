@@ -1,8 +1,13 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import { SlideEditor } from "./editor.ts";
 import { getCustomFontUrls } from "./fonts.ts";
+import {
+  createInitialEditorDeck,
+  resolveHostedDeckFromToolResult,
+  saveHostedDeck,
+  type ToolResultLike,
+} from "./hosted-bridge.ts";
 import { deckSummary, fileSlug } from "./html.ts";
-import { sampleDeck } from "./sample.ts";
 import type { Deck } from "./types.ts";
 import { emptyDeck, emptySlide } from "./types.ts";
 
@@ -20,7 +25,11 @@ const standalone = window.self === window.top || location.search.includes("stand
 const serverBase = (window.__CANVAS_BASE__ || (standalone ? location.origin : "")).replace(/\/$/, "");
 // autoResize measures the document at max-content, which for a 100%-height
 // grid is meaningless; the app reports its own size per display mode below.
-const app = new App({ name: "HTML Canvas Editor", version: "1.0.0" }, {}, { autoResize: false });
+const app = new App(
+  { name: "HTML Canvas Editor", version: "1.0.0" },
+  { availableDisplayModes: ["inline", "pip", "fullscreen"] },
+  { autoResize: false },
+);
 for (const fontUrl of getCustomFontUrls()) {
   if (!document.querySelector(`link[href="${CSS.escape(fontUrl)}"]`)) {
     const link = document.createElement("link");
@@ -31,7 +40,56 @@ for (const fontUrl of getCustomFontUrls()) {
 }
 
 const appRoot = document.getElementById("app")!;
-const editor = new SlideEditor(appRoot, sampleDeck());
+const editor = new SlideEditor(appRoot, createInitialEditorDeck(standalone));
+
+const hostedLoadingEl = document.getElementById("hosted-loading") as HTMLElement | null;
+const hostedSpinnerEl = document.getElementById("hosted-loading-spinner") as HTMLElement | null;
+const hostedTitleEl = document.getElementById("hosted-loading-title") as HTMLElement | null;
+const hostedDetailEl = document.getElementById("hosted-loading-detail") as HTMLElement | null;
+const hostedStartBlankBtn = document.getElementById("hosted-start-blank-btn") as HTMLButtonElement | null;
+
+let hostedDeckLoaded = standalone;
+let pendingToolDeckId: string | null = null;
+let hostedWaitTimer: number | undefined;
+
+function showHostedOverlay(options: {
+  title: string;
+  detail: string;
+  spinning: boolean;
+  showStartBlank?: boolean;
+}) {
+  if (standalone || !hostedLoadingEl) return;
+  hostedLoadingEl.hidden = false;
+  if (hostedSpinnerEl) hostedSpinnerEl.hidden = !options.spinning;
+  if (hostedTitleEl) hostedTitleEl.textContent = options.title;
+  if (hostedDetailEl) hostedDetailEl.textContent = options.detail;
+  if (hostedStartBlankBtn) hostedStartBlankBtn.hidden = !options.showStartBlank;
+}
+
+function hideHostedOverlay() {
+  if (!hostedLoadingEl) return;
+  hostedLoadingEl.hidden = true;
+}
+
+if (!standalone) {
+  showHostedOverlay({
+    title: "Opening your page…",
+    detail: "Getting everything ready for you",
+    spinning: true,
+    showStartBlank: false,
+  });
+}
+
+hostedStartBlankBtn?.addEventListener("click", () => {
+  hostedDeckLoaded = true;
+  window.clearTimeout(hostedWaitTimer);
+  hostedWaitTimer = undefined;
+  hideHostedOverlay();
+  const blank = emptyDeck("Untitled page");
+  blank.mode = "free";
+  blank.slides = [emptySlide("Page 1")];
+  editor.setDeck(blank, "Blank page");
+});
 
 /**
  * Three hosted surfaces (MCP Apps display modes) plus the standalone page:
@@ -103,29 +161,6 @@ applyTheme();
 function setStatus(text: string) {
   editor.status = text;
   editor.render();
-}
-
-function deckFromToolResult(result: {
-  content?: Array<{ type: string; text?: string }>;
-  structuredContent?: unknown;
-}): Deck | null {
-  const structured = result.structuredContent as { deck?: Deck } | Deck | undefined;
-  if (structured && "slides" in structured) {
-    return structured as Deck;
-  }
-  if (structured && "deck" in structured && structured.deck) {
-    return structured.deck;
-  }
-  const text = result.content?.find((part) => part.type === "text")?.text;
-  if (!text) return null;
-  try {
-    const parsed = JSON.parse(text) as Deck | { deck?: Deck };
-    if ("slides" in parsed) return parsed;
-    if (parsed.deck) return parsed.deck;
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 /**
@@ -209,6 +244,10 @@ function recordDeckVersion(deck: Deck) {
 }
 
 function applyRemoteDeck(incoming: Deck) {
+  hostedDeckLoaded = true;
+  window.clearTimeout(hostedWaitTimer);
+  hostedWaitTimer = undefined;
+  hideHostedOverlay();
   recordDeckVersion(incoming);
   window.clearTimeout(autosave);
   autosave = undefined;
@@ -217,12 +256,23 @@ function applyRemoteDeck(incoming: Deck) {
   void syncModelContext(incoming);
 }
 
+async function fetchDeckById(deckId: string): Promise<Deck | null> {
+  if (!serverBase || !deckId) return null;
+  try {
+    const response = await fetch(`${serverBase}/api/decks/${encodeURIComponent(deckId)}`);
+    if (!response.ok) return null;
+    const deck = (await response.json()) as Deck;
+    return deck?.slides?.length ? deck : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchAndApplyIfNewer(deckId: string) {
   if (!serverBase || !deckId) return;
   try {
-    const response = await fetch(`${serverBase}/api/decks/${encodeURIComponent(deckId)}`);
-    if (!response.ok) return;
-    const remote = (await response.json()) as Deck;
+    const remote = await fetchDeckById(deckId);
+    if (!remote) return;
     const remoteRev = remote.revision ?? 1;
     const isNewer =
       remoteRev > lastSyncedRevision ||
@@ -241,8 +291,12 @@ async function fetchAndApplyIfNewer(deckId: string) {
 }
 
 function watchDeck(deck: Deck) {
-  recordDeckVersion(deck);
   const deckId = deck.id;
+  if (deckId && activeStreamId && deckId !== activeStreamId) {
+    lastSyncedRevision = 0;
+    lastSyncedUpdatedAt = "";
+  }
+  recordDeckVersion(deck);
   if (!deckId || !serverBase) return;
   if (activeStreamId === deckId && (eventSource || pollTimer !== undefined)) return;
 
@@ -269,6 +323,12 @@ function watchDeck(deck: Deck) {
     try {
       const es = new EventSource(`${serverBase}/api/decks/${encodeURIComponent(deckId)}/events`);
       eventSource = es;
+      es.onopen = () => {
+        if (pollTimer !== undefined) {
+          window.clearInterval(pollTimer);
+          pollTimer = undefined;
+        }
+      };
       es.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data) as {
@@ -333,7 +393,7 @@ async function createStandaloneDeck(body: Record<string, unknown>): Promise<Deck
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(`Could not create deck (${response.status})`);
+  if (!response.ok) throw new Error(`Could not create page (${response.status})`);
   return (await response.json()) as Deck;
 }
 
@@ -418,26 +478,21 @@ async function saveStandalone() {
 /**
  * Hosted save. Preferred path is a direct PUT to our server: the MCP route
  * goes through the host's API, and some MCP hosts reject tool inputs above 1 MB
- * ("Input too large"), which any deck with inline images exceeds. The
- * save_deck tool is only the fallback when we do not know our own URL.
- * Only the id is taken from the response: the editor keeps its own state.
+ * ("Input too large"), which any deck with inline images exceeds. If direct PUT
+ * fails (or we do not know our own URL), falls back to the `save_deck` MCP tool.
+ * Only the id/revision are taken from the response: the editor keeps its own state.
  */
 async function saveHosted() {
   const deck = deckForSave();
-  if (serverBase && deck.id) {
-    const saved = await putDeck(deck);
-    editor.adoptId(saved.id!);
-    watchDeck(saved);
-    void syncModelContext(saved);
-    return;
-  }
-  const result = await app.callServerTool({ name: "save_deck", arguments: { deck } });
-  if (result.isError) {
-    const text = result.content?.find((part) => part.type === "text");
-    throw new Error(text && "text" in text ? String(text.text) : "Save failed");
-  }
-  const saved = deckFromToolResult(result);
+  const { deck: saved } = await saveHostedDeck({
+    deck,
+    serverBase,
+    hostConnected,
+    putDeck,
+    callSaveTool: (d) => app.callServerTool({ name: "save_deck", arguments: { deck: d } }) as Promise<ToolResultLike>,
+  });
   if (saved?.id) {
+    recordDeckVersion(saved);
     editor.adoptId(saved.id);
     if (saved.revision) editor.deck.revision = saved.revision;
     watchDeck(saved);
@@ -459,17 +514,21 @@ async function save() {
 
 /** Reset is local: a blank deck under the same id, nothing else is touched. */
 async function reset() {
+  hostedDeckLoaded = true;
+  window.clearTimeout(hostedWaitTimer);
+  hostedWaitTimer = undefined;
+  hideHostedOverlay();
   const id = editor.getDeck().id;
-  const blank = emptyDeck("Untitled deck");
-  blank.slides = [emptySlide("Slide 1")];
+  const blank = emptyDeck("Untitled page");
+  blank.slides = [emptySlide("Page 1")];
   blank.id = id;
-  editor.setDeck(blank, "Blank deck");
+  editor.setDeck(blank, "Blank page");
   await save();
 }
 
 async function copyHtml() {
   await navigator.clipboard.writeText(editor.exportHtml());
-  editor.status = "HTML copied";
+  editor.status = "Copied";
 }
 
 function downloadFilename(): string {
@@ -497,7 +556,7 @@ async function snapshotUrl(): Promise<string> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(deckForSave()),
   });
-  if (!response.ok) throw new Error(`Snapshot failed (${response.status})`);
+  if (!response.ok) throw new Error("Couldn't prepare your download");
   const { url } = (await response.json()) as { url: string };
   return url;
 }
@@ -513,7 +572,7 @@ async function downloadHtml() {
       // still download the local deck
     }
     downloadBlob();
-    editor.status = "Downloaded HTML";
+    editor.status = "Downloaded";
     return;
   }
 
@@ -527,8 +586,8 @@ async function downloadHtml() {
   if (serverBase) {
     try {
       url = await snapshotUrl();
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Snapshot failed");
+    } catch {
+      setStatus("Couldn't prepare your download · ask the assistant for the file");
       return;
     }
   }
@@ -541,7 +600,7 @@ async function downloadHtml() {
   const { isError } = await app.openLink({ url });
   setStatus(
     isError
-      ? "Host blocked the download link · ask the chat for the file"
+      ? "Download was blocked here · ask the assistant for the file"
       : "Download opened in a new tab",
   );
 }
@@ -554,7 +613,7 @@ async function downloadPptx() {
   editor.status = "Building PowerPoint…";
   editor.render();
   if (!serverBase) {
-    setStatus("Cannot reach the editor server · ask the chat for the .pptx");
+    setStatus("Can't prepare PowerPoint right now · ask the assistant for the file");
     return;
   }
   void (standalone ? saveStandalone() : saveHosted()).catch(() => {
@@ -563,8 +622,8 @@ async function downloadPptx() {
   let url: string;
   try {
     url = `${await snapshotUrl()}.pptx`;
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : "Snapshot failed");
+  } catch {
+    setStatus("Couldn't prepare PowerPoint · ask the assistant for the file");
     return;
   }
   if (standalone) {
@@ -578,7 +637,11 @@ async function downloadPptx() {
     return;
   }
   const { isError } = await app.openLink({ url });
-  setStatus(isError ? "Host blocked the download link · ask the chat for the .pptx" : "PowerPoint opened in a new tab");
+  setStatus(
+    isError
+      ? "Download was blocked here · ask the assistant for the PowerPoint file"
+      : "PowerPoint opened in a new tab",
+  );
 }
 
 /**
@@ -589,7 +652,7 @@ async function downloadPdf() {
   editor.status = "Building PDF…";
   editor.render();
   if (!serverBase) {
-    setStatus("Cannot reach the editor server · ask the chat for the .pdf");
+    setStatus("Can't prepare PDF right now · ask the assistant for the file");
     return;
   }
   void (standalone ? saveStandalone() : saveHosted()).catch(() => {
@@ -598,8 +661,8 @@ async function downloadPdf() {
   let url: string;
   try {
     url = `${await snapshotUrl()}.pdf`;
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : "Snapshot failed");
+  } catch {
+    setStatus("Couldn't prepare PDF · ask the assistant for the file");
     return;
   }
   if (standalone) {
@@ -613,26 +676,30 @@ async function downloadPdf() {
     return;
   }
   const { isError } = await app.openLink({ url });
-  setStatus(isError ? "Host blocked the download link · ask the chat for the .pdf" : "PDF opened in a new tab");
+  setStatus(
+    isError
+      ? "Download was blocked here · ask the assistant for the PDF file"
+      : "PDF opened in a new tab",
+  );
 }
 
 document.getElementById("pptx-btn")!.addEventListener("click", () => {
-  void downloadPptx().catch((error) => setStatus(error instanceof Error ? error.message : "PowerPoint export failed"));
+  void downloadPptx().catch(() => setStatus("PowerPoint export failed"));
 });
 document.getElementById("pdf-btn")!.addEventListener("click", () => {
-  void downloadPdf().catch((error) => setStatus(error instanceof Error ? error.message : "PDF export failed"));
+  void downloadPdf().catch(() => setStatus("PDF export failed"));
 });
 document.getElementById("save-btn")!.addEventListener("click", () => {
-  void save().catch((error) => setStatus(error instanceof Error ? error.message : "Save failed"));
+  void save().catch(() => setStatus("Couldn't save changes"));
 });
 document.getElementById("reset-btn")!.addEventListener("click", () => {
-  void reset().catch((error) => setStatus(error instanceof Error ? error.message : "Reset failed"));
+  void reset().catch(() => setStatus("Couldn't clear page"));
 });
 document.getElementById("copy-btn")!.addEventListener("click", () => {
-  void copyHtml().catch((error) => setStatus(error instanceof Error ? error.message : "Copy failed"));
+  void copyHtml().catch(() => setStatus("Couldn't copy"));
 });
 document.getElementById("download-btn")!.addEventListener("click", () => {
-  void downloadHtml().catch((error) => setStatus(error instanceof Error ? error.message : "Download failed"));
+  void downloadHtml().catch(() => setStatus("Download failed"));
 });
 document.getElementById("play-btn")!.addEventListener("click", () => editor.playAnimations());
 document.getElementById("present-btn")!.addEventListener("click", () => editor.present());
@@ -669,6 +736,48 @@ editor.onPresentEnd = () => {
   });
 };
 
+function applyLoadedHostedDeck(deck: Deck, statusLabel = "Ready") {
+  hostedDeckLoaded = true;
+  window.clearTimeout(hostedWaitTimer);
+  hostedWaitTimer = undefined;
+  hideHostedOverlay();
+  editor.setDeck(deck, statusLabel);
+  watchDeck(deck);
+  void syncModelContext(deck);
+}
+
+async function handleToolResult(result: ToolResultLike) {
+  const outcome = await resolveHostedDeckFromToolResult({
+    result,
+    serverBase,
+    hostConnected,
+    fetchDeckById,
+    callReadCanvasTool: (deckId) =>
+      app.callServerTool({ name: "read_canvas", arguments: { deckId } }) as Promise<ToolResultLike>,
+  });
+  if (outcome.status === "loaded") {
+    applyLoadedHostedDeck(outcome.deck, "Ready");
+    return;
+  }
+  if (!hostedDeckLoaded) {
+    if (outcome.status === "error") {
+      showHostedOverlay({
+        title: "Couldn't open this page",
+        detail: "Ask the assistant to try again, or start with a blank page.",
+        spinning: false,
+        showStartBlank: true,
+      });
+    } else {
+      showHostedOverlay({
+        title: "No document arrived yet",
+        detail: "Ask the assistant to open your document again, or start with a blank page.",
+        spinning: false,
+        showStartBlank: true,
+      });
+    }
+  }
+}
+
 app.onhostcontextchanged = (context) => {
   if (context.displayMode) setMode(context.displayMode);
   if (context.theme) {
@@ -677,19 +786,50 @@ app.onhostcontextchanged = (context) => {
   }
 };
 
-app.ontoolresult = (result) => {
-  const deck = deckFromToolResult(result);
-  if (deck) {
-    editor.setDeck(deck, "Ready");
-    watchDeck(deck);
-    void syncModelContext(deck);
+function handleToolInputArgs(args: Record<string, unknown> | undefined) {
+  if (!args || hostedDeckLoaded) return;
+  if (typeof args.deckId === "string" && args.deckId.trim()) {
+    pendingToolDeckId = args.deckId.trim();
   }
+  if (typeof args.title === "string" && args.title.trim()) {
+    showHostedOverlay({
+      title: `Opening “${args.title.trim()}”…`,
+      detail: "Getting everything ready for you",
+      spinning: true,
+      showStartBlank: false,
+    });
+  }
+}
+
+app.ontoolinputpartial = (params) => {
+  handleToolInputArgs(params.arguments);
+};
+
+app.ontoolinput = (params) => {
+  handleToolInputArgs(params.arguments);
+};
+
+app.ontoolresult = (result) => {
+  void handleToolResult(result as ToolResultLike);
+};
+
+app.ontoolcancelled = () => {
+  if (hostedDeckLoaded) return;
+  window.clearTimeout(hostedWaitTimer);
+  hostedWaitTimer = undefined;
+  showHostedOverlay({
+    title: "Opening was cancelled",
+    detail: "Ask the assistant to open your document again, or start with a blank page.",
+    spinning: false,
+    showStartBlank: true,
+  });
 };
 
 // Autosave, debounced, so a closed tab or a "give me the file" in chat never
 // sees stale slides.
 let autosave: number | undefined;
 editor.onChange = () => {
+  if (!standalone && !hostedDeckLoaded) return;
   window.clearTimeout(autosave);
   autosave = window.setTimeout(() => {
     autosave = undefined;
@@ -705,7 +845,7 @@ async function start() {
     await loadStandalone();
     return;
   }
-  editor.status = "Waiting for host…";
+  editor.status = "Opening…";
   await app.connect();
   hostConnected = true;
   const context = app.getHostContext();
@@ -720,8 +860,38 @@ async function start() {
     width: window.innerWidth,
     height: mode === "inline" ? INLINE_HEIGHT : window.innerHeight,
   });
+
+  if (!hostedDeckLoaded) {
+    hostedWaitTimer = window.setTimeout(async () => {
+      hostedWaitTimer = undefined;
+      if (hostedDeckLoaded) return;
+      if (pendingToolDeckId) {
+        const fetched = await fetchDeckById(pendingToolDeckId);
+        if (fetched && !hostedDeckLoaded) {
+          applyLoadedHostedDeck(fetched, "Ready");
+          return;
+        }
+      }
+      if (!hostedDeckLoaded) {
+        showHostedOverlay({
+          title: "Still waiting for your page…",
+          detail: "If nothing appears, ask the assistant to open it again or start with a blank page.",
+          spinning: true,
+          showStartBlank: true,
+        });
+      }
+    }, 12_000);
+  }
 }
 
-void start().catch((error) => {
-  setStatus(error instanceof Error ? error.message : "Failed to start editor");
+void start().catch(() => {
+  if (!standalone && !hostedDeckLoaded) {
+    showHostedOverlay({
+      title: "Couldn't open the editor",
+      detail: "Try refreshing, or start with a blank page.",
+      spinning: false,
+      showStartBlank: true,
+    });
+  }
+  setStatus("Couldn't open the editor");
 });

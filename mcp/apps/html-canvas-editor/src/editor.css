@@ -2533,3 +2533,62 @@ button.btn:disabled {
     --props-w: calc(100vw - 20px);
   }
 }
+
+/* Hosted loading & empty-state overlay (never shows sample content while waiting) */
+.hosted-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: radial-gradient(circle at 50% 45%, var(--canvas-glow) 0%, var(--canvas) 75%);
+}
+.hosted-loading[hidden] {
+  display: none;
+}
+.hosted-loading-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 340px;
+  padding: 24px 28px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+.hosted-loading-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2.5px solid var(--line-strong);
+  border-top-color: var(--accent);
+  animation: hosted-spin 0.8s linear infinite;
+}
+.hosted-loading-spinner[hidden] {
+  display: none;
+}
+@keyframes hosted-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.hosted-loading-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.hosted-loading-detail {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.hosted-loading-action {
+  margin-top: 6px;
+}

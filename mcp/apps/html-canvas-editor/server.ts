@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 // zod v4 API: `.meta({ format: "file" })` marks file attachment inputs for MCP hosts.
 import { z } from "zod/v4";
-import { getCspResourceDomains, getCustomFontUrls, getExtraFontHosts } from "./src/fonts.ts";
+import { getAppCsp, getCustomFontUrls, getExtraFontHosts } from "./src/fonts.ts";
 import { deckToHtml, deckSummary, fileSlug, htmlToDeck } from "./src/html.ts";
 import { PDF_MIME, deckToPdf, htmlToPdf } from "./src/pdf.ts";
 import { PPTX_MIME, deckToPptx } from "./src/pptx.ts";
@@ -556,9 +556,7 @@ export function createServer(baseUrl = ""): McpServer {
       mimeType: RESOURCE_MIME_TYPE,
       _meta: {
         ui: {
-          csp: {
-            resourceDomains: getCspResourceDomains(baseUrl),
-          },
+          csp: getAppCsp(baseUrl),
         },
       },
     },
@@ -570,9 +568,7 @@ export function createServer(baseUrl = ""): McpServer {
           text: await readCanvasHtml(baseUrl),
           _meta: {
             ui: {
-              csp: {
-                resourceDomains: getCspResourceDomains(baseUrl),
-              },
+              csp: getAppCsp(baseUrl),
             },
           },
         },
