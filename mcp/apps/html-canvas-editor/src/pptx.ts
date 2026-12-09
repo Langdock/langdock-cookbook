@@ -93,14 +93,14 @@ ${deck.slides.map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" 
     "docProps/core.xml",
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-<dc:title>${esc(deck.title)}</dc:title><dc:creator>Langdock slide canvas</dc:creator>
+<dc:title>${esc(deck.title)}</dc:title><dc:creator>HTML Canvas Editor</dc:creator>
 <dcterms:created xsi:type="dcterms:W3CDTF">${now}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified>
 </cp:coreProperties>`,
   );
   zip.file(
     "docProps/app.xml",
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Langdock slide canvas</Application><Slides>${deck.slides.length}</Slides></Properties>`,
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>HTML Canvas Editor</Application><Slides>${deck.slides.length}</Slides></Properties>`,
   );
   zip.file(
     "ppt/presentation.xml",
@@ -764,10 +764,10 @@ const LAYOUT_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </p:sldLayout>`;
 
 const THEME_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<a:theme xmlns:a="${NS.a}" name="Langdock">
+<a:theme xmlns:a="${NS.a}" name="Canvas">
 <a:themeElements>
-<a:clrScheme name="Langdock"><a:dk1><a:srgbClr val="13141B"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1F2026"/></a:dk2><a:lt2><a:srgbClr val="F5F4F2"/></a:lt2><a:accent1><a:srgbClr val="4469FC"/></a:accent1><a:accent2><a:srgbClr val="6987FD"/></a:accent2><a:accent3><a:srgbClr val="898A8C"/></a:accent3><a:accent4><a:srgbClr val="EF4444"/></a:accent4><a:accent5><a:srgbClr val="2B2C32"/></a:accent5><a:accent6><a:srgbClr val="727376"/></a:accent6><a:hlink><a:srgbClr val="4469FC"/></a:hlink><a:folHlink><a:srgbClr val="6987FD"/></a:folHlink></a:clrScheme>
-<a:fontScheme name="Langdock"><a:majorFont><a:latin typeface="Inter"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Inter"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>
+<a:clrScheme name="Canvas"><a:dk1><a:srgbClr val="13141B"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1F2026"/></a:dk2><a:lt2><a:srgbClr val="F5F4F2"/></a:lt2><a:accent1><a:srgbClr val="4469FC"/></a:accent1><a:accent2><a:srgbClr val="6987FD"/></a:accent2><a:accent3><a:srgbClr val="898A8C"/></a:accent3><a:accent4><a:srgbClr val="EF4444"/></a:accent4><a:accent5><a:srgbClr val="2B2C32"/></a:accent5><a:accent6><a:srgbClr val="727376"/></a:accent6><a:hlink><a:srgbClr val="4469FC"/></a:hlink><a:folHlink><a:srgbClr val="6987FD"/></a:folHlink></a:clrScheme>
+<a:fontScheme name="Canvas"><a:majorFont><a:latin typeface="Inter"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Inter"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>
 <a:fmtScheme name="Office">
 <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>
 <a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>

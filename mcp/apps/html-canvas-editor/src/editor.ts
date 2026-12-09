@@ -8,6 +8,13 @@ import {
   resolveComponentBorder,
 } from "./color.ts";
 import { ensureFontStyles, flattenHtmlDocument, needsFlatten, prepareDeckFonts } from "./flatten.ts";
+import {
+  FONT_CATEGORIES,
+  FONT_OPTIONS,
+  collectDeckCustomFonts,
+  friendlyFontName,
+  resolveSelectedFontValue,
+} from "./fonts.ts";
 import { STEP_GAP_MS, animationValue, deckToHtml } from "./html.ts";
 import { isPptx, pptxToDeck } from "./pptx-import.ts";
 import { Presenter } from "./presenter.ts";
@@ -98,6 +105,18 @@ export class SlideEditor {
   layersOpen = false;
   /** Right inspector panel visibility (closed by default so it never covers the page). */
   propsOpen = false;
+  /** Explicitly pinned open by the user (Style button or context menu). */
+  private propsPinned = false;
+  /** Pointer is hovering over the floating right Style dock. */
+  private propsHovered = false;
+  /** Temporarily expanded by clicking an icon on the collapsed rail. */
+  private propsTempExpanded = false;
+  /** A text/number/select control inside #props currently holds focus. */
+  private propsInteracting = false;
+  /** Native OS color picker launched from inside #props is active. */
+  private colorPickerOpen = false;
+  private propsEnterTimer: number | null = null;
+  private propsLeaveTimer: number | null = null;
   /** Expanded accordion section ids in the right inspector (closed by default). */
   private openSections = new Set<string>();
   private history: Deck[] = [];
@@ -115,6 +134,7 @@ export class SlideEditor {
   wheelPans = true;
   private pendingImageId: string | null = null;
   private flattening = false;
+  private flattenGen = 0;
   /** Manual double-click tracking: re-rendering the slide between clicks
    *  swaps DOM nodes, so the browser's own dblclick never fires. */
   private lastClick: { id: string; at: number } | null = null;
@@ -210,25 +230,38 @@ export class SlideEditor {
   }
 
   private async flattenImported() {
+    this.flattenGen += 1;
     if (this.flattening || !needsFlatten(this.deck)) return;
     this.flattening = true;
     try {
-      const source = this.deck.rawHtml;
-      const flattened = source
-        ? await flattenHtmlDocument(source)
-        : await flattenHtmlDocument(deckToHtml(this.deck));
-      flattened.title = this.deck.title || flattened.title;
-      flattened.id = this.deck.id;
-      this.deck = flattened;
-      this.committed = snapshot(flattened);
-      this.history = [];
-      this.future = [];
-      this.status = "Imported slide is editable";
-      this.render();
-      this.onChange?.(this.committed);
-    } catch (error) {
-      this.status = error instanceof Error ? error.message : "Import failed";
-      this.renderStatus();
+      while (needsFlatten(this.deck)) {
+        const currentGen = this.flattenGen;
+        const targetDeck = snapshot(this.deck);
+        const source = targetDeck.rawHtml;
+        let flattened: Deck;
+        try {
+          flattened = source
+            ? await flattenHtmlDocument(source)
+            : await flattenHtmlDocument(deckToHtml(targetDeck));
+        } catch (error) {
+          if (this.flattenGen !== currentGen) continue;
+          this.status = error instanceof Error ? error.message : "Import failed";
+          this.renderStatus();
+          break;
+        }
+        if (this.flattenGen !== currentGen) continue;
+        flattened.title = targetDeck.title || flattened.title;
+        flattened.id = targetDeck.id;
+        if (targetDeck.mode) flattened.mode = targetDeck.mode;
+        if (targetDeck.revision !== undefined) flattened.revision = targetDeck.revision;
+        this.deck = flattened;
+        this.committed = snapshot(flattened);
+        this.history = [];
+        this.future = [];
+        this.status = "Imported slide is editable";
+        this.render();
+        this.onChange?.(this.committed);
+      }
     } finally {
       this.flattening = false;
     }
@@ -387,11 +420,11 @@ export class SlideEditor {
       this.refit();
     });
     this.root.querySelector("#inspector-toggle-btn")?.addEventListener("click", () => {
-      this.propsOpen = !this.propsOpen;
-      if (this.propsOpen && this.root.dataset.props === "hidden") {
-        this.root.dataset.props = "compact";
+      if (!this.propsOpen || !this.propsPinned) {
+        this.setPropsOpen(true, { pinned: true });
+      } else {
+        this.setPropsOpen(false);
       }
-      this.syncPanelsState();
     });
 
     const exportMenu = this.root.querySelector<HTMLDetailsElement>("#export-menu");
@@ -420,6 +453,7 @@ export class SlideEditor {
 
     this.el("add-slide").addEventListener("click", () => this.addSlide());
     this.bindFilmstrip();
+    this.bindPropsHover();
     this.el("delete-btn").addEventListener("click", () => this.removeSelected());
     this.el("front-btn").addEventListener("click", () => this.nudgeLayer(1));
     this.el("back-btn").addEventListener("click", () => this.nudgeLayer(-1));
@@ -1972,6 +2006,16 @@ export class SlideEditor {
       this.status = "Importing file…";
       this.renderStatus();
       const bytes = new Uint8Array(await file.arrayBuffer());
+      const isPdfMagic =
+        bytes.length >= 5 &&
+        bytes[0] === 0x25 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x44 &&
+        bytes[3] === 0x46 &&
+        bytes[4] === 0x2d;
+      if (isPdfMagic || /\.pdf$/i.test(file.name) || file.type === "application/pdf") {
+        throw new Error("PDF files cannot be imported into the canvas. Import an .html or .pptx file; export to PDF from Export > Download PDF.");
+      }
       if (isPptx(bytes, file.name, file.type)) {
         const imported = await pptxToDeck(bytes, file.name.replace(/\.pptx$/i, "") || "Imported presentation");
         imported.id = this.deck.id;
@@ -1994,10 +2038,30 @@ export class SlideEditor {
     }
   }
 
-  setPropsOpen(open: boolean) {
-    this.propsOpen = open;
-    if (open && this.root.dataset.props === "hidden") {
-      this.root.dataset.props = "compact";
+  setPropsOpen(open: boolean, options?: { pinned?: boolean }) {
+    if (this.propsEnterTimer !== null) {
+      window.clearTimeout(this.propsEnterTimer);
+      this.propsEnterTimer = null;
+    }
+    if (this.propsLeaveTimer !== null) {
+      window.clearTimeout(this.propsLeaveTimer);
+      this.propsLeaveTimer = null;
+    }
+    if (!open) {
+      this.propsOpen = false;
+      this.propsPinned = false;
+      this.propsTempExpanded = false;
+      this.propsHovered = false;
+      this.propsInteracting = false;
+      this.colorPickerOpen = false;
+    } else {
+      this.propsOpen = true;
+      if (options?.pinned !== undefined) {
+        this.propsPinned = options.pinned;
+      }
+      if (this.root.dataset.props === "hidden") {
+        this.root.dataset.props = "compact";
+      }
     }
     this.syncPanelsState();
   }
@@ -2269,13 +2333,260 @@ export class SlideEditor {
     this.commit("Removed table column");
   }
 
+  private isPropsExpanded(): boolean {
+    return (
+      this.propsOpen &&
+      (this.propsPinned ||
+        this.propsHovered ||
+        this.propsTempExpanded ||
+        this.propsInteracting ||
+        this.colorPickerOpen)
+    );
+  }
+
+  private syncPropsExpanded() {
+    const expanded = this.isPropsExpanded();
+    const props = this.root.querySelector<HTMLElement>("#props");
+    const wasExpanded = props?.dataset.expanded === "true";
+    this.root.dataset.propsExpanded = String(expanded);
+    if (props) {
+      props.dataset.expanded = String(expanded);
+      if (wasExpanded && !expanded) {
+        props.scrollTop = 0;
+      }
+    }
+  }
+
+  private refreshPropsInteracting() {
+    const props = this.root.querySelector<HTMLElement>("#props");
+    const active = document.activeElement;
+    this.propsInteracting = Boolean(
+      props && active && props.contains(active) && active.matches("input, textarea, select"),
+    );
+    this.syncPropsExpanded();
+  }
+
+  private updatePropsRailHeight() {
+    const props = this.root.querySelector<HTMLElement>("#props");
+    const rail = props?.querySelector<HTMLElement>(".props-rail-collapsed");
+    if (!props || !rail) return;
+    const h = rail.scrollHeight;
+    if (h > 0) {
+      props.style.setProperty("--props-rail-h", `${h + 2}px`);
+    }
+  }
+
+  private bindPropsHover() {
+    const props = this.el("props");
+
+    const scheduleEnter = () => {
+      if (this.drag || this.propsHovered) return;
+      if (this.propsLeaveTimer !== null) {
+        window.clearTimeout(this.propsLeaveTimer);
+        this.propsLeaveTimer = null;
+      }
+      if (this.propsEnterTimer !== null) return;
+      this.propsEnterTimer = window.setTimeout(() => {
+        this.propsEnterTimer = null;
+        if (!this.drag && this.propsOpen) {
+          this.propsHovered = true;
+          this.syncPropsExpanded();
+        }
+      }, 110);
+    };
+
+    props.addEventListener("pointerenter", (event) => {
+      if (event.pointerType === "touch") return;
+      scheduleEnter();
+    });
+
+    props.addEventListener("pointermove", (event) => {
+      if (event.pointerType === "touch") return;
+      if (!this.propsHovered && !this.drag) {
+        scheduleEnter();
+      }
+    });
+
+    props.addEventListener("pointerleave", (event) => {
+      if (event.pointerType === "touch") return;
+      if (this.propsEnterTimer !== null) {
+        window.clearTimeout(this.propsEnterTimer);
+        this.propsEnterTimer = null;
+      }
+      if (this.propsLeaveTimer !== null) {
+        window.clearTimeout(this.propsLeaveTimer);
+      }
+      this.propsLeaveTimer = window.setTimeout(() => {
+        this.propsLeaveTimer = null;
+        this.propsHovered = false;
+        this.propsTempExpanded = false;
+        this.syncPropsExpanded();
+      }, 160);
+    });
+
+    props.addEventListener("focusin", (event) => {
+      const target = event.target as Element | null;
+      if (target && target.matches("input, textarea, select")) {
+        this.propsInteracting = true;
+        this.syncPropsExpanded();
+      }
+    });
+
+    props.addEventListener("focusout", (event) => {
+      const next = event.relatedTarget as Element | null;
+      this.propsInteracting = Boolean(
+        next && props.contains(next) && next.matches("input, textarea, select"),
+      );
+      this.syncPropsExpanded();
+    });
+
+    props.addEventListener("click", (event) => {
+      const target = event.target as Element | null;
+      if (target instanceof HTMLInputElement && target.type === "color") {
+        this.colorPickerOpen = true;
+        this.syncPropsExpanded();
+      }
+    });
+
+    const handleColorClose = (event: Event) => {
+      const target = event.target as Element | null;
+      if (target instanceof HTMLInputElement && target.type === "color") {
+        this.colorPickerOpen = false;
+        if (document.activeElement === target) {
+          target.blur();
+        }
+        this.refreshPropsInteracting();
+      }
+    };
+    props.addEventListener("change", handleColorClose);
+    props.addEventListener("cancel", handleColorClose, true);
+
+    window.addEventListener("pointerdown", (event) => {
+      const target = event.target as Node | null;
+      if (target && props.contains(target)) return;
+      const toggleBtn = this.root.querySelector("#inspector-toggle-btn");
+      if (toggleBtn && target && toggleBtn.contains(target)) return;
+      let changed = false;
+      if (this.propsEnterTimer !== null) {
+        window.clearTimeout(this.propsEnterTimer);
+        this.propsEnterTimer = null;
+      }
+      if (this.colorPickerOpen) {
+        this.colorPickerOpen = false;
+        changed = true;
+      }
+      if (this.propsTempExpanded) {
+        this.propsTempExpanded = false;
+        changed = true;
+      }
+      if (this.propsHovered && (!target || !props.contains(target))) {
+        this.propsHovered = false;
+        changed = true;
+      }
+      if (changed) this.syncPropsExpanded();
+    });
+  }
+
+  private setPropsContent(railHtml: string, innerHtml: string) {
+    const props = this.el("props");
+    const prevScroll = props.scrollTop;
+    props.innerHTML = `
+      <div class="props-rail-collapsed" aria-label="Style shortcuts">${railHtml}</div>
+      <div class="props-inner">${innerHtml}</div>
+    `;
+    if (this.isPropsExpanded()) {
+      props.scrollTop = prevScroll;
+    } else {
+      props.scrollTop = 0;
+    }
+    this.bindRailShortcuts();
+    this.updatePropsRailHeight();
+  }
+
+  private bindRailShortcuts() {
+    const props = this.el("props");
+
+    const expandNow = () => {
+      if (this.propsEnterTimer !== null) {
+        window.clearTimeout(this.propsEnterTimer);
+        this.propsEnterTimer = null;
+      }
+      if (this.propsLeaveTimer !== null) {
+        window.clearTimeout(this.propsLeaveTimer);
+        this.propsLeaveTimer = null;
+      }
+      this.propsTempExpanded = true;
+      this.syncPropsExpanded();
+    };
+
+    props.querySelectorAll<HTMLButtonElement>("[data-rail-expand]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        expandNow();
+      });
+    });
+
+    props.querySelectorAll<HTMLButtonElement>("[data-rail-section]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const sec = btn.dataset.railSection;
+        expandNow();
+        if (!sec) return;
+        this.openSections.add(sec);
+        const details = props.querySelector<HTMLDetailsElement>(
+          `details.prop-accordion[data-section="${sec}"]`,
+        );
+        if (details) {
+          details.open = true;
+          window.requestAnimationFrame(() => {
+            details.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          });
+        }
+      });
+    });
+
+    props.querySelectorAll<HTMLButtonElement>("[data-rail-color]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const sec = btn.dataset.railColorSection;
+        const targetId = btn.dataset.railColor;
+        expandNow();
+        if (sec) {
+          this.openSections.add(sec);
+          const details = props.querySelector<HTMLDetailsElement>(
+            `details.prop-accordion[data-section="${sec}"]`,
+          );
+          if (details) details.open = true;
+        }
+        if (targetId) {
+          const targetEl = props.querySelector<HTMLElement>(`#${targetId}`);
+          const container = targetEl?.closest<HTMLElement>(".quick-color-chip, .color-control") ?? targetEl;
+          if (container) {
+            window.requestAnimationFrame(() => {
+              container.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            });
+          }
+        }
+      });
+    });
+
+    props.querySelector<HTMLButtonElement>("#rail-del")?.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.removeSelected();
+    });
+  }
+
   private syncPanelsState() {
     this.root.dataset.layersOpen = String(this.layersOpen);
     this.root.dataset.propsOpen = String(this.propsOpen);
     const layersBtn = this.root.querySelector<HTMLButtonElement>("#layers-toggle-btn");
     if (layersBtn) layersBtn.setAttribute("aria-pressed", String(this.layersOpen));
     const propsBtn = this.root.querySelector<HTMLButtonElement>("#inspector-toggle-btn");
-    if (propsBtn) propsBtn.setAttribute("aria-pressed", String(this.propsOpen));
+    if (propsBtn) propsBtn.setAttribute("aria-pressed", String(this.propsOpen && this.propsPinned));
+    this.syncPropsExpanded();
+    if (this.propsOpen) {
+      this.updatePropsRailHeight();
+    }
     const showFilmstrip = this.deck.mode === "slide" || this.deck.slides.length > 1;
     const prevFilmstrip = this.root.dataset.filmstrip;
     this.root.dataset.filmstrip = String(showFilmstrip);
@@ -2715,7 +3026,7 @@ export class SlideEditor {
       entries.push({
         label: "Style…",
         action: () => {
-          this.setPropsOpen(true);
+          this.setPropsOpen(true, { pinned: true });
           this.renderProps();
         },
       });
@@ -2803,8 +3114,7 @@ export class SlideEditor {
           label: "Page settings…",
           action: () => {
             this.selectedIds = [];
-            this.propsOpen = true;
-            this.syncPanelsState();
+            this.setPropsOpen(true, { pinned: true });
             this.renderProps();
           },
         },
@@ -2916,7 +3226,12 @@ export class SlideEditor {
     const selected = this.selected();
     if (props.contains(document.activeElement) && document.activeElement?.matches("input, textarea, select")) {
       // Keep the focused field alive; just refresh the other values in place.
-      if (selected) this.syncPropValues(selected);
+      if (selected) {
+        this.syncPropValues(selected);
+      } else {
+        const bgDot = props.querySelector<HTMLElement>('[data-rail-swatch="slide-bg"]');
+        if (bgDot) bgDot.style.background = cssColorToHex(this.current().background);
+      }
       return;
     }
 
@@ -2938,8 +3253,21 @@ export class SlideEditor {
             ? "Slide canvas"
             : "Page canvas";
 
-      props.innerHTML = `
-        <div class="essentials-card">
+      const pageBgHex = cssColorToHex(slide.background);
+      const pageRailHtml = `
+        <button class="rail-type-badge" type="button" data-rail-expand title="${escape(pageHeading)}" aria-label="${escape(pageHeading)}">${SECTION_ICONS.page}</button>
+        <span class="rail-sep" aria-hidden="true"></span>
+        <button class="rail-swatch-btn" type="button" data-rail-color="slide-bg" title="Background color" aria-label="Background color">
+          <span class="rail-swatch-dot" data-rail-swatch="slide-bg" style="background:${pageBgHex}"></span>
+        </button>
+        <button class="rail-icon-btn" type="button" data-rail-section="page-layout" title="Page Layout & Size" aria-label="Page Layout & Size">${SECTION_ICONS.layout}</button>
+        <button class="rail-icon-btn" type="button" data-rail-section="page-insert" title="Add to Page" aria-label="Add to Page">${SECTION_ICONS.add}</button>
+      `;
+
+      this.setPropsContent(
+        pageRailHtml,
+        `
+        <div class="essentials-card props-selected-card">
           <div class="essentials-head">
             <div class="essentials-title">
               <span class="essentials-icon">${SECTION_ICONS.page}</span>
@@ -3025,13 +3353,13 @@ export class SlideEditor {
         )}
 
         <p class="empty-props">Click any item on the page to edit it, or double-click text to type directly.</p>
-      `;
+      `,
+      );
 
       this.bindAccordions();
 
       props.querySelector("#props-close-btn")?.addEventListener("click", () => {
-        this.propsOpen = false;
-        this.syncPanelsState();
+        this.setPropsOpen(false);
       });
       props.querySelector("#page-quick-fit")?.addEventListener("click", () => {
         this.userZoomed = false;
@@ -3130,7 +3458,7 @@ export class SlideEditor {
         <div class="essentials-card table-props-card">
           <div class="essentials-head">
             <div class="essentials-title">
-              <span class="essentials-icon">${SECTION_ICONS.layout}</span>
+              <span class="essentials-icon">${SECTION_ICONS.table}</span>
               <strong>Table</strong>
               <span class="table-summary-badge">${activeTableInfo.rows.length} × ${activeTableInfo.cols.length}</span>
             </div>
@@ -3165,23 +3493,49 @@ export class SlideEditor {
       const bgHex = bgNone ? "#ffffff" : cssColorToHex(firstBg);
       const activeCell = activeTableInfo && isTextual(selected) ? selected : null;
 
-      props.innerHTML = `
-        <div class="essentials-card">
+      const multiBadgeIcon = activeTableInfo ? SECTION_ICONS.table : SECTION_ICONS.layers;
+      const multiBadgeLabel = activeTableInfo ? "Table" : `${group.length} items`;
+      const multiRailHtml = `
+        <button class="rail-type-badge" type="button" data-rail-expand title="${escape(multiBadgeLabel)}" aria-label="${escape(multiBadgeLabel)}">${multiBadgeIcon}</button>
+        <span class="rail-sep" aria-hidden="true"></span>
+        ${
+          anyTextual
+            ? `<button class="rail-swatch-btn" type="button" data-rail-color="group-quick-color" title="Text color" aria-label="Text color">
+                <span class="rail-text-color-icon">
+                  <span class="rail-text-color-letter">A</span>
+                  <span class="rail-text-color-bar" data-rail-swatch="text" style="background:${textHex}"></span>
+                </span>
+              </button>`
+            : ""
+        }
+        <button class="rail-swatch-btn" type="button" data-rail-color="group-quick-bg" title="Fill color" aria-label="Fill color">
+          <span class="rail-swatch-dot ${bgNone ? "none" : ""}" data-rail-swatch="bg" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
+        </button>
+        <span class="rail-sep" aria-hidden="true"></span>
+        ${
+          activeCell
+            ? `<button class="rail-icon-btn" type="button" data-rail-section="table-cell" title="Selected cell" aria-label="Selected cell">
+                <span class="rail-aa">Aa</span>
+              </button>`
+            : ""
+        }
+        <button class="rail-icon-btn" type="button" data-rail-section="group-colors" title="Colors & Background" aria-label="Colors & Background">${SECTION_ICONS.colors}</button>
+        <button class="rail-icon-btn" type="button" data-rail-section="group-layout" title="Arrange & Position" aria-label="Arrange & Position">${SECTION_ICONS.layout}</button>
+        <span class="rail-sep" aria-hidden="true"></span>
+        <button class="rail-icon-btn danger" id="rail-del" type="button" title="Delete" aria-label="Delete">${SECTION_ICONS.trash}</button>
+      `;
+
+      this.setPropsContent(
+        multiRailHtml,
+        `
+        <div class="essentials-card props-selected-card ${activeTableInfo ? "table-props-card" : ""}">
           <div class="essentials-head">
             <div class="essentials-title">
-              <span class="essentials-icon">${SECTION_ICONS.layers}</span>
-              <strong>${group.length} items selected</strong>
+              <span class="essentials-icon">${multiBadgeIcon}</span>
+              <strong>${activeTableInfo ? "Table" : `${group.length} items`}</strong>
+              ${activeTableInfo ? `<span class="table-summary-badge">${activeTableInfo.rows.length} × ${activeTableInfo.cols.length}</span>` : ""}
             </div>
             <div class="quick-actions">
-              <button class="quick-icon-btn" id="group-forward" type="button" title="Bring forward" aria-label="Bring forward">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
-              </button>
-              <button class="quick-icon-btn" id="group-backward" type="button" title="Send backward" aria-label="Send backward">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
-              </button>
-              <button class="quick-icon-btn" id="group-dup" type="button" title="Duplicate" aria-label="Duplicate">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
-              </button>
               <button class="quick-icon-btn danger" id="group-del" type="button" title="Delete" aria-label="Delete">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M9 7V5h6v2M8 7l1 12h6l1-12" /></svg>
               </button>
@@ -3190,64 +3544,79 @@ export class SlideEditor {
               </button>
             </div>
           </div>
-          <div class="quick-bar">
-            ${
-              anyTextual
-                ? `<label class="quick-color-chip" title="Text color">
-                    <span class="quick-color-dot" style="background:${textHex}"></span>
-                    <span>Text</span>
-                    <input id="group-quick-color" type="color" value="${textHex}" />
-                  </label>
-                  <div class="quick-stepper" title="Scale text size">
-                    <button id="group-size-down" type="button" aria-label="Smaller text">A−</button>
-                    <button id="group-size-up" type="button" aria-label="Larger text">A+</button>
-                  </div>`
-                : ""
-            }
-            <label class="quick-color-chip" title="Fill color">
-              <span class="quick-color-dot ${bgNone ? "none" : ""}" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
-              <span>Fill</span>
-              <input id="group-quick-bg" type="color" value="${bgHex}" />
-            </label>
+          ${
+            activeTableInfo
+              ? `
+          <div class="preset-grid-2">
+            <button type="button" id="table-add-row">+ Add row</button>
+            <button type="button" id="table-remove-row" ${activeTableInfo.rows.length <= 1 ? "disabled" : ""}>− Remove row</button>
+            <button type="button" id="table-add-col">+ Add column</button>
+            <button type="button" id="table-remove-col" ${activeTableInfo.cols.length <= 1 ? "disabled" : ""}>− Remove column</button>
+          </div>`
+              : ""
+          }
+          <div class="quick-bar props-quick-bar">
+            <div class="quick-row props-quick-row ${anyTextual ? "quick-row-minimal" : "quick-row-colors single"}">
+              ${
+                anyTextual
+                  ? `<label class="quick-color-chip" title="Text color">
+                      <span class="quick-color-dot" style="background:${textHex}"></span>
+                      <span>Text</span>
+                      <input id="group-quick-color" type="color" value="${textHex}" />
+                    </label>`
+                  : ""
+              }
+              <label class="quick-color-chip" title="Fill color">
+                <span class="quick-color-dot ${bgNone ? "none" : ""}" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
+                <span>Fill</span>
+                <input id="group-quick-bg" type="color" value="${bgHex}" />
+              </label>
+              ${
+                anyTextual
+                  ? `<div class="quick-stepper" title="Scale text size">
+                      <button id="group-size-down" type="button" aria-label="Smaller text">A−</button>
+                      <span>Size</span>
+                      <button id="group-size-up" type="button" aria-label="Larger text">A+</button>
+                    </div>`
+                  : ""
+              }
+            </div>
           </div>
         </div>
-
-        ${tableCardMarkup}
 
         ${
           activeCell
-            ? `
-        <div class="essentials-card">
-          <div class="essentials-head">
-            <div class="essentials-title">
-              <span class="essentials-icon">${SECTION_ICONS.text}</span>
-              <strong>Selected Cell (${escape(activeCell.name || "Cell")})</strong>
-            </div>
-          </div>
-          <div class="field">
-            <label>Cell text</label>
-            <textarea id="prop-text" rows="2">${escape(activeCell.text ?? "")}</textarea>
-          </div>
-          <div class="quick-bar">
-            <label class="quick-color-chip" title="Cell text color">
-              <span class="quick-color-dot" style="background:${cssColorToHex(activeCell.color ?? "#111827")}"></span>
-              <span>Cell text</span>
-              <input id="cell-text-color" type="color" value="${cssColorToHex(activeCell.color ?? "#111827")}" />
-            </label>
-            <label class="quick-color-chip" title="Cell background">
-              <span class="quick-color-dot ${isTransparent(activeCell.background) ? "none" : ""}" ${isTransparent(activeCell.background) ? "" : `style="background:${cssColorToHex(activeCell.background ?? "#ffffff")}"`}></span>
-              <span>Cell fill</span>
-              <input id="cell-bg-color" type="color" value="${isTransparent(activeCell.background) ? "#ffffff" : cssColorToHex(activeCell.background ?? "#ffffff")}" />
-            </label>
-            <div class="quick-toggles">
-              <button class="quick-toggle" id="cell-bold" type="button" data-active="${(activeCell.fontWeight ?? 400) >= 600}" title="Bold"><strong>B</strong></button>
-              <button class="quick-toggle" id="cell-align-left" type="button" data-active="${(activeCell.textAlign ?? "left") === "left"}" title="Align left" style="width:auto;padding:0 6px;font-size:11px">Left</button>
-              <button class="quick-toggle" id="cell-align-center" type="button" data-active="${activeCell.textAlign === "center"}" title="Align center" style="width:auto;padding:0 6px;font-size:11px">Center</button>
-              <button class="quick-toggle" id="cell-align-right" type="button" data-active="${activeCell.textAlign === "right"}" title="Align right" style="width:auto;padding:0 6px;font-size:11px">Right</button>
-            </div>
-          </div>
-        </div>
-        `
+            ? this.accordionHtml(
+                "table-cell",
+                `Selected Cell (${escape(activeCell.name || "Cell")})`,
+                SECTION_ICONS.text,
+                `
+                  <div class="field">
+                    <label>Cell text</label>
+                    <textarea id="prop-text" rows="2">${escape(activeCell.text ?? "")}</textarea>
+                  </div>
+                  <div class="quick-row props-quick-row quick-row-colors">
+                    <label class="quick-color-chip" title="Cell text color">
+                      <span class="quick-color-dot" style="background:${cssColorToHex(activeCell.color ?? "#111827")}"></span>
+                      <span>Cell text</span>
+                      <input id="cell-text-color" type="color" value="${cssColorToHex(activeCell.color ?? "#111827")}" />
+                    </label>
+                    <label class="quick-color-chip" title="Cell background">
+                      <span class="quick-color-dot ${isTransparent(activeCell.background) ? "none" : ""}" ${isTransparent(activeCell.background) ? "" : `style="background:${cssColorToHex(activeCell.background ?? "#ffffff")}"`}></span>
+                      <span>Cell fill</span>
+                      <input id="cell-bg-color" type="color" value="${isTransparent(activeCell.background) ? "#ffffff" : cssColorToHex(activeCell.background ?? "#ffffff")}" />
+                    </label>
+                  </div>
+                  <div class="quick-row props-quick-row quick-row-type">
+                    <button class="quick-toggle" id="cell-bold" type="button" data-active="${(activeCell.fontWeight ?? 400) >= 600}" title="Bold"><strong>B</strong></button>
+                    <div class="quick-toggles-grid-3">
+                      <button class="quick-toggle quick-pill-btn" id="cell-align-left" type="button" data-active="${(activeCell.textAlign ?? "left") === "left"}" title="Align left">Left</button>
+                      <button class="quick-toggle quick-pill-btn" id="cell-align-center" type="button" data-active="${activeCell.textAlign === "center"}" title="Align center">Center</button>
+                      <button class="quick-toggle quick-pill-btn" id="cell-align-right" type="button" data-active="${activeCell.textAlign === "right"}" title="Align right">Right</button>
+                    </div>
+                  </div>
+                `,
+              )
             : ""
         }
 
@@ -3279,9 +3648,17 @@ export class SlideEditor {
 
         ${this.accordionHtml(
           "group-layout",
-          "Order & Position",
+          "Arrange & Position",
           SECTION_ICONS.layout,
           `
+            <div class="field">
+              <label>Quick actions</label>
+              <div class="preset-grid-2">
+                <button id="group-dup" type="button">Duplicate</button>
+                <button id="group-steps" type="button">Appear one by one</button>
+              </div>
+              ${group.some((c) => c.animation) ? `<button class="btn wide" id="group-anim-clear" type="button">Remove animations</button>` : ""}
+            </div>
             <div class="field">
               <label>Order on page</label>
               <div class="preset-grid-2">
@@ -3297,18 +3674,8 @@ export class SlideEditor {
             </div>
           `,
         )}
-
-        ${this.accordionHtml(
-          "group-anim",
-          "Entrance Animation",
-          SECTION_ICONS.sparkle,
-          `
-            <button class="btn wide" id="group-steps" type="button">Appear one by one</button>
-            ${group.some((c) => c.animation) ? `<button class="btn wide" id="group-anim-clear" type="button">Remove animations</button>` : ""}
-            <p class="hint">One click each, top to bottom and left to right.</p>
-          `,
-        )}
-      `;
+      `,
+      );
 
       this.bindAccordions();
 
@@ -3382,8 +3749,7 @@ export class SlideEditor {
         this.mutateAll((c) => translateComponentPatch(c, 0, dy), "Moved");
       });
       props.querySelector("#props-close-btn")?.addEventListener("click", () => {
-        this.propsOpen = false;
-        this.syncPanelsState();
+        this.setPropsOpen(false);
       });
       bindTableCardButtons();
       if (activeCell) {
@@ -3439,8 +3805,12 @@ export class SlideEditor {
     const isUnderlined = currentDecorations.has("underline");
     const isStruck = currentDecorations.has("line-through");
     const currentFont = selected.fontFamily ?? "";
-    const hasCustomFont =
-      Boolean(currentFont) && !FONT_OPTIONS.some((option) => option.value === currentFont);
+    const customFonts = collectDeckCustomFonts(this.deck);
+    const selectedFontValue = resolveSelectedFontValue(currentFont, customFonts);
+    const isUnlistedFont =
+      Boolean(currentFont) &&
+      !FONT_OPTIONS.some((option) => option.value === selectedFontValue) &&
+      !customFonts.some((option) => option.value === selectedFontValue);
     const opacityPct = Math.round((selected.opacity ?? 1) * 100);
     const currentRadius = Math.round(selected.borderRadius ?? 0);
     const currentPadding = Math.round(selected.padding ?? 0);
@@ -3453,24 +3823,65 @@ export class SlideEditor {
     const bgHex = bgNone ? "#ffffff" : cssColorToHex(selected.background ?? "#ffffff");
     const typeIcon = TYPE_ICONS[selected.type] ?? TYPE_ICONS.container;
     const textual = Boolean(isTextual(selected));
+    const arrowStrokeHex = cssColorToHex(selected.strokeColor ?? "#4469fc");
+    const singleBadgeIcon = activeTableInfo ? SECTION_ICONS.table : typeIcon;
+    const singleBadgeLabel = activeTableInfo ? "Table" : (TYPE_LABELS[selected.type] ?? "Item");
+    const singleRailHtml = `
+      <button class="rail-type-badge" type="button" data-rail-expand title="${escape(singleBadgeLabel)}" aria-label="${escape(singleBadgeLabel)}">${singleBadgeIcon}</button>
+      <span class="rail-sep" aria-hidden="true"></span>
+      ${
+        selected.type === "arrow"
+          ? `<button class="rail-swatch-btn" type="button" data-rail-color="quick-arrow-color" title="Line color" aria-label="Line color">
+              <span class="rail-swatch-dot" data-rail-swatch="stroke" style="background:${arrowStrokeHex}"></span>
+            </button>`
+          : textual
+            ? `<button class="rail-swatch-btn" type="button" data-rail-color="quick-text-color" title="Text color" aria-label="Text color">
+                <span class="rail-text-color-icon">
+                  <span class="rail-text-color-letter">A</span>
+                  <span class="rail-text-color-bar" data-rail-swatch="text" style="background:${textHex}"></span>
+                </span>
+              </button>
+              <button class="rail-swatch-btn" type="button" data-rail-color="quick-bg-color" title="Fill color" aria-label="Fill color">
+                <span class="rail-swatch-dot ${bgNone ? "none" : ""}" data-rail-swatch="bg" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
+              </button>`
+            : `<button class="rail-swatch-btn" type="button" data-rail-color="quick-bg-color" title="Fill color" aria-label="Fill color">
+                <span class="rail-swatch-dot ${bgNone ? "none" : ""}" data-rail-swatch="bg" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
+              </button>`
+      }
+      <span class="rail-sep" aria-hidden="true"></span>
+      ${
+        selected.type === "arrow"
+          ? `<button class="rail-icon-btn" type="button" data-rail-section="arrow-style" title="Arrow & Connector" aria-label="Arrow & Connector">${TYPE_ICONS.arrow}</button>`
+          : ""
+      }
+      ${
+        textual
+          ? `<button class="rail-icon-btn" type="button" data-rail-section="text" title="${selected.type === "arrow" ? "Label Text & Font" : "Text & Font"}" aria-label="${selected.type === "arrow" ? "Label Text & Font" : "Text & Font"}">
+              <span class="rail-aa">Aa</span>
+            </button>`
+          : ""
+      }
+      ${
+        selected.type === "image"
+          ? `<button class="rail-icon-btn" type="button" data-rail-section="picture" title="Picture Settings" aria-label="Picture Settings">${TYPE_ICONS.image}</button>`
+          : ""
+      }
+      <button class="rail-icon-btn" type="button" data-rail-section="border" title="Appearance & Border" aria-label="Appearance & Border">${SECTION_ICONS.colors}</button>
+      <button class="rail-icon-btn" type="button" data-rail-section="layout" title="Arrange & Size" aria-label="Arrange & Size">${SECTION_ICONS.layout}</button>
+      <span class="rail-sep" aria-hidden="true"></span>
+      <button class="rail-icon-btn danger" id="rail-del" type="button" title="Delete" aria-label="Delete">${SECTION_ICONS.trash}</button>
+    `;
 
-    props.innerHTML = `
-      <div class="essentials-card">
+    this.setPropsContent(
+      singleRailHtml,
+      `
+      <div class="essentials-card props-selected-card">
         <div class="essentials-head">
           <div class="essentials-title">
             <span class="essentials-icon">${typeIcon}</span>
             <strong>${escape(TYPE_LABELS[selected.type] ?? "Item")}</strong>
           </div>
           <div class="quick-actions">
-            <button class="quick-icon-btn" id="prop-forward" type="button" title="Bring forward" aria-label="Bring forward">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
-            </button>
-            <button class="quick-icon-btn" id="prop-backward" type="button" title="Send backward" aria-label="Send backward">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
-            </button>
-            <button class="quick-icon-btn" id="prop-dup" type="button" title="Duplicate" aria-label="Duplicate">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
-            </button>
             <button class="quick-icon-btn danger" id="prop-del" type="button" title="Delete" aria-label="Delete">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M9 7V5h6v2M8 7l1 12h6l1-12" /></svg>
             </button>
@@ -3480,67 +3891,63 @@ export class SlideEditor {
           </div>
         </div>
 
-        <div class="quick-bar">
+        <div class="quick-bar props-quick-bar">
           ${
             selected.type === "arrow"
               ? `
-            <label class="quick-color-chip" title="Arrow color">
-              <span class="quick-color-dot" style="background:${cssColorToHex(selected.strokeColor ?? "#4469fc")}"></span>
-              <span>Line</span>
-              <input id="quick-arrow-color" type="color" value="${cssColorToHex(selected.strokeColor ?? "#4469fc")}" />
-            </label>
-            <div class="quick-toggles">
-              <button class="quick-toggle" type="button" data-quick-arrow-style="straight" data-active="${(selected.arrowStyle ?? "straight") === "straight"}" title="Straight arrow" style="width:auto;padding:0 7px;font-size:11px">Straight</button>
-              <button class="quick-toggle" type="button" data-quick-arrow-style="curved" data-active="${selected.arrowStyle === "curved"}" title="Curved arrow" style="width:auto;padding:0 7px;font-size:11px">Curved</button>
-              <button class="quick-toggle" type="button" data-quick-arrow-style="elbow" data-active="${selected.arrowStyle === "elbow"}" title="Corner connector" style="width:auto;padding:0 7px;font-size:11px">Corner</button>
-            </div>
-            <div class="quick-toggles">
-              <button class="quick-toggle" type="button" data-quick-arrow-heads="end" data-active="${(selected.arrowHeads ?? "end") === "end"}" title="One-way arrow" style="width:auto;padding:0 7px;font-size:11px">→</button>
-              <button class="quick-toggle" type="button" data-quick-arrow-heads="both" data-active="${selected.arrowHeads === "both"}" title="Two-way arrow" style="width:auto;padding:0 7px;font-size:11px">↔</button>
+            <div class="quick-row props-quick-row quick-row-arrow-minimal">
+              <label class="quick-color-chip" title="Arrow color">
+                <span class="quick-color-dot" style="background:${cssColorToHex(selected.strokeColor ?? "#4469fc")}"></span>
+                <span>Line</span>
+                <input id="quick-arrow-color" type="color" value="${cssColorToHex(selected.strokeColor ?? "#4469fc")}" />
+              </label>
+              <div class="quick-toggles">
+                <button class="quick-toggle quick-pill-btn" type="button" data-quick-arrow-style="straight" data-active="${(selected.arrowStyle ?? "straight") === "straight"}" title="Straight arrow">Straight</button>
+                <button class="quick-toggle quick-pill-btn" type="button" data-quick-arrow-style="curved" data-active="${selected.arrowStyle === "curved"}" title="Curved arrow">Curved</button>
+                <button class="quick-toggle quick-pill-btn" type="button" data-quick-arrow-style="elbow" data-active="${selected.arrowStyle === "elbow"}" title="Corner connector">Corner</button>
+              </div>
             </div>
           `
               : textual
                 ? `
-            <label class="quick-color-chip" title="Text color">
-              <span class="quick-color-dot" style="background:${textHex}"></span>
-              <span>Text</span>
-              <input id="quick-text-color" type="color" value="${textHex}" />
-            </label>
-            <label class="quick-color-chip" title="Fill color">
-              <span class="quick-color-dot ${bgNone ? "none" : ""}" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
-              <span>Fill</span>
-              <input id="quick-bg-color" type="color" value="${bgHex}" />
-            </label>
-            <div class="quick-stepper" title="Text size">
-              <button id="quick-size-down" type="button" aria-label="Smaller text">A−</button>
-              <span id="quick-size-val">${currentSize}</span>
-              <button id="quick-size-up" type="button" aria-label="Larger text">A+</button>
-            </div>
-            <div class="quick-toggles">
-              <button class="quick-toggle" id="quick-bold" type="button" data-active="${isBold}" title="Bold"><strong>B</strong></button>
-              <button class="quick-toggle" id="quick-italic" type="button" data-active="${isItalic}" title="Italic"><em>I</em></button>
+            <div class="quick-row props-quick-row quick-row-minimal">
+              <label class="quick-color-chip" title="Text color">
+                <span class="quick-color-dot" style="background:${textHex}"></span>
+                <span>Text</span>
+                <input id="quick-text-color" type="color" value="${textHex}" />
+              </label>
+              <label class="quick-color-chip" title="Fill color">
+                <span class="quick-color-dot ${bgNone ? "none" : ""}" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
+                <span>Fill</span>
+                <input id="quick-bg-color" type="color" value="${bgHex}" />
+              </label>
+              <div class="quick-stepper" title="Text size">
+                <button id="quick-size-down" type="button" aria-label="Smaller text">A−</button>
+                <span id="quick-size-val">${currentSize}</span>
+                <button id="quick-size-up" type="button" aria-label="Larger text">A+</button>
+              </div>
             </div>
           `
               : selected.type === "image"
                 ? `
-            <button class="btn sm" id="prop-file-quick" type="button" style="flex:1">Change picture…</button>
-            <label class="quick-color-chip" title="Backdrop color">
-              <span class="quick-color-dot ${bgNone ? "none" : ""}" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
-              <span>Fill</span>
-              <input id="quick-bg-color" type="color" value="${bgHex}" />
-            </label>
+            <div class="quick-row props-quick-row quick-row-image">
+              <button class="btn sm" id="prop-file-quick" type="button">Change picture…</button>
+              <label class="quick-color-chip" title="Backdrop color">
+                <span class="quick-color-dot ${bgNone ? "none" : ""}" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
+                <span>Fill</span>
+                <input id="quick-bg-color" type="color" value="${bgHex}" />
+              </label>
+            </div>
           `
                 : `
-            <label class="quick-color-chip" title="Fill color">
-              <span class="quick-color-dot ${bgNone ? "none" : ""}" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
-              <span>Fill</span>
-              <input id="quick-bg-color" type="color" value="${bgHex}" />
-            </label>
-            ${
-              !bgNone
-                ? `<button class="quick-toggle" id="quick-bg-clear" type="button" title="Remove fill" style="width:auto;padding:0 7px;font-size:11px">No fill</button>`
-                : ""
-            }
+            <div class="quick-row props-quick-row quick-row-colors">
+              <label class="quick-color-chip" title="Fill color">
+                <span class="quick-color-dot ${bgNone ? "none" : ""}" ${bgNone ? "" : `style="background:${bgHex}"`}></span>
+                <span>Fill</span>
+                <input id="quick-bg-color" type="color" value="${bgHex}" />
+              </label>
+              <button class="quick-toggle quick-pill-btn" id="quick-bg-clear" type="button" title="Remove fill" ${bgNone ? "disabled" : ""}>No fill</button>
+            </div>
           `
           }
         </div>
@@ -3632,18 +4039,36 @@ export class SlideEditor {
                 <div class="field"><label>Hint text</label><input id="prop-placeholder" value="${escape(selected.placeholder ?? "")}" placeholder="Shown when empty…" /></div>`
                     : ""
                 }
-                <div class="field"><label>${selected.type === "input" ? "Text value" : "Text"}</label><textarea id="prop-text">${escape(selected.text ?? "")}</textarea></div>
+                ${selected.type !== "arrow" ? `<div class="field"><label>${selected.type === "input" ? "Text value" : "Text"}</label><textarea id="prop-text">${escape(selected.text ?? "")}</textarea></div>` : ""}
                 <div class="field">
                   <label>Font</label>
                   <select id="prop-font">
                     ${
-                      hasCustomFont
-                        ? `<option value="${escape(currentFont)}" selected>${escape(friendlyFontName(currentFont))}</option>`
+                      customFonts.length > 0 || isUnlistedFont
+                        ? `<optgroup label="In this document">
+                      ${
+                        isUnlistedFont
+                          ? `<option value="${escape(currentFont)}" selected>${escape(friendlyFontName(currentFont))}</option>`
+                          : ""
+                      }
+                      ${customFonts
+                        .map(
+                          (option) =>
+                            `<option value="${escape(option.value)}" ${selectedFontValue === option.value ? "selected" : ""}>${escape(option.label)}</option>`,
+                        )
+                        .join("")}
+                    </optgroup>`
                         : ""
                     }
-                    ${FONT_OPTIONS.map(
-                      (option) =>
-                        `<option value="${escape(option.value)}" ${currentFont === option.value ? "selected" : ""}>${option.label}</option>`,
+                    ${FONT_CATEGORIES.map(
+                      (category) => `<optgroup label="${escape(category)}">
+                      ${FONT_OPTIONS.filter((option) => option.category === category)
+                        .map(
+                          (option) =>
+                            `<option value="${escape(option.value)}" ${selectedFontValue === option.value ? "selected" : ""}>${escape(option.label)}</option>`,
+                        )
+                        .join("")}
+                    </optgroup>`,
                     ).join("")}
                   </select>
                 </div>
@@ -3732,9 +4157,9 @@ export class SlideEditor {
       }
 
       ${this.accordionHtml(
-        "colors",
-        "Colors & Background",
-        SECTION_ICONS.colors,
+        "border",
+        "Appearance & Border",
+        SECTION_ICONS.border,
         `
           ${
             textual
@@ -3758,14 +4183,6 @@ export class SlideEditor {
             <label>Visibility (${opacityPct}%)</label>
             <input id="prop-opacity" type="range" min="10" max="100" step="5" value="${opacityPct}" />
           </div>
-        `,
-      )}
-
-      ${this.accordionHtml(
-        "border",
-        "Corners, Border & Shadow",
-        SECTION_ICONS.border,
-        `
           <div class="field">
             <label>Corner rounding</label>
             <div class="preset-grid-4">
@@ -3824,9 +4241,10 @@ export class SlideEditor {
 
       ${this.accordionHtml(
         "layout",
-        "Spacing, Size & Layer Order",
+        "Arrange & Size",
         SECTION_ICONS.layout,
         `
+          <button class="btn wide" id="prop-dup" type="button">Duplicate item</button>
           <div class="field">
             <label>Order on page</label>
             <div class="preset-grid-2">
@@ -3885,15 +4303,15 @@ export class SlideEditor {
           }
         `,
       )}
-    `;
+    `,
+    );
 
     this.bindAccordions();
     bindTableCardButtons();
 
     // Bind quick actions & layer ordering
     props.querySelector("#props-close-btn")?.addEventListener("click", () => {
-      this.propsOpen = false;
-      this.syncPanelsState();
+      this.setPropsOpen(false);
     });
     props.querySelector("#prop-dup")?.addEventListener("click", () => this.duplicate());
     props.querySelector("#prop-del")?.addEventListener("click", () => this.removeSelected());
@@ -3929,6 +4347,12 @@ export class SlideEditor {
     });
     props.querySelector("#quick-italic")?.addEventListener("click", () => {
       this.mutateSelected({ fontStyle: isItalic ? "normal" : "italic" }, isItalic ? "Upright text" : "Italic text");
+    });
+    props.querySelector("#quick-underline")?.addEventListener("click", () => {
+      const next = new Set(currentDecorations);
+      if (next.has("underline")) next.delete("underline");
+      else next.add("underline");
+      this.mutateSelected({ textDecoration: [...next].join(" ") || "none" }, "Underline");
     });
     props.querySelector("#prop-file-quick")?.addEventListener("click", () => {
       this.pendingImageId = selected.id;
@@ -4037,6 +4461,8 @@ export class SlideEditor {
       this.bindField("prop-placeholder", (value) => this.mutateSelected({ placeholder: value }, "Edited hint text"));
       this.bindField("prop-font", (value) => {
         this.mutateSelected({ fontFamily: value || undefined }, "Changed font");
+        prepareDeckFonts(this.deck);
+        ensureFontStyles(this.deck.fontCss);
       });
       this.bindField("prop-size-range", (value) => {
         const num = Number(value);
@@ -4337,6 +4763,7 @@ export class SlideEditor {
       "prop-h": String(Math.round(selected.height)),
       "prop-name": selected.name,
       "prop-text": selected.text,
+      "prop-arrow-label": selected.text,
       "prop-size": selected.fontSize != null ? String(Math.round(selected.fontSize)) : undefined,
       "prop-size-range": selected.fontSize != null ? String(Math.round(selected.fontSize)) : undefined,
       "prop-radius": selected.borderRadius != null ? String(Math.round(selected.borderRadius)) : undefined,
@@ -4346,6 +4773,25 @@ export class SlideEditor {
       const field = this.root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`);
       if (!field || field === document.activeElement || value == null) continue;
       if (field.value !== value) field.value = value;
+    }
+    if (selected.fontSize != null) {
+      const quickVal = this.root.querySelector<HTMLElement>("#quick-size-val");
+      const sizeStr = String(Math.round(selected.fontSize));
+      if (quickVal && quickVal.textContent !== sizeStr) quickVal.textContent = sizeStr;
+    }
+    const textRail = this.root.querySelector<HTMLElement>('[data-rail-swatch="text"]');
+    if (textRail && selected.color) {
+      textRail.style.background = cssColorToHex(selected.color);
+    }
+    const bgRail = this.root.querySelector<HTMLElement>('[data-rail-swatch="bg"]');
+    if (bgRail) {
+      const none = isTransparent(selected.background);
+      bgRail.classList.toggle("none", none);
+      bgRail.style.background = none ? "" : cssColorToHex(selected.background ?? "#ffffff");
+    }
+    const strokeRail = this.root.querySelector<HTMLElement>('[data-rail-swatch="stroke"]');
+    if (strokeRail && selected.strokeColor) {
+      strokeRail.style.background = cssColorToHex(selected.strokeColor);
     }
   }
 
@@ -4382,6 +4828,8 @@ const SECTION_ICONS = {
   layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" /><path d="m3 12 9 4.5 9-4.5" /><path d="m3 16.5 9 4.5 9-4.5" /></svg>',
   add: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 8v8M8 12h8" /></svg>',
   sparkle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3Z" /></svg>',
+  table: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M3 14h18M9 4v16M15 4v16" /></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2M8 7l1 12h6l1-12" /></svg>',
 } as const;
 
 const PAGE_SIZE_PRESETS = [
@@ -4389,15 +4837,8 @@ const PAGE_SIZE_PRESETS = [
   { id: "standard", label: "Standard", width: 1440, height: 1080 },
   { id: "square", label: "Square", width: 1080, height: 1080 },
   { id: "vertical", label: "Vertical page", width: 1080, height: 1440 },
-] as const;
-
-const FONT_OPTIONS = [
-  { label: "Modern Sans", value: "Inter, system-ui, sans-serif" },
-  { label: "Clean System", value: "system-ui, -apple-system, sans-serif" },
-  { label: "Classic Sans", value: "'Helvetica Neue', Arial, sans-serif" },
-  { label: "Editorial Serif", value: "Georgia, 'Times New Roman', serif" },
-  { label: "Book Serif", value: "Garamond, 'Palatino Linotype', serif" },
-  { label: "Typewriter", value: "'JetBrains Mono', ui-monospace, monospace" },
+  { id: "a4-portrait", label: "A4 Portrait", width: 794, height: 1123 },
+  { id: "a4-landscape", label: "A4 Landscape", width: 1123, height: 794 },
 ] as const;
 
 const TEXT_SIZE_PRESETS = [
@@ -4487,11 +4928,6 @@ function matchShadowPreset(boxShadow: string | undefined): string {
   const exact = SHADOW_PRESETS.find((preset) => preset.value === raw);
   if (exact) return exact.id;
   return "medium";
-}
-
-function friendlyFontName(fontFamily: string): string {
-  const first = (fontFamily.split(",")[0] ?? "").replace(/['"]/g, "").trim();
-  return first ? `Document font (${first})` : "Default";
 }
 
 function colorControlHtml(opts: {

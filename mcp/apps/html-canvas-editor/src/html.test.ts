@@ -409,3 +409,274 @@ test("round-trips table cell components with grp-table groupId", () => {
   assert.equal(restoredCells[0]!.text, "Metric");
   assert.equal(restoredCells[3]!.text, "$1.2M");
 });
+
+test("auto-detects slide vs free mode from HTML markup and respects explicit data-mode", () => {
+  const singleSlide = htmlToDeck(`
+    <section style="width:1920px;height:1080px;background:#0f172a">
+      <h1>Pitch Deck Title</h1>
+    </section>
+  `);
+  assert.equal(singleSlide.mode, "slide");
+
+  const pageSizeSlide = htmlToDeck(`
+    <style>@page { size: 1920px 1080px; }</style>
+    <div><h1>Widescreen Deck</h1></div>
+  `);
+  assert.equal(pageSizeSlide.mode, "slide");
+
+  const forcedFree = htmlToDeck(`
+    <main class="deck" data-mode="free">
+      <div class="slide"><h1>Forced Free View</h1></div>
+    </main>
+  `);
+  assert.equal(forcedFree.mode, "free");
+});
+
+
+test("parses <style> blocks with CSS variables, position:absolute, grid cards, leaf divs/spans, tables, and nested .slide divs", () => {
+  const complexHtml = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>Q4 Architecture & Metrics</title>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap">
+        <style>
+          :root {
+            --bg-dark: #0b1220;
+            --card-bg: #1e293b;
+            --accent: #38bdf8;
+            --text-main: #f8fafc;
+            --border-subtle: 2px solid #334155;
+          }
+          body {
+            background: var(--bg-dark);
+            color: var(--text-main);
+            font-family: "Space Grotesk", sans-serif;
+          }
+          .slide {
+            width: 1920px;
+            height: 1080px;
+            position: relative;
+            padding: 60px;
+          }
+          .hero-banner {
+            position: absolute;
+            left: 120px;
+            top: 80px;
+            width: 840px;
+            height: 160px;
+            background: var(--card-bg);
+            border: var(--border-subtle);
+            border-radius: 20px;
+            padding: 24px;
+          }
+          .hero-banner .headline {
+            font-size: 44px;
+            font-weight: 700;
+            color: var(--accent);
+          }
+          .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 24px;
+            margin-top: 240px;
+          }
+          .kpi-card {
+            background: var(--card-bg);
+            border: 1px solid #475569;
+            border-radius: 16px;
+            padding: 20px;
+          }
+          .kpi-value {
+            font-size: 36px;
+            font-weight: 700;
+            color: #22c55e;
+          }
+          .kpi-label {
+            font-size: 16px;
+            color: #94a3b8;
+          }
+          table.summary-table {
+            width: 900px;
+            border: 1px solid #475569;
+          }
+          table.summary-table th {
+            background: #1e293b;
+            color: #38bdf8;
+          }
+        </style>
+      </head>
+      <body>
+        <div class="slide" data-name="Overview">
+          <div class="hero-banner">
+            <div class="headline">Platform Velocity</div>
+            <span>Real-time telemetry across all regions</span>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-value">99.98%</div>
+              <div class="kpi-label">Global Uptime</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-value">42ms</div>
+              <div class="kpi-label">P95 Latency</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-value">1.8M</div>
+              <div class="kpi-label">Daily Active Sessions</div>
+            </div>
+          </div>
+          <table class="summary-table">
+            <thead>
+              <tr><th>Region</th><th>Status</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>EU-West</td><td>Operational</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="slide" data-name="Next Steps">
+          <div class="kpi-card">
+            <h2>Rollout Schedule</h2>
+            <p>Phase 2 begins in January.</p>
+          </div>
+        </div>
+      </body>
+    </html>
+  `;
+
+  const deck = htmlToDeck(complexHtml);
+  assert.equal(deck.mode, "slide");
+  assert.equal(deck.slides.length, 2, "preserves both nested <div class='slide'> slides without truncating at first </div>");
+  assert.match(deck.fontCss ?? "", /fonts\.googleapis\.com/);
+
+  const slide1 = deck.slides[0]!;
+  assert.equal(slide1.background, "#0b1220", "inherits :root --bg-dark background from body");
+
+  // Verify position:absolute hero-banner container and its leaf <div>/<span> children
+  const heroBox = slide1.components.find((c) => c.type === "container" && c.x === 120 && c.y === 80);
+  assert.ok(heroBox, "extracts position:absolute .hero-banner container at (120, 80)");
+  assert.equal(heroBox.width, 840);
+  assert.equal(heroBox.height, 160);
+  assert.equal(heroBox.background, "#1e293b");
+  assert.equal(heroBox.borderRadius, 20);
+  assert.equal(heroBox.borderWidth, 2);
+
+  const headline = slide1.components.find((c) => c.type === "text" && c.text === "Platform Velocity");
+  assert.ok(headline, "extracts leaf <div class='headline'> text");
+  assert.equal(headline.fontSize, 44);
+  assert.equal(headline.fontWeight, 700);
+  assert.equal(headline.color, "#38bdf8");
+
+  const subspan = slide1.components.find((c) => c.type === "text" && c.text === "Real-time telemetry across all regions");
+  assert.ok(subspan, "extracts leaf <span> text inside .hero-banner");
+
+  // Verify 3-column CSS grid KPI cards are laid out horizontally across distinct X positions
+  const kpi99 = slide1.components.find((c) => c.type === "text" && c.text === "99.98%");
+  const kpi42 = slide1.components.find((c) => c.type === "text" && c.text === "42ms");
+  const kpi18 = slide1.components.find((c) => c.type === "text" && c.text === "1.8M");
+  assert.ok(kpi99 && kpi42 && kpi18, "extracts all 3 KPI values from leaf divs");
+  assert.ok(kpi42.x > kpi99.x && kpi18.x > kpi42.x, "positions grid columns horizontally left-to-right");
+
+  // Verify <table> is extracted as interactive table group (grp-table-*)
+  const tableCells = slide1.components.filter((c) => c.type === "text" && c.groupId?.startsWith("grp-table"));
+  assert.equal(tableCells.length, 4, "extracts 2x2 table cells with grp-table groupId");
+  assert.ok(tableCells.some((c) => c.text === "EU-West"));
+  assert.ok(tableCells.some((c) => c.text === "Operational"));
+
+  // Verify Slide 2 was not lost
+  const slide2 = deck.slides[1]!;
+  assert.ok(slide2.components.some((c) => c.type === "text" && c.text === "Rollout Schedule"));
+});
+
+test("parseExportedDeck preserves existing data-component layers even when an agent appends raw HTML tags inside <section>", () => {
+  const deck = sampleDeck();
+  const exported = deckToHtml(deck).replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
+  const agentEdited = exported.replace(
+    /<\/section>/,
+    '  <div style="background:#eef2ff;border:1px solid #6366f1;border-radius:12px;padding:16px"><h3>Agent Callout</h3><p>Added without data-component attribute</p></div>\n</section>',
+  );
+  const parsed = htmlToDeck(agentEdited);
+  assert.ok(parsed.slides[0]!.components.length > deck.slides[0]!.components.length);
+  assert.ok(parsed.slides[0]!.components.some((c) => c.type === "text" && c.text === "Agent Callout"));
+  assert.ok(parsed.slides[0]!.components.some((c) => c.type === "text" && c.text === "Added without data-component attribute"));
+});
+
+import { detectDeclaredPageSize, printPageCss } from "./html.ts";
+
+test("detectDeclaredPageSize recognizes A4/A3/Letter, physical units, and ignores max-width", () => {
+  assert.deepEqual(detectDeclaredPageSize("<style>@page { size: A4; margin: 0; }</style><body>Hi</body>"), {
+    width: 794,
+    height: 1123,
+  });
+  assert.deepEqual(detectDeclaredPageSize("<style>@page { size: A4 portrait; }</style><body>Hi</body>"), {
+    width: 794,
+    height: 1123,
+  });
+  assert.deepEqual(detectDeclaredPageSize("<style>@page { size: A4 landscape; }</style><body>Hi</body>"), {
+    width: 1123,
+    height: 794,
+  });
+  assert.deepEqual(detectDeclaredPageSize("<style>@page { size: 210mm 297mm; }</style><body>Hi</body>"), {
+    width: 794,
+    height: 1123,
+  });
+  assert.deepEqual(detectDeclaredPageSize("<style>.page { width: 794px; height: 1123px; }</style><div class='page'>Hi</div>"), {
+    width: 794,
+    height: 1123,
+  });
+  // max-width and border-width must not be mistaken for page width
+  assert.equal(
+    detectDeclaredPageSize("<style>body { max-width: 600px; border-width: 2px; }</style><body><p>Hello</p></body>"),
+    null,
+  );
+});
+
+test("htmlToDeck preserves A4 dimensions in free mode and keeps 1920x1080 slide / 1280 free defaults", () => {
+  const a4Portrait = htmlToDeck(`<!DOCTYPE html><html><head><style>@page { size: A4; margin: 0; }</style></head><body><h1>Datasheet</h1><p>Content</p></body></html>`);
+  assert.equal(a4Portrait.mode, "free");
+  assert.equal(a4Portrait.width, 794);
+  assert.equal(a4Portrait.height, 1123);
+
+  const a4Landscape = htmlToDeck(`<!DOCTYPE html><html><head><style>@page { size: A4 landscape; }</style></head><body><h1>Brochure</h1></body></html>`);
+  assert.equal(a4Landscape.mode, "free");
+  assert.equal(a4Landscape.width, 1123);
+  assert.equal(a4Landscape.height, 794);
+
+  const slide16x9 = htmlToDeck(`<!DOCTYPE html><html><head><style>@page { size: 1920px 1080px; }</style></head><body><section class="slide"><h1>Deck</h1></section></body></html>`);
+  assert.equal(slide16x9.mode, "slide");
+  assert.equal(slide16x9.width, 1920);
+  assert.equal(slide16x9.height, 1080);
+
+  const plainFree = htmlToDeck(`<!DOCTYPE html><html><body><h1>Note</h1><p>No explicit size</p></body></html>`);
+  assert.equal(plainFree.mode, "free");
+  assert.equal(plainFree.width, 1280);
+});
+
+test("printPageCss generates dynamic @page rules for uniform and mixed-size slides", () => {
+  const deck = emptyDeck("A4 Report");
+  deck.width = 794;
+  deck.height = 1123;
+  deck.slides = [
+    { id: "s1", name: "Page 1", background: "#fff", components: [] },
+    { id: "s2", name: "Page 2", background: "#fff", width: 1123, height: 794, components: [] },
+  ];
+  const css = printPageCss(deck);
+  assert.match(css, /@page\s*\{\s*size:\s*794px 1123px;\s*margin:\s*0;\s*\}/);
+  assert.match(css, /@page ld-page-2\s*\{\s*size:\s*1123px 794px;\s*margin:\s*0;\s*\}/);
+  const exported = deckToHtml(deck);
+  assert.match(exported, /-webkit-print-color-adjust:\s*exact/);
+  assert.match(exported, /\.slide:last-child\s*\{[^}]*break-after:\s*auto/);
+});
+
+test("htmlToDeck preserves bullet and numbered list markers on leaf list items", () => {
+  const deck = htmlToDeck(`<!DOCTYPE html><html><body>
+    <ul><li>Laser cutting</li><li>Bending</li></ul>
+    <ol><li>First step</li><li>Second step</li></ol>
+  </body></html>`);
+  const texts = deck.slides[0]!.components.filter((c) => c.type === "text").map((c) => c.text ?? "");
+  assert.ok(texts.some((t) => t.startsWith("• ") && t.includes("Laser cutting")));
+  assert.ok(texts.some((t) => t.startsWith("• ") && t.includes("Bending")));
+  assert.ok(texts.some((t) => t.startsWith("1. ") && t.includes("First step")));
+  assert.ok(texts.some((t) => t.startsWith("2. ") && t.includes("Second step")));
+});

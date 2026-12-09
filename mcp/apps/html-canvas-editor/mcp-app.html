@@ -3,20 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Langdock slide canvas</title>
+    <title>HTML Canvas Editor</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,wght@0,400;0,500;0,700;1,400&family=Fira+Code:wght@400;500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Lora:ital,wght@0,400;0,600;0,700;1,400&family=Merriweather:ital,wght@0,400;0,700;1,400&family=Montserrat:wght@400;500;600;700;800&family=Open+Sans:ital,wght@0,400;0,600;0,700;1,400&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Roboto:ital,wght@0,400;0,500;0,700;1,400&family=Space+Grotesk:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
   </head>
   <body>
-    <div id="app" data-layers-open="false" data-props-open="false" data-filmstrip="false">
+    <div id="app" data-layers-open="false" data-props-open="false" data-props-expanded="false" data-filmstrip="false">
       <header class="topbar">
         <div class="topbar-left">
           <div class="brand title-group" hidden>
-            <strong id="deck-title" hidden>Langdock slides</strong>
+            <strong id="deck-title" hidden>Untitled canvas</strong>
             <span id="status" hidden>Loading…</span>
           </div>
           <button class="btn pill" id="mode-btn" type="button" title="Switch between open Page view and framed Slide view">
@@ -108,6 +108,10 @@
                 <svg class="dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 19h16" /></svg>
                 <span>Download PowerPoint (.pptx)</span>
               </button>
+              <button class="menu-item download" id="pdf-btn" type="button" role="menuitem">
+                <svg class="dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 19h16" /></svg>
+                <span>Download PDF (.pdf)</span>
+              </button>
               <button class="menu-item" id="copy-btn" type="button" role="menuitem">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
                 <span>Copy HTML</span>
@@ -128,9 +132,6 @@
             </div>
           </details>
 
-          <button class="btn icon ghost" id="maximize-btn" type="button" title="Full screen" aria-label="Full screen">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></svg>
-          </button>
         </div>
       </header>
       <div class="workspace">
@@ -167,7 +168,7 @@
             </div>
           </div>
         </div>
-        <aside class="props" id="props"></aside>
+        <aside class="props" id="props" data-expanded="false"></aside>
         <div id="context-menu" class="context-menu" role="menu" hidden></div>
       </div>
       <div class="filmstrip" id="filmstrip">

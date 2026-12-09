@@ -1,4 +1,11 @@
 import { colorAlpha, cssColorValue, isTransparent, parseBorder } from "./color.ts";
+import {
+  ensureDeckFontImports,
+  getCustomFontUrls,
+  isAllowedFontUrl,
+  isStandardOrSystemFont,
+} from "./fonts.ts";
+import { detectDeclaredPageSize } from "./html.ts";
 import type { AnimationEffect, ArrowDash, ArrowHeads, ArrowStyle, BorderStyle, Deck, LayerAnimation, Slide, SlideComponent } from "./types.ts";
 import {
   SLIDE_HEIGHT,
@@ -435,27 +442,158 @@ function resolveHorizontalTextOverlaps(components: SlideComponent[]) {
   }
 }
 
-function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide {
+const EXISTING_LIST_MARKER_RE = /^(?:[\u2022\u25e6\u25aa\u25ab\u25b8\u25b9\u25ba\u2013\u2014\-*]|\d+[.)]|[a-zA-Z][.)]|[ivxlcdmIVXLCDM]+\.)\s/;
+
+function formatOrderedListMarker(n: number, styleType: string): string {
+  const lower = styleType.toLowerCase();
+  if (lower === "decimal-leading-zero") {
+    return `${n >= 0 && n < 10 ? "0" : ""}${n}. `;
+  }
+  if (lower === "lower-alpha" || lower === "lower-latin" || lower === "upper-alpha" || lower === "upper-latin") {
+    if (n <= 0) return `${n}. `;
+    let num = n;
+    let out = "";
+    while (num > 0) {
+      num--;
+      out = String.fromCharCode(97 + (num % 26)) + out;
+      num = Math.floor(num / 26);
+    }
+    return `${lower.startsWith("upper") ? out.toUpperCase() : out}. `;
+  }
+  if (lower === "lower-roman" || lower === "upper-roman") {
+    if (n <= 0 || n >= 4000) return `${n}. `;
+    const vals = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+    const syms = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"];
+    let num = n;
+    let out = "";
+    for (let i = 0; i < vals.length; i++) {
+      while (num >= vals[i]!) {
+        out += syms[i]!;
+        num -= vals[i]!;
+      }
+    }
+    return `${lower.startsWith("upper") ? out.toUpperCase() : out}. `;
+  }
+  return `${n}. `;
+}
+
+function unquoteCssContent(value: string | undefined): string {
+  if (!value) return "";
+  const trimmed = value.trim();
+  if (trimmed === "none" || trimmed === "normal" || trimmed === "\"\"" || trimmed === "''") return "";
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1).replace(/\\(["'\\])/g, "$1");
+  }
+  return "";
+}
+
+function computeListMarker(el: Element, style: CSSStyleDeclaration): string | null {
+  const isListItem = el.tagName.toUpperCase() === "LI" || style.display === "list-item";
+  if (!isListItem) return null;
+
+  const listStyleType = (style.listStyleType || "").trim();
+  const lower = listStyleType.toLowerCase();
+
+  if (lower === "none") {
+    try {
+      const win = el.ownerDocument?.defaultView ?? window;
+      const before = win.getComputedStyle(el, "::before");
+      if (before && before.display !== "none" && before.visibility !== "hidden") {
+        const text = unquoteCssContent(before.content).trim();
+        if (text && text.length <= 8) return `${text} `;
+      }
+    } catch {
+      // ignore pseudo-element lookup errors
+    }
+    return null;
+  }
+
+  if (lower === "disc") return "\u2022 ";
+  if (lower === "circle") return "\u25e6 ";
+  if (lower === "square") return "\u25aa ";
+
+  if (
+    lower === "decimal" ||
+    lower === "decimal-leading-zero" ||
+    lower === "lower-alpha" ||
+    lower === "lower-latin" ||
+    lower === "upper-alpha" ||
+    lower === "upper-latin" ||
+    lower === "lower-roman" ||
+    lower === "upper-roman"
+  ) {
+    const parent = el.parentElement;
+    const siblings = parent
+      ? [...parent.children].filter((child) => child.tagName.toUpperCase() === "LI")
+      : [el];
+    const isOl = parent?.tagName.toUpperCase() === "OL";
+    const reversed = Boolean(isOl && parent?.hasAttribute("reversed"));
+    const startAttr = isOl ? Number.parseInt(parent?.getAttribute("start") ?? "", 10) : Number.NaN;
+    let current = Number.isFinite(startAttr) ? startAttr : reversed ? siblings.length : 1;
+    for (const sib of siblings) {
+      const valAttr = Number.parseInt(sib.getAttribute("value") ?? "", 10);
+      if (Number.isFinite(valAttr)) current = valAttr;
+      if (sib === el) {
+        return formatOrderedListMarker(current, lower);
+      }
+      current += reversed ? -1 : 1;
+    }
+    return formatOrderedListMarker(1, lower);
+  }
+
+  const customString = unquoteCssContent(listStyleType);
+  if (customString) {
+    return /\s$/.test(customString) ? customString : `${customString} `;
+  }
+
+  if (el.parentElement?.tagName.toUpperCase() === "OL") {
+    const siblings = [...el.parentElement.children].filter((child) => child.tagName.toUpperCase() === "LI");
+    const idx = Math.max(0, siblings.indexOf(el));
+    return `${idx + 1}. `;
+  }
+  return "\u2022 ";
+}
+
+function flattenSlideEl(
+  root: Element,
+  index: number,
+  isSlideDeck = true,
+  declaredSize?: { width?: number; height?: number },
+): Slide {
   const slide = emptySlide(`Slide ${index + 1}`);
   revealBuildSteps(root);
   const rootRect = root.getBoundingClientRect();
   const natural = measureNaturalBounds(root, rootRect);
-  const scaleX = isSlideDeck ? SLIDE_WIDTH / Math.max(rootRect.width, 1) : 1;
-  const scaleY = isSlideDeck ? SLIDE_HEIGHT / Math.max(rootRect.height, 1) : 1;
+  const effectiveW = rootRect.width >= 200 ? rootRect.width : natural.width >= 200 ? natural.width : SLIDE_WIDTH;
+  const effectiveH = rootRect.height >= 200 ? rootRect.height : natural.height >= 200 ? natural.height : SLIDE_HEIGHT;
+  const scaleX = isSlideDeck ? SLIDE_WIDTH / Math.max(effectiveW, 1) : 1;
+  const scaleY = isSlideDeck ? SLIDE_HEIGHT / Math.max(effectiveH, 1) : 1;
   const scale = scaleX;
   if (!isSlideDeck) {
-    slide.width = natural.width;
-    slide.height = natural.height;
-  } else if (natural.height > rootRect.height * 1.15 && rootRect.height > 0) {
+    slide.width = declaredSize?.width ? Math.max(declaredSize.width, natural.width) : natural.width;
+    slide.height = declaredSize?.height ? Math.max(declaredSize.height, natural.height) : natural.height;
+  } else if (natural.height > effectiveH * 1.15 && effectiveH > 0) {
     slide.width = SLIDE_WIDTH;
     slide.height = Math.round(natural.height * scaleX);
   }
   const rootStyle = getComputedStyle(root);
-  const rootBackground = paintedBackground(rootStyle);
+  let rootBackground = paintedBackground(rootStyle);
+  if (!rootBackground) {
+    let anc: Element | null = root.parentElement;
+    while (anc && !rootBackground) {
+      rootBackground = paintedBackground(getComputedStyle(anc));
+      anc = anc.parentElement;
+    }
+  }
   if (rootBackground) slide.background = rootBackground;
   // A translucent slide root shows the page behind it; bake that in.
   if (rootBackground && colorAlpha(rootStyle.backgroundColor) < 1 && !isGradient(rootBackground)) {
-    const behind = root.parentElement ? paintedBackground(getComputedStyle(root.parentElement)) : "";
+    let behind = "";
+    let anc: Element | null = root.parentElement;
+    while (anc && !behind) {
+      behind = paintedBackground(getComputedStyle(anc));
+      anc = anc.parentElement;
+    }
     if (behind) slide.background = `linear-gradient(${rootBackground}, ${rootBackground}) ${behind}`;
   }
 
@@ -481,9 +619,18 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
     rect: DOMRect,
     opacity: number,
     hasNonInlineSiblings: boolean,
+    prefixMarker?: string,
   ) => {
-    const { text, html } = serializeInlineNodes(runNodes, style, scale);
+    const serialized = serializeInlineNodes(runNodes, style, scale);
+    let text = serialized.text;
+    let html = serialized.html;
     if (!text) return;
+    const appliedMarker =
+      prefixMarker && !EXISTING_LIST_MARKER_RE.test(text) ? prefixMarker : undefined;
+    if (appliedMarker) {
+      text = appliedMarker + text;
+      if (html) html = escapeInlineHtmlText(appliedMarker) + html;
+    }
 
     const textRect = nodesTextRect(runNodes);
     const padL = Number.parseFloat(style.paddingLeft) || 0;
@@ -576,6 +723,14 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
         rawLeft = Math.max(contentLeft, textRect.left);
         rawWidth = Math.max(textRect.width, boundedRight - rawLeft);
       }
+    }
+
+    if (appliedMarker && textAlign === "left") {
+      const rawFontSize = Number.parseFloat(style.fontSize) || 16;
+      const desiredGutter = Math.max(rawFontSize * 0.9, appliedMarker.length * rawFontSize * 0.55);
+      const shift = Math.min(desiredGutter, Math.max(0, rawLeft - rootRect.left));
+      rawLeft -= shift;
+      rawWidth += shift + (desiredGutter - shift);
     }
 
     const mapped = mapRect(
@@ -875,9 +1030,44 @@ function flattenSlideEl(root: Element, index: number, isSlideDeck = true): Slide
       elementChildren.length === 0 ||
       elementChildren.every((child) => isInlineFormattingElement(child));
 
+    const listMarker = computeListMarker(el, style);
     if (allChildrenInline) {
-      emitTextRun(el, [...el.childNodes], style, rect, opacity, false);
+      emitTextRun(el, [...el.childNodes], style, rect, opacity, false, listMarker ?? undefined);
       return;
+    }
+
+    if (listMarker) {
+      const rawFontSize = Number.parseFloat(style.fontSize) || 16;
+      const markerFontSize = Math.max(8, round(rawFontSize * scale));
+      const markerLineHeight =
+        Number.parseFloat(style.lineHeight) / Math.max(rawFontSize, 1) || 1.25;
+      const markerText = listMarker.trim();
+      const padT = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.borderTopWidth) || 0);
+      const gutterRaw = Math.max(rawFontSize * 0.9, listMarker.length * rawFontSize * 0.6);
+      const markerRawLeft = Math.max(rootRect.left, rect.left - gutterRaw);
+      const markerBox = mapRect(
+        new DOMRect(markerRawLeft, rect.top + padT, Math.max(gutterRaw, rawFontSize), rawFontSize * markerLineHeight),
+        rootRect,
+        scaleX,
+        scaleY,
+      );
+      add({
+        id: uid("text"),
+        type: "text",
+        name: "List marker",
+        x: round(markerBox.x),
+        y: round(markerBox.y),
+        width: Math.max(12, Math.ceil(markerBox.width)),
+        height: Math.ceil(Math.max(markerBox.height, markerFontSize * markerLineHeight) + 2),
+        opacity: round(opacity),
+        text: markerText,
+        fontSize: markerFontSize,
+        fontWeight: Number.parseInt(style.fontWeight, 10) || 400,
+        fontFamily: style.fontFamily,
+        color: cssColorValue(style.color),
+        textAlign: "left",
+        lineHeight: round(markerLineHeight),
+      });
     }
 
     // Mixed children: group contiguous text nodes + inline formatting elements into single rich text runs,
@@ -1065,19 +1255,30 @@ function finishMotion(root: Element) {
 
 /** Slides in "presentation mode" decks are hidden until active; show them all. */
 function forceVisible(el: Element) {
+  const beforeRect = el.getBoundingClientRect();
+  const cs = getComputedStyle(el);
   el.classList.add(...STATE_CLASSES);
   el.removeAttribute("hidden");
   el.removeAttribute("inert");
   if (el.getAttribute("aria-hidden") === "true") el.setAttribute("aria-hidden", "false");
   const style = (el as HTMLElement).style;
-  style.display = getComputedStyle(el).display === "none" ? "block" : style.display;
+  style.display = cs.display === "none" ? "block" : style.display;
   style.visibility = "visible";
   style.opacity = "1";
   style.transform = "none";
   style.transition = "none";
   style.animation = "none";
-  style.position = style.position === "fixed" || style.position === "absolute" ? "relative" : style.position;
+  if (cs.position === "fixed" || cs.position === "absolute") {
+    style.position = "relative";
+  }
   style.left = style.top = "auto";
+  const afterRect = el.getBoundingClientRect();
+  if (afterRect.height < 120) {
+    style.minHeight = `${Math.max(beforeRect.height >= 120 ? Math.round(beforeRect.height) : SLIDE_HEIGHT, 540)}px`;
+  }
+  if (afterRect.width < 200) {
+    style.minWidth = `${Math.max(beforeRect.width >= 200 ? Math.round(beforeRect.width) : SLIDE_WIDTH, 960)}px`;
+  }
 }
 
 function isSlideSized(el: Element): boolean {
@@ -1098,6 +1299,8 @@ function isFullSlideCandidate(el: Element): boolean {
 }
 
 function hasExplicitSlides(scope: ParentNode & { children: HTMLCollection }): boolean {
+  if (scope.querySelector('main.deck[data-mode="free"], [data-mode="free"]')) return false;
+  if (scope.querySelector('main.deck[data-mode="slide"], [data-mode="slide"]')) return true;
   const matches = [...scope.querySelectorAll(SLIDE_SELECTOR)].filter(
     (el) => !el.matches(CHROME_SELECTOR) && !el.closest(CHROME_SELECTOR) && !el.closest(THUMB_ANCESTOR),
   );
@@ -1334,9 +1537,9 @@ async function waitForAssets(scope: ParentNode, doc: Document): Promise<void> {
   await settle();
   await withTimeout(
     Promise.all([...doc.fonts].map((face) => face.load().catch(() => undefined))),
-    4000,
+    800,
   );
-  await withTimeout(doc.fonts.ready, 2500);
+  await withTimeout(doc.fonts.ready, 800);
   await settle();
 }
 
@@ -1371,29 +1574,6 @@ function applySlideMasterTemplates(scope: ParentNode, docTitle: string) {
   });
 }
 
-const ALLOWED_FONT_HOSTS = new Set([
-  "fonts.googleapis.com",
-  "fonts.bunny.net",
-  "use.typekit.net",
-  "api.fontshare.com",
-  "fonts.cdnfonts.com",
-  "rsms.me",
-]);
-
-function isAllowedFontUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed || /["'()<>\s;]/.test(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed, "https://fonts.googleapis.com");
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-    const host = parsed.hostname.toLowerCase();
-    if (ALLOWED_FONT_HOSTS.has(host)) return true;
-    return (host === "cdn.jsdelivr.net" || host === "unpkg.com") && /@fontsource\//i.test(parsed.pathname);
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The CSS the imported deck's typography depends on: webfont stylesheets and
  * `@font-face` rules. Everything else about the source layout is baked into
@@ -1401,6 +1581,9 @@ function isAllowedFontUrl(rawUrl: string): boolean {
  */
 export function collectFontCss(doc: Document): string {
   const parts: string[] = [];
+  for (const customUrl of getCustomFontUrls()) {
+    parts.push(`@import url("${customUrl}");`);
+  }
   doc.querySelectorAll('link[rel~="stylesheet"]').forEach((link) => {
     const href = (link.getAttribute("href") ?? "").trim();
     if (isAllowedFontUrl(href)) parts.push(`@import url("${href}");`);
@@ -1423,25 +1606,29 @@ export function collectFontCss(doc: Document): string {
  * (body styles, vw/vh against 1920×1080). Returns null when the host sandbox
  * makes the frame's document inaccessible.
  */
-function detectInitialLayoutWidth(html: string): number {
-  const explicitW = html.match(/(?:body|html|\.slide|\.page)[^{]*\{[^}]*?\bwidth\s*:\s*(\d{3,4})px/i)
-    ?? html.match(/<(?:body|main|div)[^>]*style=["'][^"']*\bwidth\s*:\s*(\d{3,4})px/i);
-  if (explicitW?.[1]) {
-    const parsedW = Number(explicitW[1]);
-    if (parsedW >= 640 && parsedW <= 2560) return parsedW;
+function detectInitialLayoutSize(html: string): { width: number; height: number; declaredHeight?: number } {
+  const declared = detectDeclaredPageSize(html);
+  if (declared) {
+    return {
+      width: declared.width,
+      height: declared.height ?? SLIDE_HEIGHT,
+      declaredHeight: declared.height,
+    };
   }
   if (/class=["'][^"']*\bslide\b|data-slide\b/i.test(html)) {
-    return SLIDE_WIDTH;
+    return { width: SLIDE_WIDTH, height: SLIDE_HEIGHT };
   }
-  return 1280;
+  return { width: 1280, height: SLIDE_HEIGHT };
 }
 
 async function flattenViaIframe(html: string): Promise<Deck | null> {
-  const initialWidth = detectInitialLayoutWidth(html);
+  const initialSize = detectInitialLayoutSize(html);
+  const initialWidth = initialSize.width;
+  const initialHeight = initialSize.height;
   const iframe = document.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-same-origin");
   iframe.style.cssText =
-    `position:fixed;left:-10000px;top:0;width:${initialWidth}px;height:1080px;border:0;opacity:0;pointer-events:none`;
+    `position:fixed;left:-10000px;top:0;width:${initialWidth}px;height:${initialHeight}px;border:0;opacity:0;pointer-events:none`;
   document.body.append(iframe);
   try {
     await new Promise<void>((resolve) => {
@@ -1463,8 +1650,9 @@ async function flattenViaIframe(html: string): Promise<Deck | null> {
     imported.body.classList.add(...PAGE_STATE_CLASSES);
     await waitForAssets(imported, imported);
     const explicitSlides = hasExplicitSlides(imported.body);
-    if (explicitSlides && initialWidth !== SLIDE_WIDTH) {
+    if (explicitSlides && (initialWidth !== SLIDE_WIDTH || initialHeight !== SLIDE_HEIGHT)) {
       iframe.style.width = `${SLIDE_WIDTH}px`;
+      iframe.style.height = `${SLIDE_HEIGHT}px`;
       await settle();
     }
     const roots = explicitSlides ? collectSlideRoots(imported.body) : [imported.body];
@@ -1472,7 +1660,10 @@ async function flattenViaIframe(html: string): Promise<Deck | null> {
     deck.source = "user";
     deck.mode = explicitSlides ? "slide" : "free";
     deck.fontCss = collectFontCss(imported) || undefined;
-    deck.slides = roots.map((root, index) => flattenSlideEl(root, index, explicitSlides));
+    const declaredSize = explicitSlides
+      ? undefined
+      : { width: initialWidth, height: initialSize.declaredHeight };
+    deck.slides = roots.map((root, index) => flattenSlideEl(root, index, explicitSlides, declaredSize));
     if (!explicitSlides && deck.slides[0]) {
       deck.width = deck.slides[0].width || SLIDE_WIDTH;
       deck.height = deck.slides[0].height || SLIDE_HEIGHT;
@@ -1489,13 +1680,14 @@ async function flattenViaIframe(html: string): Promise<Deck | null> {
  * every `var(--…)` a deck defines there would silently fall back (white slide,
  * black text, no accents).
  */
-function rewriteCss(css: string, layoutWidth = SLIDE_WIDTH): string {
+function rewriteCss(css: string, layoutWidth = SLIDE_WIDTH, layoutHeight = SLIDE_HEIGHT): string {
   const vwUnit = layoutWidth / 100;
+  const vhUnit = layoutHeight / 100;
   return css
     .replace(/:root\b/g, ".__body")
     .replace(/(^|[\s,}>~+])(html|body)(?=[\s,{.:#[>~+])/g, "$1.__body")
     .replace(/(\d*\.?\d+)vw\b/g, (_, n: string) => `${(Number(n) * vwUnit).toFixed(2)}px`)
-    .replace(/(\d*\.?\d+)vh\b/g, (_, n: string) => `${(Number(n) * 10.8).toFixed(2)}px`);
+    .replace(/(\d*\.?\d+)vh\b/g, (_, n: string) => `${(Number(n) * vhUnit).toFixed(2)}px`);
 }
 
 /** `rem` resolves against the page, not the wrapper; pin it to the deck's root size. */
@@ -1511,11 +1703,14 @@ function rewriteRem(css: string, rootPx: number): string {
 async function flattenViaShadow(html: string): Promise<Deck> {
   const parsed = new DOMParser().parseFromString(html, "text/html");
   parsed.querySelectorAll("script, noscript, iframe").forEach((el) => el.remove());
-  const layoutWidth = hasExplicitSlides(parsed.body) ? SLIDE_WIDTH : detectInitialLayoutWidth(html);
+  const initialSize = detectInitialLayoutSize(html);
+  const preExplicitSlides = hasExplicitSlides(parsed.body);
+  const layoutWidth = preExplicitSlides ? SLIDE_WIDTH : initialSize.width;
+  const layoutHeight = preExplicitSlides ? SLIDE_HEIGHT : initialSize.height;
 
   const host = document.createElement("div");
   host.style.cssText =
-    `position:fixed;left:-20000px;top:0;width:${layoutWidth}px;height:1080px;overflow:visible;pointer-events:none;`;
+    `position:fixed;left:-20000px;top:0;width:${layoutWidth}px;height:${layoutHeight}px;overflow:visible;pointer-events:none;`;
   document.body.append(host);
   try {
     const shadow = host.attachShadow({ mode: "open" });
@@ -1525,7 +1720,7 @@ async function flattenViaShadow(html: string): Promise<Deck> {
     // fixed` descendants (counters, logos), which would otherwise position
     // against the real viewport and land off-slide.
     reset.textContent =
-      `:host{all:initial;display:block}.__body{position:relative;width:${layoutWidth}px;min-height:1080px;margin:0;transform:translateZ(0);font-family:Inter,system-ui,sans-serif}`;
+      `:host{all:initial;display:block}.__body{position:relative;width:${layoutWidth}px;min-height:${layoutHeight}px;margin:0;transform:translateZ(0);font-family:Inter,system-ui,sans-serif}`;
     shadow.append(reset);
 
     parsed.querySelectorAll('link[rel~="stylesheet"]').forEach((link) => {
@@ -1541,7 +1736,7 @@ async function flattenViaShadow(html: string): Promise<Deck> {
     ensureFontStyles(fontCss);
     parsed.querySelectorAll("style").forEach((style) => {
       const clone = document.createElement("style");
-      clone.textContent = rewriteCss(style.textContent ?? "", layoutWidth);
+      clone.textContent = rewriteCss(style.textContent ?? "", layoutWidth, layoutHeight);
       shadow.append(clone);
     });
     // The wrapper stands in for both <html> and <body>: theme switches live on
@@ -1554,12 +1749,12 @@ async function flattenViaShadow(html: string): Promise<Deck> {
       wrapper.setAttribute(attr.name, attr.value);
     }
     const inlineRoot = [htmlEl.getAttribute("style"), parsed.body.getAttribute("style")].filter(Boolean).join(";");
-    if (inlineRoot) wrapper.setAttribute("style", rewriteCss(inlineRoot, layoutWidth));
+    if (inlineRoot) wrapper.setAttribute("style", rewriteCss(inlineRoot, layoutWidth, layoutHeight));
     wrapper.innerHTML = parsed.body.innerHTML;
     // Inline vw/vh on elements too.
     wrapper.querySelectorAll<HTMLElement>("[style]").forEach((el) => {
       const inline = el.getAttribute("style") ?? "";
-      if (/\d(vw|vh)\b/.test(inline)) el.setAttribute("style", rewriteCss(inline, layoutWidth));
+      if (/\d(vw|vh)\b/.test(inline)) el.setAttribute("style", rewriteCss(inline, layoutWidth, layoutHeight));
     });
     shadow.append(wrapper);
 
@@ -1592,7 +1787,10 @@ async function flattenViaShadow(html: string): Promise<Deck> {
     deck.source = "user";
     deck.mode = explicitSlides ? "slide" : "free";
     deck.fontCss = fontCss || undefined;
-    deck.slides = roots.map((root, index) => flattenSlideEl(root, index, explicitSlides));
+    const declaredSize = explicitSlides
+      ? undefined
+      : { width: layoutWidth, height: initialSize.declaredHeight };
+    deck.slides = roots.map((root, index) => flattenSlideEl(root, index, explicitSlides, declaredSize));
     if (!explicitSlides && deck.slides[0]) {
       deck.width = deck.slides[0].width || SLIDE_WIDTH;
       deck.height = deck.slides[0].height || SLIDE_HEIGHT;
@@ -1622,7 +1820,7 @@ function isIsolatedFamily(family: string): boolean {
 /** `BrandSans` + 500 → `BrandSans-500` (idempotent). */
 export function isolatedFamilyName(family: string, weight: number): string {
   const name = unquoteFamily(family);
-  if (!name || GENERIC_FONT.test(name) || isIsolatedFamily(name)) return name;
+  if (!name || GENERIC_FONT.test(name) || isStandardOrSystemFont(name) || isIsolatedFamily(name)) return name;
   const w = Number.isFinite(weight) ? Math.round(weight) : 400;
   return `${name}-${w}`;
 }
@@ -1631,23 +1829,83 @@ export function isolatedFamilyName(family: string, weight: number): string {
  * Rewrite each `@font-face` to its own family (`Name-400`, `Name-500`, …).
  * Idempotent: faces already renamed are left alone.
  */
+function parseFontWeightKeyword(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "bold" || trimmed === "bolder") return 700;
+  if (trimmed === "normal" || trimmed === "lighter") return 400;
+  const num = Number.parseInt(trimmed, 10);
+  return Number.isFinite(num) && num >= 100 && num <= 1000 ? num : undefined;
+}
+
+/**
+ * Rewrite each `@font-face` to its own family (`Name-400`, `Name-500`, …).
+ * Skips variable-font weight ranges (e.g. `font-weight: 100 900`).
+ * Idempotent: faces already renamed are left alone.
+ */
 export function isolateFontFacesByWeight(fontCss: string): string {
   if (!fontCss) return fontCss;
   return fontCss.replace(/@font-face\s*\{([\s\S]*?)\}/g, (full, body: string) => {
-    const familyMatch = body.match(/font-family\s*:\s*([^;]+)/i);
+    const familyMatch = body.match(/font-family\s*:\s*([^;}\n]+)/i);
     if (!familyMatch) return full;
     const family = unquoteFamily(familyMatch[1] ?? "");
-    if (!family || GENERIC_FONT.test(family) || isIsolatedFamily(family)) return full;
-    const weightMatch = body.match(/font-weight\s*:\s*(\d+)/i);
-    const weight = Number(weightMatch?.[1] ?? 400);
+    if (!family || GENERIC_FONT.test(family) || isStandardOrSystemFont(family) || isIsolatedFamily(family)) return full;
+    const weightDecl = body.match(/font-weight\s*:\s*([^;}\n]+)/i)?.[1]?.trim();
+    if (weightDecl && /^\d+\s+\d+$/.test(weightDecl)) {
+      return full;
+    }
+    const weight = parseFontWeightKeyword(weightDecl) ?? 400;
     const isolated = isolatedFamilyName(family, weight);
     if (isolated === family) return full;
     const next = body.replace(
-      /font-family\s*:\s*[^;]+/i,
+      /font-family\s*:\s*[^;}\n]+/i,
       `font-family:${JSON.stringify(isolated)}`,
     );
     return `@font-face{${next}}`;
   });
+}
+
+function parseFontCssMeta(fontCss: string | undefined): {
+  isolatedWeights: Map<string, Set<number>>;
+  variableFamilies: Set<string>;
+} {
+  const isolatedWeights = new Map<string, Set<number>>();
+  const variableFamilies = new Set<string>();
+  if (!fontCss) return { isolatedWeights, variableFamilies };
+  for (const match of fontCss.matchAll(/@font-face\s*\{([\s\S]*?)\}/gi)) {
+    const body = match[1] ?? "";
+    const familyMatch = body.match(/font-family\s*:\s*([^;}\n]+)/i);
+    if (!familyMatch) continue;
+    const family = unquoteFamily(familyMatch[1] ?? "");
+    if (!family) continue;
+    const weightDecl = body.match(/font-weight\s*:\s*([^;}\n]+)/i)?.[1]?.trim();
+    if (weightDecl && /^\d+\s+\d+$/.test(weightDecl)) {
+      variableFamilies.add(family.toLowerCase());
+      continue;
+    }
+    const isoMatch = family.match(/^(.*)-(\d{3})$/);
+    if (isoMatch) {
+      const base = isoMatch[1]!;
+      const weight = Number(isoMatch[2]!);
+      let set = isolatedWeights.get(base);
+      if (!set) {
+        set = new Set();
+        isolatedWeights.set(base, set);
+      }
+      set.add(weight);
+    }
+  }
+  return { isolatedWeights, variableFamilies };
+}
+
+function resolveAvailableWeight(targetWeight: number, available?: Set<number>): number {
+  if (!available || available.size === 0) return targetWeight;
+  if (available.has(targetWeight)) return targetWeight;
+  const wantBold = targetWeight >= 600;
+  const sameBand = [...available].filter((w) => (wantBold ? w >= 600 : w < 600));
+  if (!sameBand.length) return targetWeight;
+  sameBand.sort((a, b) => Math.abs(a - targetWeight) - Math.abs(b - targetWeight) || b - a);
+  return sameBand[0]!;
 }
 
 /**
@@ -1657,30 +1915,114 @@ export function isolateFontFacesByWeight(fontCss: string): string {
 export function fontFamilyForWeight(
   fontFamily: string | undefined,
   weight: number | undefined,
+  availableWeightsByBase?: Map<string, Set<number>>,
+  variableFamilies?: Set<string>,
 ): string | undefined {
   if (!fontFamily) return fontFamily;
   const parts = fontFamily.split(",").map((part) => part.trim()).filter(Boolean);
   if (!parts.length) return fontFamily;
   const primary = unquoteFamily(parts[0] ?? "");
-  if (!primary || GENERIC_FONT.test(primary) || isIsolatedFamily(primary)) return fontFamily;
-  const isolated = isolatedFamilyName(primary, weight ?? 400);
+  if (!primary || GENERIC_FONT.test(primary) || isStandardOrSystemFont(primary) || isIsolatedFamily(primary)) return fontFamily;
+  if (variableFamilies?.has(primary.toLowerCase())) return fontFamily;
+  const chosenWeight = resolveAvailableWeight(weight ?? 400, availableWeightsByBase?.get(primary));
+  const isolated = isolatedFamilyName(primary, chosenWeight);
   const quoted = JSON.stringify(isolated);
   const rest = parts.slice(1);
   return rest.length ? `${quoted}, ${rest.join(", ")}` : `${quoted}, system-ui, sans-serif`;
 }
 
 /**
+ * Rewrite inline formatting tags (`<strong>`, `<b>`, or elements with an
+ * explicit `font-weight` differing from the component's base weight) inside
+ * `component.html` so they select the weight-specific isolated `@font-face`
+ * instead of inheriting the base weight face and triggering Chromium faux-bold
+ * (Type 3 bitmap fonts in PDF export). Idempotent.
+ */
+export function rewriteInlineHtmlFonts(
+  html: string,
+  componentFontFamily: string | undefined,
+  baseWeight: number,
+  availableWeightsByBase?: Map<string, Set<number>>,
+  variableFamilies?: Set<string>,
+): string {
+  if (!html || !componentFontFamily) return html;
+  const parts = componentFontFamily.split(",").map((part) => part.trim()).filter(Boolean);
+  if (!parts.length) return html;
+  const primary = unquoteFamily(parts[0] ?? "");
+  if (!primary || GENERIC_FONT.test(primary)) return html;
+  const baseFamily = primary.replace(/-\d{3}$/, "");
+  if (
+    !baseFamily ||
+    GENERIC_FONT.test(baseFamily) ||
+    isStandardOrSystemFont(baseFamily) ||
+    variableFamilies?.has(baseFamily.toLowerCase())
+  ) {
+    return html;
+  }
+  const rest = parts.slice(1).map((p) => p.replaceAll('"', "'"));
+  const fallbackTail = rest.length ? rest.join(", ") : "system-ui, sans-serif";
+
+  return html.replace(
+    /<(strong|b|span|em|i|u|s|mark|small|sub|sup|code|a)(\b[^>]*)>/gi,
+    (full, tagName: string, attrs: string) => {
+      const lowerTag = tagName.toLowerCase();
+      const styleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      const rawStyle = styleMatch ? (styleMatch[1] ?? styleMatch[2] ?? "") : "";
+      const explicitWeightMatch = rawStyle.match(/(?:^|;)\s*font-weight\s*:\s*([^;]+)/i);
+      const explicitWeight = parseFontWeightKeyword(explicitWeightMatch?.[1]);
+      const targetWeight = explicitWeight ?? (lowerTag === "strong" || lowerTag === "b" ? 700 : undefined);
+      if (targetWeight === undefined || targetWeight === baseWeight) return full;
+
+      const chosenWeight = resolveAvailableWeight(targetWeight, availableWeightsByBase?.get(baseFamily));
+      const isolated = isolatedFamilyName(baseFamily, chosenWeight);
+      const safeFamily = isolated.replaceAll("'", "");
+      const inlineStack = `'${safeFamily}', ${fallbackTail}`;
+
+      if (styleMatch) {
+        const cleanedStyle = rawStyle.trim().replace(/;+$/, "");
+        const updatedStyle = /(?:^|;)\s*font-family\s*:/i.test(cleanedStyle)
+          ? cleanedStyle.replace(/((?:^|;)\s*font-family\s*:\s*)[^;]*/i, `$1${inlineStack}`)
+          : cleanedStyle
+            ? `${cleanedStyle};font-family:${inlineStack}`
+            : `font-family:${inlineStack}`;
+        const updatedAttrs = attrs.replace(styleMatch[0], `style="${updatedStyle}"`);
+        return `<${tagName}${updatedAttrs}>`;
+      }
+      return `<${tagName}${attrs} style="font-family:${inlineStack}">`;
+    },
+  );
+}
+
+/**
  * Stop subsetted multi-weight families from borrowing glyphs across weights.
+ * Also rewrites inline rich-text bold/weight spans to use weight-specific faces
+ * so Chromium never synthesizes faux-bold (Type 3 bitmap) glyphs in PDF export.
  * Safe to call more than once.
  */
 export function prepareDeckFonts(deck: Deck): void {
   if (deck.fontCss) deck.fontCss = isolateFontFacesByWeight(deck.fontCss);
+  const { isolatedWeights, variableFamilies } = parseFontCssMeta(deck.fontCss);
   for (const slide of deck.slides) {
     for (const component of slide.components) {
-      if (component.type !== "text") continue;
-      component.fontFamily = fontFamilyForWeight(component.fontFamily, component.fontWeight);
+      if (component.type !== "text" && component.type !== "arrow" && component.type !== "input") continue;
+      component.fontFamily = fontFamilyForWeight(
+        component.fontFamily,
+        component.fontWeight,
+        isolatedWeights,
+        variableFamilies,
+      );
+      if (component.html && (component.type === "text" || component.type === "arrow")) {
+        component.html = rewriteInlineHtmlFonts(
+          component.html,
+          component.fontFamily,
+          component.fontWeight ?? (component.type === "arrow" ? 600 : 400),
+          isolatedWeights,
+          variableFamilies,
+        );
+      }
     }
   }
+  ensureDeckFontImports(deck);
 }
 
 /**

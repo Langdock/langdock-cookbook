@@ -1,5 +1,6 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import { SlideEditor } from "./editor.ts";
+import { getCustomFontUrls } from "./fonts.ts";
 import { deckSummary, fileSlug } from "./html.ts";
 import { sampleDeck } from "./sample.ts";
 import type { Deck } from "./types.ts";
@@ -19,7 +20,16 @@ const standalone = window.self === window.top || location.search.includes("stand
 const serverBase = (window.__CANVAS_BASE__ || (standalone ? location.origin : "")).replace(/\/$/, "");
 // autoResize measures the document at max-content, which for a 100%-height
 // grid is meaningless; the app reports its own size per display mode below.
-const app = new App({ name: "HTML slide canvas", version: "0.3.0" }, {}, { autoResize: false });
+const app = new App({ name: "HTML Canvas Editor", version: "1.0.0" }, {}, { autoResize: false });
+for (const fontUrl of getCustomFontUrls()) {
+  if (!document.querySelector(`link[href="${CSS.escape(fontUrl)}"]`)) {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = fontUrl;
+    document.head.append(link);
+  }
+}
+
 const appRoot = document.getElementById("app")!;
 const editor = new SlideEditor(appRoot, sampleDeck());
 
@@ -74,7 +84,7 @@ window.addEventListener("resize", applyLayout);
 applyLayout();
 
 /**
- * Light/dark. Follows the host's theme (Langdock's own setting, pushed on
+ * Light/dark. Follows the host's theme (pushed by the MCP host on
  * change), then the OS preference. Only the editor chrome changes; slides
  * keep their own colours.
  */
@@ -407,7 +417,7 @@ async function saveStandalone() {
 
 /**
  * Hosted save. Preferred path is a direct PUT to our server: the MCP route
- * goes through the host's API, and Langdock rejects tool inputs above 1 MB
+ * goes through the host's API, and some MCP hosts reject tool inputs above 1 MB
  * ("Input too large"), which any deck with inline images exceeds. The
  * save_deck tool is only the fallback when we do not know our own URL.
  * Only the id is taken from the response: the editor keeps its own state.
@@ -571,8 +581,46 @@ async function downloadPptx() {
   setStatus(isError ? "Host blocked the download link · ask the chat for the .pptx" : "PowerPoint opened in a new tab");
 }
 
+/**
+ * PDF is rendered on the server via headless Chromium from the exact deck on
+ * screen, so both standalone and hosted go through a snapshot.
+ */
+async function downloadPdf() {
+  editor.status = "Building PDF…";
+  editor.render();
+  if (!serverBase) {
+    setStatus("Cannot reach the editor server · ask the chat for the .pdf");
+    return;
+  }
+  void (standalone ? saveStandalone() : saveHosted()).catch(() => {
+    /* surfaced on explicit Save */
+  });
+  let url: string;
+  try {
+    url = `${await snapshotUrl()}.pdf`;
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : "Snapshot failed");
+    return;
+  }
+  if (standalone) {
+    const link = document.createElement("a");
+    link.href = url;
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setStatus("Downloaded PDF");
+    return;
+  }
+  const { isError } = await app.openLink({ url });
+  setStatus(isError ? "Host blocked the download link · ask the chat for the .pdf" : "PDF opened in a new tab");
+}
+
 document.getElementById("pptx-btn")!.addEventListener("click", () => {
   void downloadPptx().catch((error) => setStatus(error instanceof Error ? error.message : "PowerPoint export failed"));
+});
+document.getElementById("pdf-btn")!.addEventListener("click", () => {
+  void downloadPdf().catch((error) => setStatus(error instanceof Error ? error.message : "PDF export failed"));
 });
 document.getElementById("save-btn")!.addEventListener("click", () => {
   void save().catch((error) => setStatus(error instanceof Error ? error.message : "Save failed"));
@@ -620,12 +668,6 @@ editor.onPresentEnd = () => {
       .catch(() => undefined);
   });
 };
-document.getElementById("maximize-btn")!.addEventListener("click", () => {
-  void app
-    .requestDisplayMode({ mode: "fullscreen" })
-    .then((result) => setMode(result.mode))
-    .catch(() => setStatus("Host did not allow full screen"));
-});
 
 app.onhostcontextchanged = (context) => {
   if (context.displayMode) setMode(context.displayMode);
