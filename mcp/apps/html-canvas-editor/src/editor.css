@@ -2589,6 +2589,13 @@ button.btn:disabled {
   line-height: 1.45;
   color: var(--muted);
 }
-.hosted-loading-action {
+.hosted-loading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
   margin-top: 6px;
+}
+.hosted-loading-action[hidden] {
+  display: none;
 }

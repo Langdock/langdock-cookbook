@@ -33,7 +33,12 @@ const SAFE_INLINE_STYLE_PROPS = new Set([
   "text-decoration-line",
   "letter-spacing",
   "border-radius",
+  "border-bottom",
   "padding",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
 ]);
 
 function normalizeInlineComparableText(value: string): string {
@@ -183,6 +188,9 @@ export function componentNode(component: SlideComponent, fillable = false): HTML
     text.style.textAlign = normalized.textAlign ?? "left";
     text.style.lineHeight = String(normalized.lineHeight ?? 1.25);
     text.style.letterSpacing = normalized.letterSpacing != null ? `${normalized.letterSpacing}px` : "";
+    if (normalized.whiteSpace) {
+      text.style.whiteSpace = normalized.whiteSpace;
+    }
     el.append(text);
   } else if (normalized.type === "arrow") {
     const { svg, midLocalX, midLocalY } = renderArrowSvgMarkup(normalized);

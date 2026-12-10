@@ -40,6 +40,73 @@ function isDeckObject(value: unknown): value is Deck {
   );
 }
 
+const VALID_DECK_ID = /^[a-z0-9_-]{8,64}$/i;
+
+function normalizeDeckId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return VALID_DECK_ID.test(trimmed) ? trimmed : null;
+}
+
+function extractDeckIdFromUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = value.match(/\/api\/decks\/([a-z0-9_-]{8,64})(?:[/?#]|$)/i);
+  return match?.[1] ? normalizeDeckId(match[1]) : null;
+}
+
+function extractDeckIdFromObject(obj: unknown, depth = 0): string | null {
+  if (!obj || typeof obj !== "object" || depth > 3) return null;
+  const record = obj as Record<string, unknown>;
+  const direct =
+    normalizeDeckId(record.deckId) ??
+    normalizeDeckId((record.deck as { id?: unknown } | undefined)?.id) ??
+    normalizeDeckId(record.id) ??
+    extractDeckIdFromUrl(record.deckUrl);
+  if (direct) return direct;
+  if (record.structuredContent) {
+    const nested = extractDeckIdFromObject(record.structuredContent, depth + 1);
+    if (nested) return nested;
+  }
+  if (typeof record.excerpt === "string") {
+    const fromExcerpt = extractDeckIdFromText(record.excerpt, depth + 1);
+    if (fromExcerpt) return fromExcerpt;
+  }
+  if (Array.isArray(record.content)) {
+    for (const part of record.content) {
+      if (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string") {
+        const fromPart = extractDeckIdFromText((part as { text: string }).text, depth + 1);
+        if (fromPart) return fromPart;
+      }
+    }
+  }
+  return null;
+}
+
+function extractDeckIdFromText(text: string, depth = 0): string | null {
+  if (!text || depth > 3) return null;
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const fromJson = extractDeckIdFromObject(parsed, depth + 1);
+      if (fromJson) return fromJson;
+    } catch {
+      // Truncated JSON inside a spilled envelope; fall through to regex extraction.
+    }
+  }
+  const patterns = [
+    /\bdeckId\s*:\s*([a-z0-9_-]{8,64})\b/i,
+    /\\?"deckId\\?"\s*:\s*\\?"([a-z0-9_-]{8,64})\\?"/i,
+    /\/api\/decks\/([a-z0-9_-]{8,64})\b/i,
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    const id = normalizeDeckId(match?.[1]);
+    if (id) return id;
+  }
+  return null;
+}
+
 /** Extract a full `Deck` object from an MCP tool result, if present. */
 export function deckFromToolResult(result: ToolResultLike): Deck | null {
   const structured = result.structuredContent as { deck?: unknown } | Deck | undefined;
@@ -49,43 +116,87 @@ export function deckFromToolResult(result: ToolResultLike): Deck | null {
   if (structured && typeof structured === "object" && "deck" in structured && isDeckObject(structured.deck)) {
     return structured.deck;
   }
-  const text = result.content?.find((part) => part.type === "text" && typeof part.text === "string")?.text;
-  if (!text) return null;
-  try {
-    const parsed = JSON.parse(text) as { deck?: unknown } | Deck;
-    if (isDeckObject(parsed)) return parsed;
-    if (parsed && typeof parsed === "object" && "deck" in parsed && isDeckObject(parsed.deck)) {
-      return parsed.deck;
+  for (const part of result.content ?? []) {
+    if (part.type !== "text" || typeof part.text !== "string") continue;
+    try {
+      const parsed = JSON.parse(part.text) as { deck?: unknown; structuredContent?: { deck?: unknown } } | Deck;
+      if (isDeckObject(parsed)) return parsed;
+      if (parsed && typeof parsed === "object" && "deck" in parsed && isDeckObject(parsed.deck)) {
+        return parsed.deck;
+      }
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        "structuredContent" in parsed &&
+        parsed.structuredContent &&
+        typeof parsed.structuredContent === "object" &&
+        isDeckObject(parsed.structuredContent.deck)
+      ) {
+        return parsed.structuredContent.deck;
+      }
+    } catch {
+      // plain text or truncated excerpt
     }
-  } catch {
-    return null;
   }
   return null;
 }
 
 /**
  * Extract a `deckId` from an MCP tool result even when `structuredContent.deck`
- * was omitted or truncated by the host.
+ * was omitted or the host replaced a large payload with a spilled/truncated
+ * `{ excerpt, spilled: true }` envelope.
  */
 export function deckIdFromToolResult(result: ToolResultLike): string | null {
-  const structured = result.structuredContent as
-    | { deckId?: unknown; id?: unknown; deck?: { id?: unknown } }
-    | undefined;
-  if (structured && typeof structured === "object") {
-    if (typeof structured.deckId === "string" && structured.deckId.trim()) return structured.deckId.trim();
-    if (typeof structured.deck?.id === "string" && structured.deck.id.trim()) return structured.deck.id.trim();
-    if (typeof structured.id === "string" && structured.id.trim()) return structured.id.trim();
+  if (typeof result.structuredContent === "string") {
+    const fromStr = extractDeckIdFromText(result.structuredContent);
+    if (fromStr) return fromStr;
+  } else {
+    const fromStructured = extractDeckIdFromObject(result.structuredContent);
+    if (fromStructured) return fromStructured;
   }
   for (const part of result.content ?? []) {
     if (part.type !== "text" || typeof part.text !== "string") continue;
-    const match = part.text.match(/\bdeckId\s*:\s*([a-z0-9_-]{8,64})\b/i);
-    if (match?.[1]) return match[1];
+    const id = extractDeckIdFromText(part.text);
+    if (id) return id;
+  }
+  return null;
+}
+
+function normalizeDeckUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  return /\/api\/decks\/[a-z0-9_-]{8,64}(?:[/?#]|$)/i.test(trimmed) ? trimmed : null;
+}
+
+/** Extract an explicit `deckUrl` (`https://.../api/decks/:id`) if present in a tool result. */
+export function deckUrlFromToolResult(result: ToolResultLike): string | null {
+  const structured = result.structuredContent as { deckUrl?: unknown } | undefined;
+  const direct = normalizeDeckUrl(structured?.deckUrl);
+  if (direct) return direct;
+  for (const part of result.content ?? []) {
+    if (part.type !== "text" || typeof part.text !== "string") continue;
+    const trimmed = part.text.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed) as { deckUrl?: unknown; structuredContent?: { deckUrl?: unknown } };
+        const fromJson = normalizeDeckUrl(parsed.deckUrl) ?? normalizeDeckUrl(parsed.structuredContent?.deckUrl);
+        if (fromJson) return fromJson;
+      } catch {
+        // ignore truncated JSON
+      }
+    }
+    const match = part.text.match(/https?:\/\/[^\s"'\\]+\/api\/decks\/[a-z0-9_-]{8,64}/i);
+    const fromRegex = normalizeDeckUrl(match?.[0]);
+    if (fromRegex) return fromRegex;
   }
   return null;
 }
 
 export type SaveHostedResult = {
   deck: Deck | null;
+  deckId?: string;
+  revision?: number;
   transport: "http" | "mcp-tool";
 };
 
@@ -109,7 +220,12 @@ export async function saveHostedDeck(options: {
   if (serverBase && deck.id) {
     try {
       const saved = await putDeck(deck);
-      return { deck: saved, transport: "http" };
+      return {
+        deck: saved,
+        deckId: saved.id,
+        revision: saved.revision,
+        transport: "http",
+      };
     } catch (error) {
       httpError = error;
       if (!hostConnected) {
@@ -124,7 +240,12 @@ export async function saveHostedDeck(options: {
       const text = result.content?.find((part) => part.type === "text" && typeof part.text === "string")?.text;
       throw new Error(text || "Could not save changes");
     }
-    return { deck: deckFromToolResult(result), transport: "mcp-tool" };
+    const savedDeck = deckFromToolResult(result);
+    const structured = result.structuredContent as { deckId?: unknown; revision?: unknown } | undefined;
+    const deckId = savedDeck?.id ?? deckIdFromToolResult(result) ?? deck.id;
+    const revision =
+      savedDeck?.revision ?? (typeof structured?.revision === "number" ? structured.revision : deck.revision);
+    return { deck: savedDeck, deckId, revision, transport: "mcp-tool" };
   } catch (toolError) {
     if (httpError && !hostConnected) throw httpError;
     throw toolError;
@@ -133,25 +254,29 @@ export async function saveHostedDeck(options: {
 
 export type ResolveHostedDeckOutcome =
   | { status: "loaded"; deck: Deck }
-  | { status: "error"; message: string }
-  | { status: "missing"; deckId?: string };
+  | { status: "error"; message: string; deckId?: string }
+  | { status: "missing"; deckId?: string; deckUrl?: string };
 
 /**
  * Resolve the deck to display from an MCP `ontoolresult` payload.
  * Uses `structuredContent.deck` when present, and falls back to loading by `deckId`
- * (direct HTTP GET first, then `read_canvas` MCP tool) if the host omitted the deck payload.
+ * (direct HTTP GET first, then `read_canvas` MCP tool) if the host omitted or
+ * offloaded the deck payload.
  */
 export async function resolveHostedDeckFromToolResult(options: {
   result: ToolResultLike;
   serverBase: string;
   hostConnected: boolean;
-  fetchDeckById: (deckId: string) => Promise<Deck | null>;
+  fallbackDeckId?: string | null;
+  fetchDeckById: (deckId: string, deckUrl?: string) => Promise<Deck | null>;
   callReadCanvasTool: (deckId: string) => Promise<ToolResultLike>;
 }): Promise<ResolveHostedDeckOutcome> {
-  const { result, serverBase, hostConnected, fetchDeckById, callReadCanvasTool } = options;
+  const { result, serverBase, hostConnected, fallbackDeckId, fetchDeckById, callReadCanvasTool } = options;
+  const extractedDeckId = deckIdFromToolResult(result) ?? normalizeDeckId(fallbackDeckId) ?? undefined;
+
   if (result.isError) {
     const text = result.content?.find((part) => part.type === "text" && typeof part.text === "string")?.text?.trim();
-    return { status: "error", message: text || "Could not open this page." };
+    return { status: "error", message: text || "Could not open this page.", deckId: extractedDeckId };
   }
 
   const direct = deckFromToolResult(result);
@@ -159,14 +284,15 @@ export async function resolveHostedDeckFromToolResult(options: {
     return { status: "loaded", deck: direct };
   }
 
-  const deckId = deckIdFromToolResult(result);
+  const deckId = extractedDeckId;
   if (!deckId) {
     return { status: "missing" };
   }
 
-  if (serverBase) {
+  const deckUrl = deckUrlFromToolResult(result) ?? undefined;
+  if (serverBase || deckUrl) {
     try {
-      const fetched = await fetchDeckById(deckId);
+      const fetched = await fetchDeckById(deckId, deckUrl);
       if (fetched) return { status: "loaded", deck: fetched };
     } catch {
       // fall through to read_canvas MCP tool
@@ -185,5 +311,5 @@ export async function resolveHostedDeckFromToolResult(options: {
     }
   }
 
-  return { status: "missing", deckId };
+  return { status: "missing", deckId, deckUrl };
 }

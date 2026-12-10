@@ -95,7 +95,7 @@ function textCss(component: SlideComponent): string {
     `text-align:${component.textAlign ?? "left"}`,
     `line-height:${component.lineHeight ?? 1.25}`,
     component.letterSpacing != null ? `letter-spacing:${component.letterSpacing}px` : "",
-    `white-space:pre-wrap`,
+    `white-space:${component.whiteSpace ?? "pre-wrap"}`,
   ]
     .filter(Boolean)
     .join(";");
@@ -564,6 +564,10 @@ function parseExportedDeck(html: string): Deck | null {
         }
         if (styleValue(textStyle, "letter-spacing")) {
           component.letterSpacing = px(styleValue(textStyle, "letter-spacing"), 0);
+        }
+        const ws = styleValue(textStyle, "white-space");
+        if (ws === "nowrap" || ws === "normal" || ws === "pre-wrap") {
+          component.whiteSpace = ws;
         }
       }
       if (type === "input") {

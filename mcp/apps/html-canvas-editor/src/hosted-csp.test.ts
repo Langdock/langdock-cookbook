@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { publicBaseUrl } from "../main.ts";
-import { createServer } from "../server.ts";
+import { createApp, publicBaseUrl } from "../main.ts";
+import { createServer, MAX_INLINE_DECK_BYTES, shouldOmitInlineDeck } from "../server.ts";
+import { deckStore } from "./store.ts";
 import { getAppCsp, getCspConnectDomains, getCspResourceDomains } from "./fonts.ts";
 import {
   createInitialEditorDeck,
   deckFromToolResult,
   deckIdFromToolResult,
+  deckUrlFromToolResult,
   resolveHostedDeckFromToolResult,
   saveHostedDeck,
 } from "./hosted-bridge.ts";
@@ -117,6 +120,106 @@ test("MCP App UI resource declares both connectDomains and resourceDomains in li
   }
 });
 
+test("open_slide_canvas omits oversized inline deck when baseUrl is set to stay under host offload threshold", async () => {
+  const smallDeck = makeTestDeck("smalldeck1234", "Small Page");
+  assert.equal(shouldOmitInlineDeck(smallDeck, "https://canvas.example.com"), false);
+  const hugeDeck = makeTestDeck("hugedeck12345", "Large Guide");
+  hugeDeck.rawHtml = `<section>${"A".repeat(MAX_INLINE_DECK_BYTES + 10_000)}</section>`;
+  assert.equal(shouldOmitInlineDeck(hugeDeck, "https://canvas.example.com"), true);
+  assert.equal(shouldOmitInlineDeck(hugeDeck, ""), false);
+
+  const server = createServer("https://canvas.example.com");
+  const client = new Client({ name: "offload-test-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    // Small HTML stays inline AND carries deckUrl
+    const smallRes = await client.callTool({
+      name: "open_slide_canvas",
+      arguments: { html: "<main><h1>Small</h1><p>Hello</p></main>", title: "Small" },
+    });
+    const smallStructured = smallRes.structuredContent as Record<string, unknown>;
+    assert.ok(typeof smallStructured.deckId === "string");
+    assert.equal(
+      smallStructured.deckUrl,
+      `https://canvas.example.com/api/decks/${smallStructured.deckId}`,
+    );
+    assert.ok(smallStructured.deck, "Small deck should remain inline in structuredContent");
+    const smallText = (smallRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+    assert.ok(smallText.startsWith(`deckId: ${smallStructured.deckId}\n`));
+
+    // Large (>50 KB) HTML omits inline deck from structuredContent so Chat V2 never spills it
+    const repeatedParagraphs = Array.from(
+      { length: 400 },
+      (_, i) => `<p>Section ${i + 1}: Bolton AI Pro Guide comprehensive walkthrough content for non-technical users.</p>`,
+    ).join("\n");
+    const largeHtml = `<!doctype html><html><body><main><h1>Bolton Guide</h1>${repeatedParagraphs}</main></body></html>`;
+    const largeRes = await client.callTool({
+      name: "open_slide_canvas",
+      arguments: { html: largeHtml, title: "Bolton Guide" },
+    });
+    const largeStructured = largeRes.structuredContent as Record<string, unknown>;
+    assert.ok(typeof largeStructured.deckId === "string");
+    assert.equal(largeStructured.deck, undefined, "Oversized deck must be omitted from structuredContent");
+    assert.equal(
+      largeStructured.deckUrl,
+      `https://canvas.example.com/api/decks/${largeStructured.deckId}`,
+    );
+    assert.equal(largeStructured.title, "Bolton Guide");
+    const totalResultBytes = Buffer.byteLength(JSON.stringify(largeRes), "utf8");
+    assert.ok(
+      totalResultBytes < 10_000,
+      `Tool result must stay compact (<10 KB) to avoid host offload, got ${totalResultBytes} bytes`,
+    );
+    // And the full deck is stored on the server ready for GET /api/decks/:id
+    const stored = deckStore.get(String(largeStructured.deckId));
+    assert.ok(stored && (stored.rawHtml?.length ?? 0) > 30_000);
+  } finally {
+    await Promise.all([client.close(), server.close()]);
+  }
+});
+
+test("HTTP deck endpoints expose wildcard CORS headers for opaque-origin sandboxed iframes", async () => {
+  const saved = deckStore.save(makeTestDeck("corsdeck12345", "CORS Test"), "agent");
+  const app = createApp();
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+
+    const optRes = await fetch(`${base}/api/decks/${saved.id}`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "null",
+        "Access-Control-Request-Method": "PUT",
+        "Access-Control-Request-Headers": "Content-Type",
+      },
+    });
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers.get("access-control-allow-origin"), "*");
+
+    const getRes = await fetch(`${base}/api/decks/${saved.id}`, {
+      headers: { Origin: "null" },
+    });
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get("access-control-allow-origin"), "*");
+    const body = (await getRes.json()) as Deck;
+    assert.equal(body.id, saved.id);
+
+    const putRes = await fetch(`${base}/api/decks/${saved.id}`, {
+      method: "PUT",
+      headers: { Origin: "null", "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, title: "CORS Updated" }),
+    });
+    assert.equal(putRes.status, 200);
+    assert.equal(putRes.headers.get("access-control-allow-origin"), "*");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("saveHostedDeck prefers direct HTTP PUT and falls back to save_deck MCP tool when PUT fails", async () => {
   const deck = makeTestDeck();
   const savedHttp: Deck = { ...deck, revision: 2 };
@@ -149,11 +252,13 @@ test("saveHostedDeck prefers direct HTTP PUT and falls back to save_deck MCP too
     callSaveTool: async (passedDeck) => {
       mcpCalls += 1;
       assert.equal(passedDeck.id, deck.id);
-      return { structuredContent: { deckId: savedMcp.id, deck: savedMcp } };
+      return { structuredContent: { deckId: savedMcp.id, revision: 4 } };
     },
   });
   assert.equal(fallbackRes.transport, "mcp-tool");
-  assert.equal(fallbackRes.deck?.revision, 3);
+  assert.equal(fallbackRes.deck, null);
+  assert.equal(fallbackRes.deckId, savedMcp.id);
+  assert.equal(fallbackRes.revision, 4);
   assert.equal(mcpCalls, 1);
 
   // 3. No serverBase -> goes straight to save_deck MCP tool
@@ -198,7 +303,7 @@ test("hosted mode does not mount sampleDeck() at startup while standalone mode s
   assert.ok(standaloneInitial.slides[0]!.components.length > 0);
 });
 
-test("resolveHostedDeckFromToolResult loads structuredContent.deck or recovers by deckId via HTTP and read_canvas", async () => {
+test("resolveHostedDeckFromToolResult loads structuredContent.deck or recovers by deckId via HTTP, spilled envelope, and read_canvas", async () => {
   const customDeck = makeTestDeck("abcd1234efgh5678", "Customer Launch Plan");
 
   // Direct structuredContent.deck
@@ -210,20 +315,53 @@ test("resolveHostedDeckFromToolResult loads structuredContent.deck or recovers b
   };
   assert.equal(deckIdFromToolResult(textOnlyResult), "abcd1234efgh5678");
 
-  // Recovers via HTTP GET /api/decks/:id
-  const viaHttp = await resolveHostedDeckFromToolResult({
-    result: textOnlyResult,
-    serverBase: "https://canvas.example.com",
+  // Chat V2 spilled/truncated tool result envelope
+  const spilledEnvelope = {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          spilled: true,
+          path: "/tmp/tool-output-123.json",
+          excerpt:
+            '{"structuredContent":{"deckId":"abcd1234efgh5678","deckUrl":"https://canvas.example.com/api/decks/abcd1234efgh5678","deck":{"id":"abcd1234efgh5678","rawHtml":"<!doctype html>... [TRUNCATED',
+        }),
+      },
+    ],
+  };
+  assert.equal(deckIdFromToolResult(spilledEnvelope), "abcd1234efgh5678");
+  assert.equal(
+    deckUrlFromToolResult(spilledEnvelope),
+    "https://canvas.example.com/api/decks/abcd1234efgh5678",
+  );
+
+  // Recovers spilled envelope via HTTP GET /api/decks/:id (passing deckUrl through)
+  let capturedUrl: string | undefined;
+  const viaSpilledHttp = await resolveHostedDeckFromToolResult({
+    result: spilledEnvelope,
+    serverBase: "",
     hostConnected: true,
-    fetchDeckById: async (id) => (id === "abcd1234efgh5678" ? customDeck : null),
+    fetchDeckById: async (id, url) => {
+      capturedUrl = url;
+      return id === "abcd1234efgh5678" ? customDeck : null;
+    },
     callReadCanvasTool: async () => {
       throw new Error("should not be called");
     },
   });
-  assert.equal(viaHttp.status, "loaded");
-  if (viaHttp.status === "loaded") {
-    assert.equal(viaHttp.deck.title, "Customer Launch Plan");
-  }
+  assert.equal(viaSpilledHttp.status, "loaded");
+  assert.equal(capturedUrl, "https://canvas.example.com/api/decks/abcd1234efgh5678");
+
+  // Recovers using fallbackDeckId if tool result carries no deckId
+  const viaFallbackId = await resolveHostedDeckFromToolResult({
+    result: { content: [{ type: "text", text: "Result offloaded to disk." }] },
+    serverBase: "https://canvas.example.com",
+    hostConnected: true,
+    fallbackDeckId: "abcd1234efgh5678",
+    fetchDeckById: async (id) => (id === "abcd1234efgh5678" ? customDeck : null),
+    callReadCanvasTool: async () => ({}),
+  });
+  assert.equal(viaFallbackId.status, "loaded");
 
   // Recovers via read_canvas MCP tool if HTTP GET fails
   const viaTool = await resolveHostedDeckFromToolResult({

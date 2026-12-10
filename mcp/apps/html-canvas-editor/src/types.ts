@@ -35,6 +35,8 @@ export type SlideComponent = {
   lineHeight?: number;
   /** px */
   letterSpacing?: number;
+  /** Optional text wrapping mode (e.g. "nowrap" for single-line buttons/pills). */
+  whiteSpace?: "normal" | "pre-wrap" | "nowrap";
   /** Entrance animation, preserved from the imported deck and re-emitted on export. */
   animation?: LayerAnimation;
   src?: string;
@@ -529,4 +531,48 @@ export function renderArrowSvgMarkup(comp: SlideComponent): {
     : "";
 
   return { svg, labelHtml, midLocalX, midLocalY };
+}
+
+/**
+ * Return all higher-z-index layers spatially enclosed within `container`
+ * (within `tolerance` px), plus any group siblings of enclosed atomic groups.
+ * Used when dragging a container card/banner so its interior headings, body
+ * text, images, and buttons move cleanly with it (unless Alt is held to detach).
+ */
+export function findEnclosedHigherZLayers(
+  components: SlideComponent[],
+  container: SlideComponent,
+  tolerance = 4,
+): SlideComponent[] {
+  const containerIdx = components.findIndex((c) => c.id === container.id);
+  if (containerIdx < 0) return [];
+  const left = container.x - tolerance;
+  const top = container.y - tolerance;
+  const right = container.x + container.width + tolerance;
+  const bottom = container.y + container.height + tolerance;
+
+  const enclosedIds = new Set<string>();
+  const enclosedGroups = new Set<string>();
+
+  for (let i = containerIdx + 1; i < components.length; i++) {
+    const c = components[i]!;
+    if (c.id === container.id) continue;
+    const cRight = c.x + c.width;
+    const cBottom = c.y + c.height;
+    if (c.x >= left && c.y >= top && cRight <= right && cBottom <= bottom) {
+      enclosedIds.add(c.id);
+      if (c.groupId) enclosedGroups.add(c.groupId);
+    }
+  }
+
+  if (enclosedGroups.size > 0) {
+    for (let i = containerIdx + 1; i < components.length; i++) {
+      const c = components[i]!;
+      if (c.groupId && enclosedGroups.has(c.groupId)) {
+        enclosedIds.add(c.id);
+      }
+    }
+  }
+
+  return components.filter((c) => enclosedIds.has(c.id));
 }

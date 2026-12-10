@@ -3,6 +3,8 @@ import { SlideEditor } from "./editor.ts";
 import { getCustomFontUrls } from "./fonts.ts";
 import {
   createInitialEditorDeck,
+  deckIdFromToolResult,
+  deckUrlFromToolResult,
   resolveHostedDeckFromToolResult,
   saveHostedDeck,
   type ToolResultLike,
@@ -46,23 +48,30 @@ const hostedLoadingEl = document.getElementById("hosted-loading") as HTMLElement
 const hostedSpinnerEl = document.getElementById("hosted-loading-spinner") as HTMLElement | null;
 const hostedTitleEl = document.getElementById("hosted-loading-title") as HTMLElement | null;
 const hostedDetailEl = document.getElementById("hosted-loading-detail") as HTMLElement | null;
+const hostedRetryBtn = document.getElementById("hosted-retry-btn") as HTMLButtonElement | null;
 const hostedStartBlankBtn = document.getElementById("hosted-start-blank-btn") as HTMLButtonElement | null;
 
 let hostedDeckLoaded = standalone;
 let pendingToolDeckId: string | null = null;
+let lastRecoverableDeckId: string | null = null;
+let lastRecoverableDeckUrl: string | undefined;
 let hostedWaitTimer: number | undefined;
+let lastToolResultKey = "";
+let lastToolResultAt = 0;
 
 function showHostedOverlay(options: {
   title: string;
   detail: string;
   spinning: boolean;
   showStartBlank?: boolean;
+  showRetry?: boolean;
 }) {
   if (standalone || !hostedLoadingEl) return;
   hostedLoadingEl.hidden = false;
   if (hostedSpinnerEl) hostedSpinnerEl.hidden = !options.spinning;
   if (hostedTitleEl) hostedTitleEl.textContent = options.title;
   if (hostedDetailEl) hostedDetailEl.textContent = options.detail;
+  if (hostedRetryBtn) hostedRetryBtn.hidden = !(options.showRetry && lastRecoverableDeckId);
   if (hostedStartBlankBtn) hostedStartBlankBtn.hidden = !options.showStartBlank;
 }
 
@@ -256,16 +265,27 @@ function applyRemoteDeck(incoming: Deck) {
   void syncModelContext(incoming);
 }
 
-async function fetchDeckById(deckId: string): Promise<Deck | null> {
-  if (!serverBase || !deckId) return null;
-  try {
-    const response = await fetch(`${serverBase}/api/decks/${encodeURIComponent(deckId)}`);
-    if (!response.ok) return null;
-    const deck = (await response.json()) as Deck;
-    return deck?.slides?.length ? deck : null;
-  } catch {
-    return null;
+async function fetchDeckById(deckId: string, deckUrl?: string): Promise<Deck | null> {
+  const candidates: string[] = [];
+  if (serverBase && deckId) {
+    candidates.push(`${serverBase}/api/decks/${encodeURIComponent(deckId)}`);
   }
+  if (deckUrl && !candidates.includes(deckUrl)) {
+    candidates.push(deckUrl);
+  }
+  for (const url of candidates) {
+    try {
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) continue;
+      const deck = (await response.json()) as Deck;
+      if (deck?.slides?.length) return deck;
+    } catch {
+      // try next candidate or fall back to read_canvas MCP tool
+    }
+  }
+  return null;
 }
 
 async function fetchAndApplyIfNewer(deckId: string) {
@@ -484,19 +504,25 @@ async function saveStandalone() {
  */
 async function saveHosted() {
   const deck = deckForSave();
-  const { deck: saved } = await saveHostedDeck({
+  const { deck: saved, deckId: savedId, revision: savedRevision } = await saveHostedDeck({
     deck,
     serverBase,
     hostConnected,
     putDeck,
     callSaveTool: (d) => app.callServerTool({ name: "save_deck", arguments: { deck: d } }) as Promise<ToolResultLike>,
   });
-  if (saved?.id) {
-    recordDeckVersion(saved);
-    editor.adoptId(saved.id);
-    if (saved.revision) editor.deck.revision = saved.revision;
-    watchDeck(saved);
-    void syncModelContext(saved);
+  const effectiveId = saved?.id ?? savedId;
+  if (effectiveId) {
+    const effectiveDeck: Deck = saved ?? {
+      ...deck,
+      id: effectiveId,
+      revision: savedRevision ?? deck.revision,
+    };
+    recordDeckVersion(effectiveDeck);
+    editor.adoptId(effectiveId);
+    if (effectiveDeck.revision) editor.deck.revision = effectiveDeck.revision;
+    watchDeck(effectiveDeck);
+    void syncModelContext(effectiveDeck);
   }
 }
 
@@ -738,6 +764,7 @@ editor.onPresentEnd = () => {
 
 function applyLoadedHostedDeck(deck: Deck, statusLabel = "Ready") {
   hostedDeckLoaded = true;
+  if (deck.id) lastRecoverableDeckId = deck.id;
   window.clearTimeout(hostedWaitTimer);
   hostedWaitTimer = undefined;
   hideHostedOverlay();
@@ -746,11 +773,75 @@ function applyLoadedHostedDeck(deck: Deck, statusLabel = "Ready") {
   void syncModelContext(deck);
 }
 
+async function retryRecoverDeck(deckId: string, deckUrl?: string) {
+  lastRecoverableDeckId = deckId;
+  if (deckUrl) lastRecoverableDeckUrl = deckUrl;
+  window.clearTimeout(hostedWaitTimer);
+  hostedWaitTimer = undefined;
+  showHostedOverlay({
+    title: "Opening your page…",
+    detail: "Trying to load your document again",
+    spinning: true,
+    showRetry: false,
+    showStartBlank: false,
+  });
+  const outcome = await resolveHostedDeckFromToolResult({
+    result: { structuredContent: { deckId, ...(deckUrl ? { deckUrl } : {}) } },
+    serverBase,
+    hostConnected,
+    fallbackDeckId: deckId,
+    fetchDeckById,
+    callReadCanvasTool: (id) =>
+      app.callServerTool({ name: "read_canvas", arguments: { deckId: id } }) as Promise<ToolResultLike>,
+  });
+  if (outcome.status === "loaded") {
+    applyLoadedHostedDeck(outcome.deck, "Ready");
+    return;
+  }
+  showHostedOverlay({
+    title: "Couldn't open your page yet",
+    detail: "Try again in a moment, or start with a blank page.",
+    spinning: false,
+    showRetry: true,
+    showStartBlank: true,
+  });
+}
+
+hostedRetryBtn?.addEventListener("click", () => {
+  if (!lastRecoverableDeckId) return;
+  void retryRecoverDeck(lastRecoverableDeckId, lastRecoverableDeckUrl);
+});
+
+function toolResultFingerprint(result: ToolResultLike): string {
+  const deckId = deckIdFromToolResult(result) ?? "";
+  const structured = result.structuredContent as { revision?: unknown; deck?: { revision?: unknown } } | undefined;
+  const rev = structured?.revision ?? structured?.deck?.revision ?? "";
+  const firstText = result.content?.find((p) => p.type === "text" && typeof p.text === "string")?.text?.slice(0, 120) ?? "";
+  return `${result.isError ? "err" : "ok"}|${deckId}|${String(rev)}|${firstText}`;
+}
+
 async function handleToolResult(result: ToolResultLike) {
+  const key = toolResultFingerprint(result);
+  const now = Date.now();
+  if (key && key === lastToolResultKey && now - lastToolResultAt < 1500) {
+    return;
+  }
+  lastToolResultKey = key;
+  lastToolResultAt = now;
+
+  window.clearTimeout(hostedWaitTimer);
+  hostedWaitTimer = undefined;
+
+  const detectedId = deckIdFromToolResult(result) ?? pendingToolDeckId;
+  const detectedUrl = deckUrlFromToolResult(result) ?? undefined;
+  if (detectedId) lastRecoverableDeckId = detectedId;
+  if (detectedUrl) lastRecoverableDeckUrl = detectedUrl;
+
   const outcome = await resolveHostedDeckFromToolResult({
     result,
     serverBase,
     hostConnected,
+    fallbackDeckId: pendingToolDeckId ?? lastRecoverableDeckId,
     fetchDeckById,
     callReadCanvasTool: (deckId) =>
       app.callServerTool({ name: "read_canvas", arguments: { deckId } }) as Promise<ToolResultLike>,
@@ -759,19 +850,26 @@ async function handleToolResult(result: ToolResultLike) {
     applyLoadedHostedDeck(outcome.deck, "Ready");
     return;
   }
+  if (outcome.deckId) lastRecoverableDeckId = outcome.deckId;
+  if (outcome.status === "missing" && outcome.deckUrl) lastRecoverableDeckUrl = outcome.deckUrl;
+
   if (!hostedDeckLoaded) {
     if (outcome.status === "error") {
       showHostedOverlay({
         title: "Couldn't open this page",
         detail: "Ask the assistant to try again, or start with a blank page.",
         spinning: false,
+        showRetry: Boolean(lastRecoverableDeckId),
         showStartBlank: true,
       });
     } else {
       showHostedOverlay({
-        title: "No document arrived yet",
-        detail: "Ask the assistant to open your document again, or start with a blank page.",
+        title: "Couldn't open your page yet",
+        detail: lastRecoverableDeckId
+          ? "Try opening it again, or start with a blank page."
+          : "Ask the assistant to open your document again, or start with a blank page.",
         spinning: false,
+        showRetry: Boolean(lastRecoverableDeckId),
         showStartBlank: true,
       });
     }
@@ -790,12 +888,14 @@ function handleToolInputArgs(args: Record<string, unknown> | undefined) {
   if (!args || hostedDeckLoaded) return;
   if (typeof args.deckId === "string" && args.deckId.trim()) {
     pendingToolDeckId = args.deckId.trim();
+    lastRecoverableDeckId = pendingToolDeckId;
   }
   if (typeof args.title === "string" && args.title.trim()) {
     showHostedOverlay({
       title: `Opening “${args.title.trim()}”…`,
       detail: "Getting everything ready for you",
       spinning: true,
+      showRetry: false,
       showStartBlank: false,
     });
   }
@@ -813,6 +913,32 @@ app.ontoolresult = (result) => {
   void handleToolResult(result as ToolResultLike);
 };
 
+app.onerror = () => {
+  // Handled gracefully via overlay / retry fallback; never crash hosted UI.
+};
+
+// Raw JSON-RPC postMessage safety fallback in case a host delivers
+// ui/notifications/tool-result or tool-input in a shape the SDK drops.
+if (!standalone) {
+  window.addEventListener("message", (event: MessageEvent) => {
+    const data = event.data as
+      | { jsonrpc?: string; method?: string; params?: Record<string, unknown> }
+      | null
+      | undefined;
+    if (!data || typeof data !== "object" || data.jsonrpc !== "2.0" || typeof data.method !== "string") {
+      return;
+    }
+    if (data.method === "ui/notifications/tool-input" || data.method === "ui/notifications/tool-input-partial") {
+      const args = (data.params?.arguments as Record<string, unknown> | undefined) ?? undefined;
+      handleToolInputArgs(args);
+      return;
+    }
+    if (data.method === "ui/notifications/tool-result" && data.params) {
+      void handleToolResult(data.params as ToolResultLike);
+    }
+  });
+}
+
 app.ontoolcancelled = () => {
   if (hostedDeckLoaded) return;
   window.clearTimeout(hostedWaitTimer);
@@ -821,6 +947,7 @@ app.ontoolcancelled = () => {
     title: "Opening was cancelled",
     detail: "Ask the assistant to open your document again, or start with a blank page.",
     spinning: false,
+    showRetry: Boolean(lastRecoverableDeckId),
     showStartBlank: true,
   });
 };
@@ -875,8 +1002,9 @@ async function start() {
       if (!hostedDeckLoaded) {
         showHostedOverlay({
           title: "Still waiting for your page…",
-          detail: "If nothing appears, ask the assistant to open it again or start with a blank page.",
+          detail: "If nothing appears, try again or start with a blank page.",
           spinning: true,
+          showRetry: Boolean(lastRecoverableDeckId),
           showStartBlank: true,
         });
       }

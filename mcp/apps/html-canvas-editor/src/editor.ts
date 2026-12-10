@@ -40,6 +40,7 @@ import {
   contentBounds,
   defaultComponent,
   emptySlide,
+  findEnclosedHigherZLayers,
   isTextual,
   renderArrowSvgMarkup,
   slideSize,
@@ -155,10 +156,14 @@ export class SlideEditor {
         origin: SlideComponent;
         /** Every selected layer as it was when the drag started (move). */
         origins?: SlideComponent[];
+        /** Higher-z layers enclosed inside a dragged container (move; detached when Alt is held). */
+        enclosedOrigins?: SlideComponent[];
         /** Marquee: selection to keep when Shift was held. */
         keep?: string[];
         /** Clicking an already-selected text item a second time (without dragging) enters inline edit. */
         canClickEdit?: boolean;
+        /** Deferred Alt-click layer cycle when Alt+pointerdown lands on a selected detachable container. */
+        altCycleTargetId?: string;
         moved: boolean;
       }
     | null = null;
@@ -255,11 +260,14 @@ export class SlideEditor {
         if (targetDeck.mode) flattened.mode = targetDeck.mode;
         if (targetDeck.revision !== undefined) flattened.revision = targetDeck.revision;
         this.deck = flattened;
+        prepareDeckFonts(this.deck);
+        ensureFontStyles(this.deck.fontCss);
         this.committed = snapshot(flattened);
         this.history = [];
         this.future = [];
-        this.status = "Imported slide is editable";
+        this.status = "Ready";
         this.render();
+        if (!this.userZoomed) this.fit();
         this.onChange?.(this.committed);
       }
     } finally {
@@ -735,10 +743,23 @@ export class SlideEditor {
 
     const hits = this.hitsAt(point.x, point.y);
     let hit = hits[0];
+    let altCycleTargetId: string | undefined;
     if (event.altKey && hits.length > 1 && this.selectedId) {
       const currentIdx = hits.findIndex((c) => c.id === this.selectedId);
       if (currentIdx >= 0) {
-        hit = hits[(currentIdx + 1) % hits.length];
+        const current = hits[currentIdx]!;
+        const isDetachableContainer =
+          currentIdx === 0 &&
+          current.type === "container" &&
+          !current.groupId &&
+          findEnclosedHigherZLayers(this.current().components, current).length > 0;
+        if (isDetachableContainer) {
+          // Keep the container as the drag target so Alt+drag detaches it from its
+          // enclosed children; if the user releases without dragging, cycle on pointerup.
+          altCycleTargetId = hits[(currentIdx + 1) % hits.length]!.id;
+        } else {
+          hit = hits[(currentIdx + 1) % hits.length];
+        }
       }
     }
     const additive = event.shiftKey || event.metaKey || event.ctrlKey;
@@ -775,13 +796,22 @@ export class SlideEditor {
         } else if (!this.isSelected(hit.id)) {
           this.selectedId = hit.id;
         }
+        const selectedLayers = this.selectedAll();
+        const enclosedOrigins =
+          selectedLayers.length === 1 &&
+          selectedLayers[0]!.type === "container" &&
+          !selectedLayers[0]!.groupId
+            ? findEnclosedHigherZLayers(this.current().components, selectedLayers[0]!).map((c) => structuredClone(c))
+            : undefined;
         this.drag = {
           kind: "move",
           startX: event.clientX,
           startY: event.clientY,
           origin: structuredClone(hit),
-          origins: this.selectedAll().map((component) => structuredClone(component)),
+          origins: selectedLayers.map((component) => structuredClone(component)),
+          enclosedOrigins: enclosedOrigins?.length ? enclosedOrigins : undefined,
           canClickEdit: wasPrimarySelected && Boolean(isTextual(hit)),
+          altCycleTargetId,
           moved: false,
         };
       }
@@ -922,32 +952,44 @@ export class SlideEditor {
       const sy = snap(origin.y + dy, useGrid) - origin.y;
       let gx = sx;
       let gy = sy;
+      const moveWithEnclosed = Boolean(this.drag.enclosedOrigins?.length) && !event.altKey;
+      const activeMoving = moveWithEnclosed
+        ? [...(this.drag.origins ?? [origin]), ...(this.drag.enclosedOrigins ?? [])]
+        : (this.drag.origins ?? [origin]);
       // Only clamp to slide bounds when explicitly in boxed slide mode.
       if (this.deck.mode === "slide") {
-        for (const o of this.drag.origins ?? [origin]) {
+        for (const o of activeMoving) {
           gx = Math.max(-o.x, Math.min(gx, size.width - o.width - o.x));
           gy = Math.max(-o.y, Math.min(gy, size.height - o.height - o.y));
         }
       }
-      for (const o of this.drag.origins ?? [origin]) {
+      const applyOffset = (o: SlideComponent, ox: number, oy: number) => {
         const index = slide.components.findIndex((component) => component.id === o.id);
-        if (index < 0) continue;
+        if (index < 0) return;
         const current = slide.components[index]!;
         if (o.type === "arrow") {
           const movedArrow = syncArrowBounds({
             ...current,
-            x: o.x + gx,
-            y: o.y + gy,
-            x1: (o.x1 ?? o.x + 16) + gx,
-            y1: (o.y1 ?? o.y + o.height / 2) + gy,
-            x2: (o.x2 ?? o.x + o.width - 16) + gx,
-            y2: (o.y2 ?? o.y + o.height / 2) + gy,
+            x: o.x + ox,
+            y: o.y + oy,
+            x1: (o.x1 ?? o.x + 16) + ox,
+            y1: (o.y1 ?? o.y + o.height / 2) + oy,
+            x2: (o.x2 ?? o.x + o.width - 16) + ox,
+            y2: (o.y2 ?? o.y + o.height / 2) + oy,
           });
           slide.components[index] = movedArrow;
           this.updateArrowNode(movedArrow);
         } else {
-          slide.components[index] = { ...current, x: o.x + gx, y: o.y + gy };
+          slide.components[index] = { ...current, x: o.x + ox, y: o.y + oy };
           this.positionNode(slide.components[index]!);
+        }
+      };
+      for (const o of this.drag.origins ?? [origin]) {
+        applyOffset(o, gx, gy);
+      }
+      if (this.drag.enclosedOrigins?.length) {
+        for (const o of this.drag.enclosedOrigins) {
+          applyOffset(o, moveWithEnclosed ? gx : 0, moveWithEnclosed ? gy : 0);
         }
       }
     } else {
@@ -1048,6 +1090,14 @@ export class SlideEditor {
               ? `Moved ${drag.origins!.length} layers`
               : "Moved";
       this.commit(label);
+      return;
+    }
+    if (drag.kind === "move" && drag.altCycleTargetId) {
+      this.selectedId = drag.altCycleTargetId;
+      this.setPropsOpen(this.selectedIds.length > 0);
+      this.renderOverlay();
+      this.renderLayers();
+      this.renderProps();
       return;
     }
     // Clicking an already-selected text component a second time (without dragging)
@@ -5002,6 +5052,7 @@ function describeAnimation(anim: LayerAnimation): string {
   const when = anim.step ? `click ${anim.step}` : "with the slide";
   return `${EFFECT_LABELS[anim.effect] ?? anim.effect} (${when})`;
 }
+
 
 function intersects(
   a: { x: number; y: number; width: number; height: number },

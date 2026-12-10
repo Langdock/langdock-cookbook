@@ -266,10 +266,26 @@ async function applyDeckUpdate(
   );
 }
 
-function deckResult(deck: Deck, extra?: string) {
+/**
+ * Maximum serialized deck byte size to inline inside MCP `structuredContent`.
+ * Hosts such as Langdock Chat V2 offload tool results above ~50 KB to disk and
+ * replace them with a truncated `{ excerpt, spilled: true }` envelope, breaking
+ * iframe hydration. Staying well below that limit ensures `structuredContent`
+ * always arrives intact with `deckId` + `deckUrl`, and the iframe fetches the
+ * full deck directly over `GET /api/decks/:id`.
+ */
+export const MAX_INLINE_DECK_BYTES = 24_000;
+
+export function shouldOmitInlineDeck(deck: Deck, baseUrl: string): boolean {
+  if (!baseUrl.trim()) return false;
+  return Buffer.byteLength(JSON.stringify(deck), "utf8") > MAX_INLINE_DECK_BYTES;
+}
+
+function deckResult(deck: Deck, extra?: string, baseUrl = "") {
   const header = extra ? `${extra}\n\n` : "";
   // Keep the model-facing text small: the deck itself (which can carry inline
-  // images) only matters to the canvas, which gets it via structuredContent.
+  // images or large HTML) is loaded by the canvas via GET /api/decks/:id when
+  // it exceeds MAX_INLINE_DECK_BYTES so MCP hosts never spill/truncate the result.
   const slides = deck.slides
     .map((slide, index) => {
       const counts: Record<string, number> = {};
@@ -288,19 +304,27 @@ function deckResult(deck: Deck, extra?: string) {
     : "";
   const antiLoopHint =
     "\n\nIMPORTANT: Do NOT call open_slide_canvas again to test, probe, or edit — the card is already live in the user's chat. Use update_canvas with this deckId for any changes.";
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const deckUrl = normalizedBase && deck.id ? `${normalizedBase}/api/decks/${encodeURIComponent(deck.id)}` : undefined;
+  const omitInline = shouldOmitInlineDeck(deck, normalizedBase);
+  const structuredContent: Record<string, unknown> = {
+    deckId: deck.id,
+    mode: deck.mode ?? "free",
+    revision: deck.revision ?? 1,
+    title: deck.title,
+    slideCount: deck.slides.length,
+  };
+  if (deckUrl) structuredContent.deckUrl = deckUrl;
+  if (!omitInline) structuredContent.deck = deck;
+
   return {
     content: [
       {
         type: "text" as const,
-        text: `${header}deckId: ${deck.id}\nmode: ${deck.mode ?? "free"}\nrevision: ${deck.revision ?? 1}${rawHtmlNote}\n${deckSummary(deck)}\n${slides}${antiLoopHint}`,
+        text: `deckId: ${deck.id}\n${header}mode: ${deck.mode ?? "free"}\nrevision: ${deck.revision ?? 1}${rawHtmlNote}\n${deckSummary(deck)}\n${slides}${antiLoopHint}`,
       },
     ],
-    structuredContent: {
-      deckId: deck.id,
-      mode: deck.mode ?? "free",
-      revision: deck.revision ?? 1,
-      deck,
-    },
+    structuredContent,
   };
 }
 
@@ -423,11 +447,11 @@ export function createServer(baseUrl = ""): McpServer {
           const hasUpdates = Boolean(input.file || input.html?.trim() || input.title || requestedMode);
           if (hasUpdates) {
             const updated = await applyDeckUpdate(input.deckId, { ...input, mode: requestedMode });
-            return deckResult(updated, "Updated the canvas in place.");
+            return deckResult(updated, "Updated the canvas in place.", baseUrl);
           }
           const existing = deckStore.get(input.deckId);
           if (!existing) return unknownDeck(input.deckId);
-          return deckResult(existing, "Reopened the canvas.");
+          return deckResult(existing, "Reopened the canvas.", baseUrl);
         }
         const source = await resolveSource(input);
         if (source) {
@@ -454,10 +478,11 @@ export function createServer(baseUrl = ""): McpServer {
             input.file
               ? `Opened the canvas with ${input.file.fileName}. The user edits it directly; use read_canvas and update_canvas for follow-up changes.`
               : "Opened the canvas with the provided HTML. Use read_canvas and update_canvas for follow-up changes.",
+            baseUrl,
           );
         }
         const blank = deckStore.createBlank(input.title, requestedMode ?? "free");
-        return deckResult(blank, "Opened a blank canvas.");
+        return deckResult(blank, "Opened a blank canvas.", baseUrl);
       } catch (error) {
         return errorResult(error instanceof Error ? error.message : String(error));
       }
@@ -541,7 +566,7 @@ export function createServer(baseUrl = ""): McpServer {
           return errorResult("Provide at least one of `html`, `file`, `title`, or `mode` to update the canvas.");
         }
         const updated = await applyDeckUpdate(target.id, { ...input, mode: requestedMode });
-        return deckResult(updated, "Updated the canvas in place (live synced to the open editor).");
+        return deckResult(updated, "Updated the canvas in place (live synced to the open editor).", baseUrl);
       } catch (error) {
         return errorResult(error instanceof Error ? error.message : String(error));
       }
@@ -823,7 +848,7 @@ export function createServer(baseUrl = ""): McpServer {
       inputSchema: { deck: deckSchema },
       _meta: { ui: { visibility: ["app"] } },
     },
-    async ({ deck }) => deckResult(deckStore.save(deck as Deck, "user"), "Saved."),
+    async ({ deck }) => deckResult(deckStore.save(deck as Deck, "user"), "Saved.", baseUrl),
   );
 
   return server;

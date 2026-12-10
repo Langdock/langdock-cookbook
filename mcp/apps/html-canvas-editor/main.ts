@@ -57,7 +57,15 @@ function requireMcpAuth(req: Request, res: Response, next: () => void) {
 
 export function createApp() {
   const app = express();
-  app.use(cors());
+  // Explicitly allow opaque-origin ("null") sandboxed MCP App iframes to fetch
+  // and autosave decks via GET/PUT /api/decks/:id and SSE /events.
+  app.use(
+    cors({
+      origin: "*",
+      methods: ["GET", "POST", "PUT", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization", "Accept"],
+    }),
+  );
   // Decks carry their images and fonts inline.
   app.use(express.json({ limit: "32mb" }));
 
@@ -90,6 +98,7 @@ export function createApp() {
   // Live Server-Sent Events stream for a specific deckId so an open canvas UI
   // immediately reflects agent updates made via `update_canvas` or `open_slide_canvas`.
   app.get("/api/decks/:id/events", (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
     const id = String(req.params.id);
     if (!isValidDeckId(id)) {
       res.status(400).json({ error: "Invalid deck id" });
@@ -160,7 +169,15 @@ export function createApp() {
     res.on("close", cleanup);
   });
 
+  app.options("/api/decks/:id", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
+    res.status(204).end();
+  });
+
   app.get("/api/decks/:id", (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
     const id = String(req.params.id);
     if (!isValidDeckId(id)) {
       res.status(400).json({ error: "Invalid deck id" });
@@ -197,6 +214,7 @@ export function createApp() {
   });
 
   app.put("/api/decks/:id", (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
     const id = String(req.params.id);
     if (!isValidDeckId(id)) {
       res.status(400).json({ error: "Invalid deck id" });
