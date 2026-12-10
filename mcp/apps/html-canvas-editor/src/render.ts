@@ -15,6 +15,12 @@ const SAFE_INLINE_TAGS = new Set([
   "SUB",
   "SUP",
   "CODE",
+  "KBD",
+  "ABBR",
+  "CITE",
+  "Q",
+  "DEL",
+  "INS",
   "A",
   "BR",
   "WBR",
@@ -34,11 +40,31 @@ const SAFE_INLINE_STYLE_PROPS = new Set([
   "letter-spacing",
   "border-radius",
   "border-bottom",
+  "box-shadow",
+  "box-decoration-break",
+  "-webkit-box-decoration-break",
   "padding",
   "padding-top",
   "padding-right",
   "padding-bottom",
   "padding-left",
+  "border",
+  "border-top",
+  "border-right",
+  "border-left",
+  "vertical-align",
+  "text-decoration-color",
+  "text-decoration-thickness",
+  "text-underline-offset",
+  "opacity",
+  "background-image",
+  "background-clip",
+  "-webkit-background-clip",
+  "-webkit-text-fill-color",
+  "display",
+  "white-space",
+  "font-variant-numeric",
+  "word-spacing",
 ]);
 
 function normalizeInlineComparableText(value: string): string {
@@ -48,19 +74,73 @@ function normalizeInlineComparableText(value: string): string {
     .trim();
 }
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  mdash: "\u2014",
+  ndash: "\u2013",
+  rsquo: "\u2019",
+  lsquo: "\u2018",
+  rdquo: "\u201d",
+  ldquo: "\u201c",
+  hellip: "\u2026",
+  copy: "\u00a9",
+  reg: "\u00ae",
+  trade: "\u2122",
+  times: "\u00d7",
+  divide: "\u00f7",
+  euro: "\u20ac",
+  pound: "\u00a3",
+  yen: "\u00a5",
+  bull: "\u2022",
+  middot: "\u00b7",
+  rarr: "\u2192",
+  larr: "\u2190",
+  uarr: "\u2191",
+  darr: "\u2193",
+  harr: "\u2194",
+  laquo: "\u00ab",
+  raquo: "\u00bb",
+  plusmn: "\u00b1",
+  deg: "\u00b0",
+  sect: "\u00a7",
+  para: "\u00b6",
+  minus: "\u2212",
+  le: "\u2264",
+  ge: "\u2265",
+  ne: "\u2260",
+  approx: "\u2248",
+  infin: "\u221e",
+  ensp: "\u2002",
+  emsp: "\u2003",
+  thinsp: "\u2009",
+};
+
 export function stripInlineHtmlToText(html: string): string {
-  return html
-    .replace(/<br\s*\/?>/gi, "\n")
+  const withBreaks = html.replace(/<br\s*\/?>/gi, "\n");
+  if (typeof document !== "undefined") {
+    const template = document.createElement("template");
+    template.innerHTML = withBreaks;
+    return template.content.textContent ?? "";
+  }
+  return withBreaks
     .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/gi, " ")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&#39;", "'")
-    .replaceAll("&amp;", "&");
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&([a-zA-Z]+);/g, (full, name) => NAMED_HTML_ENTITIES[name.toLowerCase()] ?? full);
 }
 
-function sanitizeInlineStyleAttr(rawStyle: string): string {
+export function sanitizeInlineStyleAttr(rawStyle: string): string {
   const kept: string[] = [];
   for (const part of rawStyle.split(";")) {
     const colon = part.indexOf(":");
@@ -69,6 +149,9 @@ function sanitizeInlineStyleAttr(rawStyle: string): string {
     const val = part.slice(colon + 1).trim();
     if (!SAFE_INLINE_STYLE_PROPS.has(prop)) continue;
     if (/url\s*\(|expression\s*\(|javascript:/i.test(val)) continue;
+    if (prop === "display" && !/^(inline|inline-block)$/i.test(val)) continue;
+    if (prop === "background-image" && !/gradient\s*\(/i.test(val)) continue;
+    if (prop === "white-space" && !/^(normal|nowrap|pre|pre-wrap)$/i.test(val)) continue;
     kept.push(`${prop}:${val}`);
   }
   return kept.join(";");
@@ -121,7 +204,7 @@ export function sanitizeInlineHtmlFragment(rawHtml: string): string | undefined 
     if (clean) holder.append(clean);
   }
   const cleaned = holder.innerHTML.trim();
-  return /<(strong|b|em|i|u|s|mark|small|sub|sup|code|a|span|br)\b/i.test(cleaned) ? cleaned : undefined;
+  return /<(strong|b|em|i|u|s|mark|small|sub|sup|code|kbd|abbr|cite|q|del|ins|a|span|br)\b/i.test(cleaned) ? cleaned : undefined;
 }
 
 function canRenderInlineHtml(component: SlideComponent): boolean {
@@ -152,12 +235,44 @@ export function componentNode(component: SlideComponent, fillable = false): HTML
   el.style.width = `${normalized.width}px`;
   el.style.height = `${normalized.height}px`;
   el.style.opacity = String(normalized.opacity);
-  el.style.borderRadius = normalized.borderRadius != null ? `${normalized.borderRadius}px` : "";
+  el.style.borderRadius = normalized.borderRadiusCss
+    ? normalized.borderRadiusCss
+    : normalized.borderRadius != null
+      ? `${normalized.borderRadius}px`
+      : "";
   el.style.background = normalized.background ?? "";
   el.style.border = resolveComponentBorder(normalized);
-  el.style.padding = normalized.padding != null ? `${normalized.padding}px` : "";
+  const padFallback = normalized.padding ?? 0;
+  if (
+    normalized.paddingTop != null ||
+    normalized.paddingRight != null ||
+    normalized.paddingBottom != null ||
+    normalized.paddingLeft != null
+  ) {
+    el.style.paddingTop = `${normalized.paddingTop ?? padFallback}px`;
+    el.style.paddingRight = `${normalized.paddingRight ?? padFallback}px`;
+    el.style.paddingBottom = `${normalized.paddingBottom ?? padFallback}px`;
+    el.style.paddingLeft = `${normalized.paddingLeft ?? padFallback}px`;
+  } else {
+    el.style.padding = normalized.padding != null ? `${normalized.padding}px` : "";
+  }
   el.style.margin = normalized.margin != null ? `${normalized.margin}px` : "";
   el.style.boxShadow = normalized.boxShadow ?? "";
+  if (normalized.clipInset) {
+    const trimmedClip = normalized.clipInset.trim();
+    el.style.clipPath =
+      /^(?:inset|polygon|circle|ellipse|path)\(/i.test(trimmedClip) || trimmedClip.toLowerCase() === "none"
+        ? trimmedClip
+        : `inset(${trimmedClip})`;
+  }
+  if (normalized.rotation && Math.abs(normalized.rotation) > 0.01) {
+    el.style.transform = `rotate(${normalized.rotation}deg)`;
+    el.style.transformOrigin = "center center";
+  }
+  if (normalized.backdropFilter) {
+    el.style.backdropFilter = normalized.backdropFilter;
+    (el.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = normalized.backdropFilter;
+  }
 
   if (normalized.type === "text" || normalized.type === "input") {
     const isInput = normalized.type === "input";
@@ -188,8 +303,34 @@ export function componentNode(component: SlideComponent, fillable = false): HTML
     text.style.textAlign = normalized.textAlign ?? "left";
     text.style.lineHeight = String(normalized.lineHeight ?? 1.25);
     text.style.letterSpacing = normalized.letterSpacing != null ? `${normalized.letterSpacing}px` : "";
+    if (normalized.wordSpacing != null) {
+      text.style.wordSpacing = `${normalized.wordSpacing}px`;
+    }
+    if (normalized.fontVariantNumeric) {
+      text.style.fontVariantNumeric = normalized.fontVariantNumeric;
+    }
+    if (normalized.wordBreak) {
+      text.style.wordBreak = normalized.wordBreak;
+      if (normalized.wordBreak === "break-word") {
+        text.style.overflowWrap = "break-word";
+      }
+    }
     if (normalized.whiteSpace) {
       text.style.whiteSpace = normalized.whiteSpace;
+    }
+    if (normalized.textOverflow === "ellipsis") {
+      el.dataset.ellipsis = "true";
+      text.style.overflow = "hidden";
+      text.style.textOverflow = "ellipsis";
+    }
+    if (
+      !(text instanceof HTMLTextAreaElement) &&
+      (normalized.verticalAlign === "middle" || normalized.verticalAlign === "bottom")
+    ) {
+      el.dataset.valign = normalized.verticalAlign;
+      el.style.display = "flex";
+      el.style.flexDirection = "column";
+      el.style.justifyContent = normalized.verticalAlign === "middle" ? "center" : "flex-end";
     }
     el.append(text);
   } else if (normalized.type === "arrow") {

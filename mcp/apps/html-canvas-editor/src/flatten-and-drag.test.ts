@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { evaluateMediaQuery, isVisuallyHiddenOrOffscreen, rewriteCss } from "./flatten.ts";
+import {
+  computeAlignedTextBox,
+  cssPaintRank,
+  evaluateMediaQuery,
+  isInlineHighlightBoxShadow,
+  isVisuallyHiddenOrOffscreen,
+  parseSvgDataUriSize,
+  resolveSmallBgImageRect,
+  rewriteCss,
+  computeLineMetricsFromRects,
+  isInsideClosedDetails,
+} from "./flatten.ts";
+import { sanitizeInlineStyleAttr } from "./render.ts";
 import { deckToHtml, htmlToDeck } from "./html.ts";
 import type { SlideComponent } from "./types.ts";
 import { emptyDeck, emptySlide, findEnclosedHigherZLayers } from "./types.ts";
@@ -204,4 +216,193 @@ test("whiteSpace nowrap and inline highlight spans round-trip through HTML witho
   assert.equal(btnComp?.whiteSpace, "nowrap");
   const hlComp = reparsed.slides[0]?.components.find((c) => c.id === "hl-prose");
   assert.ok(hlComp?.html?.includes("border-bottom:2px solid #2563eb"));
+});
+
+test("computeAlignedTextBox preserves visual center and right edges when adding width slack", () => {
+  // Centered button label: midpoint must stay invariant
+  const centered = computeAlignedTextBox(100, 82.4, 8, "center");
+  const origCenter = 100 + 82.4 / 2;
+  const nextCenter = centered.x + centered.width / 2;
+  assert.equal(centered.width, 91);
+  assert.ok(Math.abs(nextCenter - origCenter) < 0.01, `center drifted: ${origCenter} vs ${nextCenter}`);
+
+  // Right-aligned badge: right edge must stay invariant
+  const right = computeAlignedTextBox(200, 64.2, 6, "right");
+  const origRight = 200 + 64.2;
+  const nextRight = right.x + right.width;
+  assert.equal(right.width, 71);
+  assert.ok(Math.abs(nextRight - origRight) < 0.01, `right edge drifted: ${origRight} vs ${nextRight}`);
+
+  // Left-aligned text: left edge stays anchored
+  const left = computeAlignedTextBox(50, 120.3, 6, "left");
+  assert.equal(left.x, 50);
+  assert.equal(left.width, 127);
+});
+
+test("parseSvgDataUriSize and resolveSmallBgImageRect size auto background SVG icons cleanly", () => {
+  const chevronUrlEncoded =
+    "data:image/svg+xml," +
+    encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4"/></svg>`);
+  assert.deepEqual(parseSvgDataUriSize(chevronUrlEncoded), { width: 10, height: 6 });
+
+  const viewBoxOnlyBase64 =
+    "data:image/svg+xml;base64," +
+    Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 12"><rect width="16" height="12"/></svg>`).toString("base64");
+  assert.deepEqual(parseSvgDataUriSize(viewBoxOnlyBase64), { width: 16, height: 12 });
+
+  const selectRect = {
+    x: 1000,
+    y: 16,
+    left: 1000,
+    top: 16,
+    width: 140,
+    height: 36,
+    right: 1140,
+    bottom: 52,
+    toJSON: () => ({}),
+  } as DOMRect;
+  const style = {
+    backgroundRepeat: "no-repeat",
+    backgroundSize: "auto",
+    backgroundPositionX: "calc(100% - 11px)",
+    backgroundPositionY: "50%",
+    backgroundPosition: "",
+  } as CSSStyleDeclaration;
+
+  const iconRect = resolveSmallBgImageRect(style, selectRect, chevronUrlEncoded);
+  assert.ok(iconRect, "expected resolved small SVG chevron rect");
+  assert.equal(iconRect!.width, 10);
+  assert.equal(iconRect!.height, 6);
+  // Placed near right edge (140 - 11 - 10 = 119 or calc(100% - 11px) = 129 -> right-aligned inside 140px box)
+  assert.ok(iconRect!.left >= 1110 && iconRect!.right <= 1140);
+  assert.equal(iconRect!.top, 16 + (36 - 6) / 2);
+
+  // Full-box background images must return null (not treated as small icon)
+  const bigSvg =
+    "data:image/svg+xml," +
+    encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="140" height="36"></svg>`);
+  assert.equal(resolveSmallBgImageRect(style, selectRect, bigSvg), null);
+});
+
+test("cssPaintRank follows CSS 2.1 stacking order for positioned and static siblings", () => {
+  const cmp = (a: [number, number], b: [number, number]) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]);
+  const negZ = cssPaintRank("relative", "-1");
+  const staticFlow = cssPaintRank("static", "auto");
+  const posAuto = cssPaintRank("absolute", "auto");
+  const posZero = cssPaintRank("relative", "0");
+  const posOne = cssPaintRank("absolute", "1");
+  const posTen = cssPaintRank("fixed", "10");
+
+  assert.ok(cmp(negZ, staticFlow) < 0, "negative z-index paints behind static flow");
+  assert.ok(cmp(staticFlow, posAuto) < 0, "positioned auto paints above static flow");
+  assert.equal(cmp(posAuto, posZero), 0, "positioned auto and z-index 0 share the same paint tier");
+  assert.ok(cmp(posAuto, posOne) < 0, "positive z-index paints above positioned auto");
+  assert.ok(cmp(posOne, posTen) < 0, "higher positive z-index paints above lower positive z-index");
+});
+
+test("isInlineHighlightBoxShadow and sanitizeInlineStyleAttr preserve inset highlights safely", () => {
+  assert.equal(isInlineHighlightBoxShadow("none"), true);
+  assert.equal(isInlineHighlightBoxShadow("inset 0 -2px 0 rgba(0, 79, 159, 0.45)"), true);
+  assert.equal(
+    isInlineHighlightBoxShadow("inset 0 -2px 0 #004f9f, inset 0 0 0 1px rgba(0, 79, 159, 0.2)"),
+    true,
+  );
+  assert.equal(isInlineHighlightBoxShadow("0 4px 12px rgba(0, 0, 0, 0.12)"), false);
+  assert.equal(isInlineHighlightBoxShadow("inset 0 -2px 0 #004f9f, 0 2px 6px rgba(0, 0, 0, 0.1)"), false);
+
+  const sanitized = sanitizeInlineStyleAttr(
+    "background-color:rgba(0, 79, 159, 0.08);box-shadow:inset 0 -2px 0 #004f9f;border-radius:3px;box-decoration-break:clone;-webkit-box-decoration-break:clone;background-image:url(https://evil.example/x.png)",
+  );
+  assert.ok(sanitized.includes("box-shadow:inset 0 -2px 0 #004f9f"));
+  assert.ok(sanitized.includes("box-decoration-break:clone"));
+  assert.ok(sanitized.includes("-webkit-box-decoration-break:clone"));
+  assert.ok(!sanitized.includes("url("), "unsafe url() must be stripped");
+});
+
+test("rewriteCss converts modern viewport units and htmlToDeck strips semicolon @import rules cleanly", () => {
+  const css = ".hero { min-height: 100dvh; width: 50svw; padding: 2vmin 3vmax; }";
+  const rewritten = rewriteCss(css, 1280, 900);
+  assert.ok(!/\b(?:dvh|svw|vmin|vmax)\b/i.test(rewritten), `expected viewport units rewritten: ${rewritten}`);
+  assert.ok(rewritten.includes("900.00px"));
+  assert.ok(rewritten.includes("640.00px"));
+  assert.ok(rewritten.includes("18.00px"));
+  assert.ok(rewritten.includes("38.40px"));
+
+  const html = `<!doctype html><html><head><style>
+    @import url("https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600&display=swap");
+    .title { color: #004f9f; font-size: 32px; }
+  </style></head><body><h1 class="title">Guide Title</h1></body></html>`;
+  const deck = htmlToDeck(html);
+  const titleComp = deck.slides[0]?.components.find((c) => c.text?.includes("Guide Title"));
+  assert.ok(titleComp);
+  assert.equal(titleComp!.color, "#004f9f");
+});
+
+test("computeLineMetricsFromRects clusters wrapped lines and infers line-height ratio", () => {
+  const multi = computeLineMetricsFromRects(
+    [
+      { top: 10, bottom: 30, height: 20, width: 120 },
+      { top: 11, bottom: 29, height: 18, width: 60 },
+      { top: 38, bottom: 58, height: 20, width: 150 },
+      { top: 66, bottom: 86, height: 20, width: 90 },
+    ],
+    16,
+    "normal",
+  );
+  assert.equal(multi.lineCount, 3);
+  assert.equal(multi.firstLineHeight, 20);
+  assert.ok(Math.abs(multi.lineHeight - 28 / 16) < 0.001);
+
+  const single = computeLineMetricsFromRects(
+    [{ top: 10, bottom: 31, height: 21, width: 140 }],
+    16,
+    "normal",
+  );
+  assert.equal(single.lineCount, 1);
+  assert.equal(single.firstLineHeight, 21);
+  assert.ok(Math.abs(single.lineHeight - 21 / 16) < 0.001);
+
+  const explicit = computeLineMetricsFromRects(
+    [{ top: 10, bottom: 30, height: 20, width: 140 }],
+    16,
+    "24px",
+  );
+  assert.equal(explicit.lineCount, 1);
+  assert.equal(explicit.lineHeight, 1.5);
+});
+
+test("isInsideClosedDetails hides non-summary descendants of closed details while keeping summary and open details visible", () => {
+  const makeNode = (tagName: string, attrs: Record<string, string> = {}) => {
+    const node: any = {
+      nodeType: 1,
+      tagName,
+      parentElement: null,
+      children: [] as any[],
+      hasAttribute: (name: string) => Object.prototype.hasOwnProperty.call(attrs, name),
+    };
+    return node;
+  };
+
+  const closedDetails = makeNode("DETAILS");
+  const summary = makeNode("SUMMARY");
+  const summarySpan = makeNode("SPAN");
+  const hiddenP = makeNode("P");
+  const hiddenText = { nodeType: 3, parentElement: hiddenP };
+  summary.parentElement = closedDetails;
+  summarySpan.parentElement = summary;
+  hiddenP.parentElement = closedDetails;
+  closedDetails.children = [summary, hiddenP];
+  summary.children = [summarySpan];
+
+  assert.equal(isInsideClosedDetails(closedDetails), false);
+  assert.equal(isInsideClosedDetails(summary), false);
+  assert.equal(isInsideClosedDetails(summarySpan), false);
+  assert.equal(isInsideClosedDetails(hiddenP), true);
+  assert.equal(isInsideClosedDetails(hiddenText as unknown as Node), true);
+
+  const openDetails = makeNode("DETAILS", { open: "" });
+  const visibleP = makeNode("P");
+  visibleP.parentElement = openDetails;
+  openDetails.children = [visibleP];
+  assert.equal(isInsideClosedDetails(visibleP), false);
 });

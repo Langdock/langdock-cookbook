@@ -137,7 +137,7 @@ export const CURATED_GOOGLE_FONTS_URL =
 const STANDARD_GOOGLE_FONT_SPECS = new Map<string, { canonical: string; googleSpec: string }>([
   ["inter", { canonical: "Inter", googleSpec: "Inter:wght@400;500;600;700" }],
   ["plus jakarta sans", { canonical: "Plus Jakarta Sans", googleSpec: "Plus+Jakarta+Sans:wght@400;500;600;700" }],
-  ["dm sans", { canonical: "DM Sans", googleSpec: "DM+Sans:ital,wght@0,400;0,500;0,700;1,400" }],
+  ["dm sans", { canonical: "DM Sans", googleSpec: "DM+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
   ["space grotesk", { canonical: "Space Grotesk", googleSpec: "Space+Grotesk:wght@400;500;600;700" }],
   ["roboto", { canonical: "Roboto", googleSpec: "Roboto:ital,wght@0,400;0,500;0,700;1,400" }],
   ["open sans", { canonical: "Open Sans", googleSpec: "Open+Sans:ital,wght@0,400;0,600;0,700;1,400" }],
@@ -183,6 +183,22 @@ const STANDARD_GOOGLE_FONT_SPECS = new Map<string, { canonical: string; googleSp
   ["lexend", { canonical: "Lexend", googleSpec: "Lexend:wght@400;500;600;700" }],
   ["archivo", { canonical: "Archivo", googleSpec: "Archivo:wght@400;500;600;700" }],
   ["syne", { canonical: "Syne", googleSpec: "Syne:wght@400;600;700;800" }],
+  ["newsreader", { canonical: "Newsreader", googleSpec: "Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400" }],
+  ["bricolage grotesque", { canonical: "Bricolage Grotesque", googleSpec: "Bricolage+Grotesque:wght@400;500;600;700" }],
+  ["dm mono", { canonical: "DM Mono", googleSpec: "DM+Mono:ital,wght@0,400;0,500;1,400" }],
+  ["instrument sans", { canonical: "Instrument Sans", googleSpec: "Instrument+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
+  ["barlow", { canonical: "Barlow", googleSpec: "Barlow:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
+  ["karla", { canonical: "Karla", googleSpec: "Karla:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
+  ["mulish", { canonical: "Mulish", googleSpec: "Mulish:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
+  ["quicksand", { canonical: "Quicksand", googleSpec: "Quicksand:wght@400;500;600;700" }],
+  ["fira sans", { canonical: "Fira Sans", googleSpec: "Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
+  ["inconsolata", { canonical: "Inconsolata", googleSpec: "Inconsolata:wght@400;500;600;700" }],
+  ["crimson pro", { canonical: "Crimson Pro", googleSpec: "Crimson+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
+  ["spectral", { canonical: "Spectral", googleSpec: "Spectral:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
+  ["bodoni moda", { canonical: "Bodoni Moda", googleSpec: "Bodoni+Moda:ital,opsz,wght@0,6..96,400;0,6..96,600;0,6..96,700;1,6..96,400" }],
+  ["red hat display", { canonical: "Red Hat Display", googleSpec: "Red+Hat+Display:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
+  ["albert sans", { canonical: "Albert Sans", googleSpec: "Albert+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400" }],
+  ["geologica", { canonical: "Geologica", googleSpec: "Geologica:wght@400;500;600;700" }],
   ["cabinet grotesk", { canonical: "Cabinet Grotesk", googleSpec: "" }],
   ["satoshi", { canonical: "Satoshi", googleSpec: "" }],
   ["general sans", { canonical: "General Sans", googleSpec: "" }],
@@ -419,20 +435,31 @@ function readEnvString(key: string): string {
  * Customer-supplied font stylesheet URLs from `CUSTOM_FONT_URLS` (comma-separated)
  * or injected into `window.__CUSTOM_FONT_URLS__`.
  */
+function isSafeFontHref(raw: string): boolean {
+  const u = raw.trim();
+  if (!u || /["'()<>\s\\\u0000-\u001f\u007f]/.test(u)) return false;
+  try {
+    const parsed = new URL(u);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 export function getCustomFontUrls(): string[] {
   const urls: string[] = [];
   const envVal = readEnvString("CUSTOM_FONT_URLS");
   if (envVal) {
     for (const part of envVal.split(",")) {
       const u = part.trim();
-      if (u && /^https?:\/\//i.test(u) && !/["'()<>\s;]/.test(u)) {
+      if (isSafeFontHref(u)) {
         urls.push(u);
       }
     }
   }
   if (typeof window !== "undefined" && Array.isArray(window.__CUSTOM_FONT_URLS__)) {
     for (const u of window.__CUSTOM_FONT_URLS__) {
-      if (typeof u === "string" && /^https?:\/\//i.test(u.trim()) && !/["'()<>\s;]/.test(u.trim())) {
+      if (typeof u === "string" && isSafeFontHref(u)) {
         urls.push(u.trim());
       }
     }
@@ -477,9 +504,26 @@ export function getExtraFontHosts(): string[] {
   return [...hosts];
 }
 
+/**
+ * Extract all URLs from CSS `@import` rules, properly handling quoted URLs that
+ * contain semicolons (such as Google Fonts CSS2 `wght@300;400;500;600`).
+ */
+export function extractImportUrls(css: string): string[] {
+  const urls: string[] = [];
+  if (!css) return urls;
+  const re = /@import\s+(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^"')\s]+))\s*\)|"([^"]+)"|'([^']+)')[^;]*;/gi;
+  for (const match of css.matchAll(re)) {
+    const url = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? "").trim();
+    if (url) urls.push(url);
+  }
+  return urls;
+}
+
+export const extractCssImportUrls = extractImportUrls;
+
 export function isAllowedFontUrl(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
-  if (!trimmed || /["'()<>\s;]/.test(trimmed)) return false;
+  if (!trimmed || /["'()<>\s\\\u0000-\u001f\u007f]/.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed, "https://fonts.googleapis.com");
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
@@ -664,4 +708,54 @@ export function ensureDeckFontImports(deck: Deck): string | undefined {
   const normalized = normalizeFontCssOrder(merged);
   deck.fontCss = normalized;
   return normalized;
+}
+
+/**
+ * Scan CSS sources (e.g. document <style> blocks and inline style attributes)
+ * for font-family references to known Google Fonts that are not yet imported
+ * or declared via @font-face in `existingCss`, returning `@import` rules so
+ * browser flattening can preload them before layout measurement.
+ */
+export function collectGoogleFontImportsFromCss(
+  cssSources: string[],
+  existingCss = "",
+): string[] {
+  const existingLower = existingCss.toLowerCase();
+  const definedFaceFamilies = new Set<string>();
+  for (const src of [existingCss, ...cssSources]) {
+    for (const match of src.matchAll(/@font-face\s*\{([\s\S]*?)\}/gi)) {
+      const body = match[1] ?? "";
+      const familyMatch = body.match(/font-family\s*:\s*([^;}\n]+)/i);
+      if (familyMatch?.[1]) {
+        const base = stripIsolatedWeightSuffix(familyMatch[1]).toLowerCase();
+        if (base) definedFaceFamilies.add(base);
+      }
+    }
+  }
+
+  const neededGoogleSpecs = new Set<string>();
+  for (const src of cssSources) {
+    if (!src) continue;
+    for (const match of src.matchAll(/font-family\s*:\s*([^;}{\n]+)/gi)) {
+      const stack = match[1];
+      if (!stack) continue;
+      for (const part of stack.split(",")) {
+        const fam = stripIsolatedWeightSuffix(part.replace(/!important\b/gi, "")).toLowerCase();
+        if (!fam || definedFaceFamilies.has(fam)) continue;
+        const spec = STANDARD_GOOGLE_FONT_SPECS.get(fam);
+        if (!spec?.googleSpec) continue;
+        const escapedCanonical = spec.canonical.replace(/\s+/g, "+").toLowerCase();
+        const encodedCanonical = encodeURIComponent(spec.canonical).toLowerCase();
+        const alreadyImported =
+          existingLower.includes(escapedCanonical) || existingLower.includes(encodedCanonical);
+        if (!alreadyImported) {
+          neededGoogleSpecs.add(spec.googleSpec);
+        }
+      }
+    }
+  }
+
+  if (neededGoogleSpecs.size === 0) return [];
+  const familyQuery = [...neededGoogleSpecs].map((spec) => `family=${spec}`).join("&");
+  return [`@import url("https://fonts.googleapis.com/css2?${familyQuery}&display=swap");`];
 }

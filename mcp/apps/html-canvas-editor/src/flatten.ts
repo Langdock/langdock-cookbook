@@ -1,12 +1,17 @@
 import { colorAlpha, cssColorValue, isTransparent, parseBorder } from "./color.ts";
 import {
   ensureDeckFontImports,
+  extractImportUrls,
   getCustomFontUrls,
   isAllowedFontUrl,
   isStandardOrSystemFont,
   normalizeFontCssOrder,
 } from "./fonts.ts";
 import { detectDeclaredPageSize } from "./html.ts";
+import { computeHangingListMarker, describeFormControl, isInsideClosedDetails } from "./flatten-controls.ts";
+import { captureCanvasOrVideoPoster, serializeSvgElement, splitBackgroundImageLayers } from "./flatten-media.ts";
+
+export { isInsideClosedDetails };
 import type { AnimationEffect, ArrowDash, ArrowHeads, ArrowStyle, BorderStyle, Deck, LayerAnimation, Slide, SlideComponent } from "./types.ts";
 import {
   SLIDE_HEIGHT,
@@ -31,10 +36,23 @@ const INLINE_FORMATTING_TAGS = new Set([
   "SUB",
   "SUP",
   "CODE",
+  "KBD",
+  "ABBR",
+  "CITE",
+  "Q",
+  "DEL",
+  "INS",
   "A",
   "BR",
   "WBR",
 ]);
+
+function px(value: string | null | undefined, fallback = 0): number {
+  const n = Number.parseFloat(value ?? "");
+  return Number.isFinite(n) ? n : fallback;
+}
+
+
 
 function isElementNode(node: Node | null | undefined): node is Element {
   return Boolean(node && node.nodeType === 1);
@@ -62,9 +80,10 @@ function applyTextTransform(value: string, textTransform: string): string {
 /**
  * Union of the line boxes the given DOM nodes occupy.
  */
-function nodesTextRect(nodes: Node[]): DOMRect | null {
-  let union: DOMRect | null = null;
+function collectNodeClientRects(nodes: Node[]): DOMRect[] {
+  const rects: DOMRect[] = [];
   for (const node of nodes) {
+    if (isInsideClosedDetails(node)) continue;
     const doc = node.ownerDocument ?? document;
     const range = doc.createRange();
     if (node.nodeType === 3) {
@@ -79,17 +98,103 @@ function nodesTextRect(nodes: Node[]): DOMRect | null {
     }
     for (const rect of range.getClientRects()) {
       if (rect.width < 0.5 || rect.height < 0.5) continue;
-      union = union
-        ? new DOMRect(
-            Math.min(union.x, rect.x),
-            Math.min(union.y, rect.y),
-            Math.max(union.right, rect.right) - Math.min(union.x, rect.x),
-            Math.max(union.bottom, rect.bottom) - Math.min(union.y, rect.y),
-          )
-        : DOMRect.fromRect(rect);
+      rects.push(DOMRect.fromRect(rect));
     }
   }
+  return rects;
+}
+
+function nodesTextRect(nodes: Node[]): DOMRect | null {
+  let union: DOMRect | null = null;
+  for (const rect of collectNodeClientRects(nodes)) {
+    union = union
+      ? new DOMRect(
+          Math.min(union.x, rect.x),
+          Math.min(union.y, rect.y),
+          Math.max(union.right, rect.right) - Math.min(union.x, rect.x),
+          Math.max(union.bottom, rect.bottom) - Math.min(union.y, rect.y),
+        )
+      : DOMRect.fromRect(rect);
+  }
   return union;
+}
+
+export interface LineMetrics {
+  lineCount: number;
+  lineHeight: number;
+  firstLineHeight: number;
+}
+
+/**
+ * Pure helper to cluster `Range.getClientRects()` into visual lines and compute
+ * an accurate unitless `lineHeight` (handling `line-height: normal` via
+ * consecutive line-top steps or single-line glyph box height).
+ */
+export function computeLineMetricsFromRects(
+  rects: ReadonlyArray<{ top: number; bottom: number; width: number; height: number }>,
+  rawFontSize: number,
+  computedLineHeight: string,
+): LineMetrics {
+  const safeFs = Math.max(rawFontSize || 16, 1);
+  const visible = rects
+    .filter((r) => r.width >= 0.5 && r.height >= 0.5)
+    .slice()
+    .sort((a, b) => a.top - b.top);
+
+  const lines: Array<{ top: number; bottom: number; height: number }> = [];
+  for (const r of visible) {
+    const prev = lines[lines.length - 1];
+    const tol = prev ? Math.max(4, Math.min(r.height, prev.height) * 0.5) : 0;
+    if (prev && Math.abs(r.top - prev.top) <= tol) {
+      prev.top = Math.min(prev.top, r.top);
+      prev.bottom = Math.max(prev.bottom, r.bottom);
+      prev.height = prev.bottom - prev.top;
+    } else {
+      lines.push({ top: r.top, bottom: r.bottom, height: r.height });
+    }
+  }
+
+  const lineCount = Math.max(1, lines.length);
+  const firstLineHeight = lines[0]?.height ?? safeFs * 1.2;
+
+  const parsedLh = Number.parseFloat(computedLineHeight);
+  if (Number.isFinite(parsedLh) && parsedLh > 0) {
+    return {
+      lineCount,
+      lineHeight: parsedLh / safeFs,
+      firstLineHeight,
+    };
+  }
+
+  // `line-height: normal` — infer from actual rendered line spacing.
+  if (lines.length >= 2) {
+    const steps: number[] = [];
+    for (let i = 1; i < lines.length; i++) {
+      const step = lines[i]!.top - lines[i - 1]!.top;
+      if (step > safeFs * 0.8 && step < safeFs * 3.5) steps.push(step);
+    }
+    if (steps.length > 0) {
+      steps.sort((a, b) => a - b);
+      const mid = Math.floor(steps.length / 2);
+      const median = steps.length % 2 === 1 ? steps[mid]! : (steps[mid - 1]! + steps[mid]!) / 2;
+      return {
+        lineCount,
+        lineHeight: Math.max(1.05, Math.min(3.0, median / safeFs)),
+        firstLineHeight,
+      };
+    }
+  }
+
+  const singleRatio = lines[0] ? lines[0].height / safeFs : 1.25;
+  return {
+    lineCount,
+    lineHeight: Math.max(1.15, Math.min(2.2, singleRatio)),
+    firstLineHeight,
+  };
+}
+
+function measureLineMetrics(nodes: Node[], rawFontSize: number, computedLineHeight: string): LineMetrics {
+  return computeLineMetricsFromRects(collectNodeClientRects(nodes), rawFontSize, computedLineHeight);
 }
 
 /**
@@ -139,41 +244,89 @@ function visibleText(el: Element): string {
  * display like `inline-block`/`inline-flex`) return `false` so they become
  * their own container+text layers at their own coordinates.
  */
+/**
+ * Split a CSS `box-shadow` value into top-level shadow layers (ignoring commas
+ * inside `rgb(...)` / `rgba(...)` / `hsl(...)` color functions) and return
+ * true when every shadow layer is an `inset` highlight/underline shadow.
+ */
+export function isInlineHighlightBoxShadow(boxShadow: string | undefined): boolean {
+  const raw = (boxShadow ?? "").trim();
+  if (!raw || raw.toLowerCase() === "none") return true;
+  const layers: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      layers.push(raw.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  layers.push(raw.slice(start).trim());
+  const nonEmpty = layers.filter(Boolean);
+  return nonEmpty.length > 0 && nonEmpty.every((layer) => /\binset\b/i.test(layer));
+}
+
 function isInlineFormattingElement(child: Element): boolean {
+  if (isInsideClosedDetails(child)) return false;
   const tag = child.tagName.toUpperCase();
   if (tag === "BR" || tag === "WBR") return true;
   if (!INLINE_FORMATTING_TAGS.has(tag)) return false;
   if (child.getAttribute("data-slot") || child.getAttribute("data-component")) return false;
   const style = computedStyleOf(child);
-  if (style.display !== "inline") return false;
+  const disp = style.display;
+  if (disp !== "inline" && disp !== "inline-block") return false;
   if (style.position === "absolute" || style.position === "fixed") return false;
   if (style.float && style.float !== "none") return false;
   if (style.backgroundImage && style.backgroundImage !== "none") return false;
-  if (style.boxShadow && style.boxShadow !== "none") return false;
 
-  // Keep inline highlighted spans (<span class="hl">, <mark>, <code>, <a>)
-  // inside their parent prose flow even when they have a highlight background,
-  // bottom-only underline/border, border-radius, or modest inline padding.
-  // Only split out elements with a full box border (top/left/right) or large pill padding.
+  const isCodeOrKbd = tag === "CODE" || tag === "KBD";
+  const padL = px(style.paddingLeft);
+  const padR = px(style.paddingRight);
+  const padT = px(style.paddingTop);
+  const padB = px(style.paddingBottom);
+  const marginT = Math.abs(px(style.marginTop));
+  const marginB = Math.abs(px(style.marginBottom));
+
+  if (disp === "inline-block") {
+    // Allow compact inline-block pills/badges (e.g. <span class="pill">Popular</span>)
+    // and inline-block <kbd>/<code> chips inside prose or table cells, while keeping
+    // CTA links (<a>), empty decorative dots/swatches, kickers/eyebrows with larger
+    // padding or vertical margins as standalone layers.
+    if (tag === "A") return false;
+    if (!visibleText(child)) return false;
+    if (marginT > 6 || marginB > 6) return false;
+    if (padL > 12 || padR > 12 || padT > 5 || padB > 5) return false;
+    if (style.boxShadow && style.boxShadow !== "none" && !isCodeOrKbd && !isInlineHighlightBoxShadow(style.boxShadow)) {
+      return false;
+    }
+    return [...child.children].every((grandchild) => isInlineFormattingElement(grandchild));
+  }
+
+  if (style.boxShadow && style.boxShadow !== "none" && !isCodeOrKbd && !isInlineHighlightBoxShadow(style.boxShadow)) {
+    return false;
+  }
+
+  // Keep inline highlighted spans (<span class="hl">, <mark>, <code>, <kbd>, <a>)
+  // inside their parent prose flow even when <code>/<kbd> have a full 4-sided chip border
+  // or subtle keycap box-shadow.
   const hasTopBorder =
     Boolean(style.borderTopStyle && style.borderTopStyle !== "none") &&
-    (Number.parseFloat(style.borderTopWidth) || 0) > 0 &&
+    px(style.borderTopWidth) > 0 &&
     !isTransparent(style.borderTopColor);
   const hasRightBorder =
     Boolean(style.borderRightStyle && style.borderRightStyle !== "none") &&
-    (Number.parseFloat(style.borderRightWidth) || 0) > 0 &&
+    px(style.borderRightWidth) > 0 &&
     !isTransparent(style.borderRightColor);
   const hasLeftBorder =
     Boolean(style.borderLeftStyle && style.borderLeftStyle !== "none") &&
-    (Number.parseFloat(style.borderLeftWidth) || 0) > 0 &&
+    px(style.borderLeftWidth) > 0 &&
     !isTransparent(style.borderLeftColor);
-  if (hasTopBorder || hasRightBorder || hasLeftBorder) return false;
+  if (!isCodeOrKbd && (hasTopBorder || hasRightBorder || hasLeftBorder)) return false;
 
-  const padL = Number.parseFloat(style.paddingLeft) || 0;
-  const padR = Number.parseFloat(style.paddingRight) || 0;
-  const padT = Number.parseFloat(style.paddingTop) || 0;
-  const padB = Number.parseFloat(style.paddingBottom) || 0;
-  if ((padL > 10 || padR > 10 || padT > 5 || padB > 5) && tag !== "CODE" && tag !== "MARK") return false;
+  if ((padL > 12 || padR > 12 || padT > 6 || padB > 6) && !isCodeOrKbd && tag !== "MARK") return false;
 
   return [...child.children].every((grandchild) => isInlineFormattingElement(grandchild));
 }
@@ -186,19 +339,23 @@ function serializeInlineNodes(
   nodes: Node[],
   parentStyle: CSSStyleDeclaration,
   scale: number,
+  shouldSkipElement?: (el: Element) => boolean,
 ): { text: string; html?: string } {
   const preserveNewlines = /^pre/.test(parentStyle.whiteSpace);
   const parentWeight = Number.parseInt(parentStyle.fontWeight, 10) || 400;
   const parentFontStyle = parentStyle.fontStyle || "normal";
+  const parentFontFamily = (parentStyle.fontFamily || "").trim();
   const parentColor = cssColorValue(parentStyle.color);
   const parentSize = Number.parseFloat(parentStyle.fontSize) || 16;
   const parentDeco = parentStyle.textDecorationLine || parentStyle.textDecoration || "none";
+  const parentLetterSpacing = px(parentStyle.letterSpacing);
 
   let hasRichMarkup = false;
   const textParts: string[] = [];
   const htmlParts: string[] = [];
 
   const walk = (node: Node, inheritedTransform: string) => {
+    if (isInsideClosedDetails(node)) return;
     if (node.nodeType === 3) {
       const raw = node.textContent ?? "";
       const transformed = applyTextTransform(raw, inheritedTransform);
@@ -207,6 +364,7 @@ function serializeInlineNodes(
       return;
     }
     if (!isElementNode(node)) return;
+    if (shouldSkipElement?.(node)) return;
     const tag = node.tagName.toUpperCase();
     if (tag === "BR") {
       textParts.push("\n");
@@ -219,11 +377,17 @@ function serializeInlineNodes(
     const transform = style.textTransform && style.textTransform !== "none" ? style.textTransform : inheritedTransform;
     const weight = Number.parseInt(style.fontWeight, 10) || parentWeight;
     const fontStyle = style.fontStyle || "normal";
+    const fontFamily = (style.fontFamily || "").trim();
     const color = cssColorValue(style.color);
     const fontSize = Number.parseFloat(style.fontSize) || parentSize;
     const deco = style.textDecorationLine || style.textDecoration || "none";
 
     const inlineStyles: string[] = [];
+    if (style.display === "inline-block") inlineStyles.push("display:inline-block");
+    if (style.whiteSpace === "nowrap") inlineStyles.push("white-space:nowrap");
+    if (fontFamily && fontFamily !== parentFontFamily) {
+      inlineStyles.push(`font-family:${fontFamily.replaceAll('"', "'")}`);
+    }
     if (weight !== parentWeight) inlineStyles.push(`font-weight:${weight}`);
     if (fontStyle !== parentFontStyle && (fontStyle === "italic" || fontStyle === "oblique")) {
       inlineStyles.push("font-style:italic");
@@ -231,6 +395,16 @@ function serializeInlineNodes(
     if (color && color !== parentColor) inlineStyles.push(`color:${color}`);
     if (Math.abs(fontSize - parentSize) > 0.5) {
       inlineStyles.push(`font-size:${Math.round(fontSize * scale * 100) / 100}px`);
+    }
+    const ls = px(style.letterSpacing);
+    if (Math.abs(ls - parentLetterSpacing) > 0.05) {
+      inlineStyles.push(`letter-spacing:${Math.round(ls * scale * 100) / 100}px`);
+    }
+    if (style.fontVariantNumeric && style.fontVariantNumeric !== "normal" && style.fontVariantNumeric !== parentStyle.fontVariantNumeric) {
+      inlineStyles.push(`font-variant-numeric:${style.fontVariantNumeric}`);
+    }
+    if (style.verticalAlign && style.verticalAlign !== "baseline" && style.verticalAlign !== parentStyle.verticalAlign) {
+      inlineStyles.push(`vertical-align:${style.verticalAlign}`);
     }
     if (deco !== parentDeco && (deco.includes("underline") || deco.includes("line-through"))) {
       const cleanDeco = [
@@ -245,26 +419,73 @@ function serializeInlineNodes(
     if (hasInlineBg) {
       inlineStyles.push(`background-color:${cssColorValue(style.backgroundColor)}`);
     }
+    const btW =
+      style.borderTopStyle && style.borderTopStyle !== "none" && !isTransparent(style.borderTopColor)
+        ? px(style.borderTopWidth)
+        : 0;
+    const brW =
+      style.borderRightStyle && style.borderRightStyle !== "none" && !isTransparent(style.borderRightColor)
+        ? px(style.borderRightWidth)
+        : 0;
     const bbW =
       style.borderBottomStyle && style.borderBottomStyle !== "none" && !isTransparent(style.borderBottomColor)
-        ? Number.parseFloat(style.borderBottomWidth) || 0
+        ? px(style.borderBottomWidth)
         : 0;
-    if (bbW > 0) {
+    const blW =
+      style.borderLeftStyle && style.borderLeftStyle !== "none" && !isTransparent(style.borderLeftColor)
+        ? px(style.borderLeftWidth)
+        : 0;
+    const hasAllBorders = btW > 0 && brW > 0 && bbW > 0 && blW > 0;
+    const hasAnyBorder = btW > 0 || brW > 0 || bbW > 0 || blW > 0;
+    if (hasAllBorders) {
       inlineStyles.push(
-        `border-bottom:${Math.max(1, Math.round(bbW * scale * 10) / 10)}px ${style.borderBottomStyle} ${cssColorValue(style.borderBottomColor)}`,
+        `border:${Math.max(1, Math.round(btW * scale * 10) / 10)}px ${style.borderTopStyle} ${cssColorValue(style.borderTopColor)}`,
       );
+    } else {
+      if (btW > 0) {
+        inlineStyles.push(
+          `border-top:${Math.max(1, Math.round(btW * scale * 10) / 10)}px ${style.borderTopStyle} ${cssColorValue(style.borderTopColor)}`,
+        );
+      }
+      if (brW > 0) {
+        inlineStyles.push(
+          `border-right:${Math.max(1, Math.round(brW * scale * 10) / 10)}px ${style.borderRightStyle} ${cssColorValue(style.borderRightColor)}`,
+        );
+      }
+      if (bbW > 0) {
+        inlineStyles.push(
+          `border-bottom:${Math.max(1, Math.round(bbW * scale * 10) / 10)}px ${style.borderBottomStyle} ${cssColorValue(style.borderBottomColor)}`,
+        );
+      }
+      if (blW > 0) {
+        inlineStyles.push(
+          `border-left:${Math.max(1, Math.round(blW * scale * 10) / 10)}px ${style.borderLeftStyle} ${cssColorValue(style.borderLeftColor)}`,
+        );
+      }
     }
-    if (hasInlineBg || bbW > 0) {
-      const radius = Number.parseFloat(style.borderRadius) || 0;
+    const hasInlineShadow = Boolean(
+      style.boxShadow &&
+        style.boxShadow !== "none" &&
+        (isInlineHighlightBoxShadow(style.boxShadow) || tag === "KBD" || tag === "CODE"),
+    );
+    if (hasInlineShadow) {
+      inlineStyles.push(`box-shadow:${style.boxShadow}`);
+    }
+    if (hasInlineBg || hasAnyBorder || hasInlineShadow || style.display === "inline-block") {
+      const radius = px(style.borderRadius);
       if (radius > 0) inlineStyles.push(`border-radius:${Math.round(radius * scale * 10) / 10}px`);
-      const padT = Math.round((Number.parseFloat(style.paddingTop) || 0) * scale * 10) / 10;
-      const padR = Math.round((Number.parseFloat(style.paddingRight) || 0) * scale * 10) / 10;
-      const padB = Math.round((Number.parseFloat(style.paddingBottom) || 0) * scale * 10) / 10;
-      const padL = Math.round((Number.parseFloat(style.paddingLeft) || 0) * scale * 10) / 10;
+      const padT = Math.round(px(style.paddingTop) * scale * 10) / 10;
+      const padR = Math.round(px(style.paddingRight) * scale * 10) / 10;
+      const padB = Math.round(px(style.paddingBottom) * scale * 10) / 10;
+      const padL = Math.round(px(style.paddingLeft) * scale * 10) / 10;
       if (padT > 0 || padR > 0 || padB > 0 || padL > 0) {
         inlineStyles.push(`padding:${padT}px ${padR}px ${padB}px ${padL}px`);
-      } else if (tag === "MARK" || tag === "CODE") {
+      } else if (tag === "MARK" || tag === "CODE" || tag === "KBD") {
         inlineStyles.push("padding:0 3px");
+      }
+      if (style.display !== "inline-block") {
+        inlineStyles.push("box-decoration-break:clone");
+        inlineStyles.push("-webkit-box-decoration-break:clone");
       }
     }
 
@@ -279,17 +500,29 @@ function serializeInlineNodes(
               ? "s"
               : tag === "CODE"
                 ? "code"
-                : tag === "MARK"
-                  ? "mark"
-                  : tag === "SMALL"
-                    ? "small"
-                    : tag === "SUB"
-                      ? "sub"
-                      : tag === "SUP"
-                        ? "sup"
-                        : tag === "A"
-                          ? "a"
-                          : "span";
+                : tag === "KBD"
+                  ? "kbd"
+                  : tag === "ABBR"
+                    ? "abbr"
+                    : tag === "CITE"
+                      ? "cite"
+                      : tag === "Q"
+                        ? "q"
+                        : tag === "DEL"
+                          ? "del"
+                          : tag === "INS"
+                            ? "ins"
+                            : tag === "MARK"
+                              ? "mark"
+                              : tag === "SMALL"
+                                ? "small"
+                                : tag === "SUB"
+                                  ? "sub"
+                                  : tag === "SUP"
+                                    ? "sup"
+                                    : tag === "A"
+                                      ? "a"
+                                      : "span";
 
     const needsWrapper = outTag !== "span" || inlineStyles.length > 0;
     if (needsWrapper) {
@@ -356,36 +589,113 @@ function paintedBackground(style: CSSStyleDeclaration): string {
   return "";
 }
 
-/**
- * Serialise an inline <svg> with its computed colour, fill and stroke baked in
- * (they normally come from CSS/`currentColor`, which a data URI cannot see).
- */
-function svgToDataUri(el: SVGSVGElement, style: CSSStyleDeclaration, rect: DOMRect): string {
-  const clone = el.cloneNode(true) as SVGSVGElement;
-  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  clone.setAttribute("width", String(Math.round(rect.width)));
-  clone.setAttribute("height", String(Math.round(rect.height)));
-  if (!clone.getAttribute("viewBox")) clone.setAttribute("viewBox", `0 0 ${rect.width} ${rect.height}`);
-  clone.removeAttribute("class");
-  clone.setAttribute("color", style.color);
-  if (!clone.hasAttribute("fill") && style.fill) clone.setAttribute("fill", style.fill);
-  if (!clone.hasAttribute("stroke") && style.stroke && style.stroke !== "none") clone.setAttribute("stroke", style.stroke);
-  if (!clone.hasAttribute("stroke-width") && style.strokeWidth) clone.setAttribute("stroke-width", style.strokeWidth);
-  // Class-styled children lose their CSS in the data URI; bake computed paint in.
-  const originals = el.querySelectorAll<SVGElement>("*");
-  clone.querySelectorAll<SVGElement>("*").forEach((node, index) => {
-    const source = originals[index];
-    if (!source || node.tagName === "title" || node.tagName === "desc") return;
-    node.removeAttribute("class");
-    const computed = getComputedStyle(source);
-    for (const prop of ["fill", "stroke", "stroke-width", "opacity", "fill-opacity", "stroke-opacity"] as const) {
-      const value = computed.getPropertyValue(prop);
-      if (value && !node.hasAttribute(prop)) node.setAttribute(prop, value);
-    }
-  });
-  const markup = new XMLSerializer().serializeToString(clone).replaceAll("currentColor", style.color);
-  if (markup.length > 200_000) return "";
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+function extractRotationDeg(transformStr: string): number | undefined {
+  const m = (transformStr || "").match(/^matrix\(([^)]+)\)$/);
+  if (!m) return undefined;
+  const parts = m[1]!.split(",").map(Number);
+  if (parts.length < 4 || !parts.slice(0, 4).every(Number.isFinite)) return undefined;
+  const [a, b, c, d] = parts as [number, number, number, number];
+  if (Math.abs(a - d) > 0.02 || Math.abs(b + c) > 0.02) return undefined;
+  const deg = Math.round(((Math.atan2(b, a) * 180) / Math.PI) * 100) / 100;
+  return Math.abs(deg) >= 0.25 ? deg : undefined;
+}
+
+export interface ClipBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+  /** Inner corner radii [tl, tr, br, bl] in layout px from overflow:hidden + border-radius. */
+  radii?: [number, number, number, number];
+}
+
+function intersectClipBounds(a: ClipBounds | null, b: ClipBounds): ClipBounds {
+  if (!a) return b;
+  const left = Math.max(a.left, b.left);
+  const top = Math.max(a.top, b.top);
+  const right = Math.max(left, Math.min(a.right, b.right));
+  const bottom = Math.max(top, Math.min(a.bottom, b.bottom));
+  const cornerRadius = (
+    idx: 0 | 1 | 2 | 3,
+    matchAX: boolean,
+    matchAY: boolean,
+    matchBX: boolean,
+    matchBY: boolean,
+  ): number => {
+    const ra = matchAX && matchAY ? (a.radii?.[idx] ?? 0) : 0;
+    const rb = matchBX && matchBY ? (b.radii?.[idx] ?? 0) : 0;
+    return Math.max(ra, rb);
+  };
+  const eps = 0.5;
+  const aL = Math.abs(left - a.left) <= eps;
+  const aT = Math.abs(top - a.top) <= eps;
+  const aR = Math.abs(right - a.right) <= eps;
+  const aB = Math.abs(bottom - a.bottom) <= eps;
+  const bL = Math.abs(left - b.left) <= eps;
+  const bT = Math.abs(top - b.top) <= eps;
+  const bR = Math.abs(right - b.right) <= eps;
+  const bB = Math.abs(bottom - b.bottom) <= eps;
+  const radii: [number, number, number, number] = [
+    cornerRadius(0, aL, aT, bL, bT),
+    cornerRadius(1, aR, aT, bR, bT),
+    cornerRadius(2, aR, aB, bR, bB),
+    cornerRadius(3, aL, aB, bL, bB),
+  ];
+  const hasRadii = radii.some((r) => r > 0.5);
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+    radii: hasRadii ? radii : undefined,
+  };
+}
+
+export function computeClipInsetCss(
+  rect: Pick<DOMRect, "left" | "top" | "right" | "bottom">,
+  clipRect: ClipBounds | null,
+  scaleX: number,
+  scaleY: number,
+): string | undefined {
+  if (!clipRect) return undefined;
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+  const top = Math.max(0, round2((clipRect.top - rect.top) * scaleY));
+  const right = Math.max(0, round2((rect.right - clipRect.right) * scaleX));
+  const bottom = Math.max(0, round2((rect.bottom - clipRect.bottom) * scaleY));
+  const left = Math.max(0, round2((clipRect.left - rect.left) * scaleX));
+  const hasInset = top > 0.5 || right > 0.5 || bottom > 0.5 || left > 0.5;
+
+  let effRadii: [number, number, number, number] | null = null;
+  if (clipRect.radii) {
+    const [rtl, rtr, rbr, rbl] = clipRect.radii;
+    const scaleR = Math.min(scaleX, scaleY);
+    const cornerEff = (r: number, dx: number, dy: number): number => {
+      if (r <= 0.5 || dx >= r || dy >= r) return 0;
+      const eff = Math.max(0, r - Math.max(dx, dy)) * scaleR;
+      return eff > 0.5 ? round2(eff) : 0;
+    };
+    const dxL = Math.max(0, rect.left - clipRect.left);
+    const dxR = Math.max(0, clipRect.right - rect.right);
+    const dyT = Math.max(0, rect.top - clipRect.top);
+    const dyB = Math.max(0, clipRect.bottom - rect.bottom);
+    const c: [number, number, number, number] = [
+      cornerEff(rtl, dxL, dyT),
+      cornerEff(rtr, dxR, dyT),
+      cornerEff(rbr, dxR, dyB),
+      cornerEff(rbl, dxL, dyB),
+    ];
+    if (c.some((v) => v > 0.5)) effRadii = c;
+  }
+
+  if (!hasInset && !effRadii) return undefined;
+  if (effRadii) {
+    return `inset(${top}px ${right}px ${bottom}px ${left}px round ${effRadii[0]}px ${effRadii[1]}px ${effRadii[2]}px ${effRadii[3]}px)`;
+  }
+  return `inset(${top}px ${right}px ${bottom}px ${left}px)`;
 }
 
 function mapRect(
@@ -407,9 +717,11 @@ function measureNaturalBounds(root: Element, rootRect: DOMRect): { width: number
   let maxRight = Math.max(rootRect.width, htmlEl.scrollWidth || 0);
   let maxBottom = Math.max(rootRect.height, htmlEl.scrollHeight || 0);
   root.querySelectorAll("*").forEach((el) => {
+    if (isInsideClosedDetails(el)) return;
     const style = getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden") return;
     const r = el.getBoundingClientRect();
+    if (isVisuallyHiddenOrOffscreen(el, style, r, rootRect)) return;
     if (r.width > 0.5 && r.height > 0.5) {
       maxRight = Math.max(maxRight, r.right - rootRect.left);
       maxBottom = Math.max(maxBottom, r.bottom - rootRect.top);
@@ -467,7 +779,9 @@ function unquoteCssContent(value: string | undefined): string {
 }
 
 function computeListMarker(el: Element, style: CSSStyleDeclaration): string | null {
-  const isListItem = el.tagName.toUpperCase() === "LI" || style.display === "list-item";
+  const tagUpper = el.tagName.toUpperCase();
+  const isSummary = tagUpper === "SUMMARY" && el.parentElement?.tagName.toUpperCase() === "DETAILS";
+  const isListItem = tagUpper === "LI" || isSummary || style.display === "list-item";
   if (!isListItem) return null;
 
   const listStyleType = (style.listStyleType || "").trim();
@@ -487,6 +801,9 @@ function computeListMarker(el: Element, style: CSSStyleDeclaration): string | nu
     return null;
   }
 
+  if (lower === "disclosure-open") return "\u25bc ";
+  if (lower === "disclosure-closed") return "\u25b8 ";
+  if (isSummary) return el.parentElement!.hasAttribute("open") ? "\u25bc " : "\u25b8 ";
   if (lower === "disc") return "\u2022 ";
   if (lower === "circle") return "\u25e6 ";
   if (lower === "square") return "\u25aa ";
@@ -612,13 +929,108 @@ function resolveCssAxisPosition(raw: string, containerSize: number, itemSize: nu
   return Number.isFinite(px) ? px : 0;
 }
 
-function resolveSmallBgImageRect(style: CSSStyleDeclaration, rect: DOMRect): DOMRect | null {
+/**
+ * Extract intrinsic pixel dimensions from an inline `data:image/svg+xml` URI
+ * (via `width`/`height` attributes or `viewBox`) so `background-size: auto`
+ * icons (like custom `<select>` chevrons) keep their true size instead of
+ * stretching across the whole control.
+ */
+export function parseSvgDataUriSize(dataUri: string): { width: number; height: number } | null {
+  if (!dataUri || !/^data:image\/svg\+xml/i.test(dataUri.trim())) return null;
+  const comma = dataUri.indexOf(",");
+  if (comma < 0) return null;
+  const header = dataUri.slice(0, comma).toLowerCase();
+  const payload = dataUri.slice(comma + 1);
+  let svgText = "";
+  try {
+    if (header.includes(";base64")) {
+      svgText = typeof atob === "function" ? atob(payload) : Buffer.from(payload, "base64").toString("utf8");
+    } else {
+      svgText = decodeURIComponent(payload);
+    }
+  } catch {
+    return null;
+  }
+  const openTag = svgText.match(/<svg\b([^>]*)>/i)?.[1];
+  if (!openTag) return null;
+  const parsePxAttr = (name: string): number | null => {
+    const m = openTag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]+)"|'([^']+)')`, "i"));
+    const raw = (m?.[1] ?? m?.[2] ?? "").trim();
+    if (!raw || raw.endsWith("%")) return null;
+    const n = Number.parseFloat(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  let w = parsePxAttr("width");
+  let h = parsePxAttr("height");
+  const vbMatch = openTag.match(/\bviewBox\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+  const vbParts = (vbMatch?.[1] ?? vbMatch?.[2] ?? "")
+    .trim()
+    .split(/[\s,]+/)
+    .map((v) => Number.parseFloat(v));
+  const vbW = vbParts.length === 4 && Number.isFinite(vbParts[2]) && vbParts[2]! > 0 ? vbParts[2]! : null;
+  const vbH = vbParts.length === 4 && Number.isFinite(vbParts[3]) && vbParts[3]! > 0 ? vbParts[3]! : null;
+  if (w == null && h == null) {
+    if (vbW != null && vbH != null) return { width: vbW, height: vbH };
+    return null;
+  }
+  if (w == null) w = vbW && vbH ? h! * (vbW / vbH) : h!;
+  if (h == null) h = vbW && vbH ? w * (vbH / vbW) : w;
+  return w > 0 && h > 0 ? { width: w, height: h } : null;
+}
+
+/**
+ * Keep centered and right-aligned text anchored around its measured visual
+ * alignment when adding `widthSlack` so extra safety width never shifts
+ * centered buttons or right-aligned badges off-center.
+ */
+export function computeAlignedTextBox(
+  x: number,
+  width: number,
+  widthSlack: number,
+  textAlign: "left" | "center" | "right",
+): { x: number; width: number } {
+  const baseW = Math.ceil(width);
+  const nextW = baseW + widthSlack;
+  const delta = nextW - width;
+  if (textAlign === "center") {
+    return { x: x - delta / 2, width: nextW };
+  }
+  if (textAlign === "right") {
+    return { x: x - delta, width: nextW };
+  }
+  return { x, width: nextW };
+}
+
+/**
+ * CSS 2.1 painting order bucket for sibling elements within a container:
+ * negative z-index -> normal static flow -> positioned (auto/0) -> positive z-index.
+ */
+export function cssPaintRank(position: string | undefined, zIndex: string | undefined): [number, number] {
+  const pos = (position || "static").toLowerCase();
+  if (pos === "static") return [1, 0];
+  const rawZ = (zIndex || "auto").trim().toLowerCase();
+  if (rawZ && rawZ !== "auto") {
+    const parsed = Number.parseInt(rawZ, 10);
+    if (Number.isFinite(parsed)) {
+      if (parsed < 0) return [0, parsed];
+      if (parsed > 0) return [3, parsed];
+      return [2, 0];
+    }
+  }
+  return [2, 0];
+}
+
+export function resolveSmallBgImageRect(
+  style: Pick<CSSStyleDeclaration, "backgroundRepeat" | "backgroundSize" | "backgroundPositionX" | "backgroundPositionY" | "backgroundPosition">,
+  rect: { left: number; top: number; width: number; height: number },
+  bgImage?: string,
+): DOMRect | null {
   const repeat = (style.backgroundRepeat || "").toLowerCase();
   if (!repeat.includes("no-repeat")) return null;
   const rawSize = (style.backgroundSize || "").split(",")[0]?.trim().toLowerCase() ?? "";
-  if (!rawSize || rawSize === "auto" || rawSize === "cover" || rawSize === "contain") return null;
+  if (rawSize === "cover" || rawSize === "contain") return null;
 
-  const parts = rawSize.split(/\s+/);
+  const parts = rawSize ? rawSize.split(/\s+/) : ["auto"];
   const parseDim = (token: string | undefined, ref: number): number | null => {
     if (!token || token === "auto") return null;
     if (token.endsWith("%")) {
@@ -630,10 +1042,26 @@ function resolveSmallBgImageRect(style: CSSStyleDeclaration, rect: DOMRect): DOM
   };
   let w = parseDim(parts[0], rect.width);
   let h = parseDim(parts[1], rect.height);
-  if (w == null && h == null) return null;
-  if (w == null) w = h!;
-  if (h == null) h = w;
-  if (w <= 0 || h <= 0) return null;
+  if (w == null || h == null) {
+    const intrinsic = bgImage ? parseSvgDataUriSize(bgImage) : null;
+    if (intrinsic) {
+      if (w == null && h == null) {
+        w = intrinsic.width;
+        h = intrinsic.height;
+      } else if (w == null) {
+        w = h! * (intrinsic.width / intrinsic.height);
+      } else {
+        h = w * (intrinsic.height / intrinsic.width);
+      }
+    } else if (w == null && h == null) {
+      return null;
+    } else if (w == null) {
+      w = h!;
+    } else {
+      h = w;
+    }
+  }
+  if (w == null || h == null || w <= 0 || h <= 0) return null;
   // Treat large backgrounds as full-box images rather than small embedded icons.
   if (w >= rect.width * 0.72 && h >= rect.height * 0.72) return null;
 
@@ -650,7 +1078,11 @@ function resolveSmallBgImageRect(style: CSSStyleDeclaration, rect: DOMRect): DOM
   const oy = resolveCssAxisPosition(posYRaw, rect.height, h);
   const clampedX = Math.max(0, Math.min(rect.width - w, ox));
   const clampedY = Math.max(0, Math.min(rect.height - h, oy));
-  return new DOMRect(rect.left + clampedX, rect.top + clampedY, w, h);
+  const x = rect.left + clampedX;
+  const y = rect.top + clampedY;
+  return typeof DOMRect === "function"
+    ? new DOMRect(x, y, w, h)
+    : ({ x, y, width: w, height: h, left: x, top: y, right: x + w, bottom: y + h, toJSON: () => ({}) } as DOMRect);
 }
 
 function parseCounterOperations(raw: string | undefined, defaultValue: number): Array<{ name: string; value: number }> {
@@ -786,6 +1218,7 @@ function flattenSlideEl(
   let animation: LayerAnimation | undefined;
   let currentGroupId: string | undefined;
   const round = (value: number) => Math.round(value * 100) / 100;
+  const round1 = (value: number) => Math.round(value * 10) / 10;
   const add = (component: SlideComponent) => {
     const withGroup =
       currentGroupId && !component.groupId ? { ...component, groupId: currentGroupId } : component;
@@ -794,6 +1227,18 @@ function flattenSlideEl(
     const minH = boxed.type === "container" ? 1 : 4;
     if (boxed.width < minW || boxed.height < minH) return;
     slide.components.push(boxed);
+  };
+
+  const isSkippedChild = (child: Element): boolean => {
+    if (isInsideClosedDetails(child)) return true;
+    const t = child.tagName.toUpperCase();
+    if (t === "SCRIPT" || t === "STYLE" || t === "NOSCRIPT" || t === "TEMPLATE") return true;
+    const cStyle = computedStyleOf(child);
+    if (cStyle.display === "none" || cStyle.visibility === "hidden" || Number.parseFloat(cStyle.opacity) === 0) {
+      return true;
+    }
+    const cRect = child.getBoundingClientRect();
+    return isVisuallyHiddenOrOffscreen(child, cStyle, cRect, rootRect);
   };
 
   const emitTextRun = (
@@ -805,7 +1250,8 @@ function flattenSlideEl(
     hasNonInlineSiblings: boolean,
     prefixMarker?: string,
   ) => {
-    const serialized = serializeInlineNodes(runNodes, style, scale);
+    const visibleRunNodes = runNodes.filter((n) => !isElementNode(n) || !isSkippedChild(n));
+    const serialized = serializeInlineNodes(visibleRunNodes, style, scale, isSkippedChild);
     let text = serialized.text;
     let html = serialized.html;
     if (!text) return;
@@ -816,7 +1262,7 @@ function flattenSlideEl(
       if (html) html = escapeInlineHtmlText(appliedMarker) + html;
     }
 
-    const textRect = nodesTextRect(runNodes);
+    const textRect = nodesTextRect(visibleRunNodes);
     const padL = Number.parseFloat(style.paddingLeft) || 0;
     const padR = Number.parseFloat(style.paddingRight) || 0;
     const padT = Number.parseFloat(style.paddingTop) || 0;
@@ -832,13 +1278,42 @@ function flattenSlideEl(
     const contentBottom = Math.max(contentTop + 4, rect.bottom - borderB - padB);
     const contentWidth = Math.max(8, contentRight - contentLeft);
 
-    const fontSize = Math.max(8, round((Number.parseFloat(style.fontSize) || 24) * scale));
-    const lineHeight =
-      Number.parseFloat(style.lineHeight) / Math.max(Number.parseFloat(style.fontSize) || 24, 1) || 1.25;
-    const letterSpacing = Number.parseFloat(style.letterSpacing) * scale;
+    const rawFontSize = px(style.fontSize, 24);
+    const fontSize = Math.max(8, round1(rawFontSize * scale));
+    const metrics = measureLineMetrics(visibleRunNodes, rawFontSize, style.lineHeight);
+    const lineHeight = metrics.lineHeight;
+    const letterSpacing = px(style.letterSpacing) * scale;
+    const wordSpacing = px(style.wordSpacing) * scale;
+    const fontVariantNumeric =
+      style.fontVariantNumeric && style.fontVariantNumeric !== "normal" ? style.fontVariantNumeric : undefined;
+    const rawWordBreak = (style.wordBreak || "").toLowerCase();
+    const rawOverflowWrap = (style.overflowWrap || "").toLowerCase();
+    const wordBreak: SlideComponent["wordBreak"] =
+      rawWordBreak === "break-all"
+        ? "break-all"
+        : rawWordBreak === "break-word" || rawOverflowWrap === "break-word" || rawOverflowWrap === "anywhere"
+          ? "break-word"
+          : undefined;
+    const textOverflow: SlideComponent["textOverflow"] =
+      style.textOverflow === "ellipsis" && style.overflow === "hidden" ? "ellipsis" : undefined;
     const rawAlign = (style.textAlign || "").toLowerCase();
-    const textAlign: NonNullable<SlideComponent["textAlign"]> =
-      rawAlign === "center" ? "center" : rawAlign === "right" || rawAlign === "end" ? "right" : "left";
+    let textAlign: NonNullable<SlideComponent["textAlign"]> =
+      rawAlign === "center" || rawAlign === "-webkit-center"
+        ? "center"
+        : rawAlign === "right" || rawAlign === "-webkit-right" || rawAlign === "end"
+          ? "right"
+          : "left";
+    if (!hasNonInlineSiblings && textAlign === "left") {
+      const disp = (style.display || "").toLowerCase();
+      if (disp === "flex" || disp === "inline-flex" || disp === "grid" || disp === "inline-grid") {
+        const jc = (style.justifyContent || "").toLowerCase();
+        const ji = (style.justifyItems || "").toLowerCase();
+        if (jc === "center" || ji === "center") textAlign = "center";
+        else if (jc === "flex-end" || jc === "end" || jc === "right" || ji === "end" || ji === "right") {
+          textAlign = "right";
+        }
+      }
+    }
 
     const wrappedInlineOnly =
       !hasNonInlineSiblings &&
@@ -904,16 +1379,26 @@ function flattenSlideEl(
       rawHeight = Math.max(textRect.height, rawSingleLineH);
       const boundedRight = Math.min(contentRight, Math.max(rootRect.right, textRect.right));
       if (preserveNoWrap) {
-        if (!hasNonInlineSiblings && (textAlign === "center" || textAlign === "right")) {
-          rawLeft = contentLeft;
-          rawWidth = Math.max(contentWidth, textRect.width + 6);
+        if (!hasNonInlineSiblings && textAlign === "center") {
+          const needed = Math.max(contentWidth, textRect.width + 6);
+          rawLeft = contentLeft + contentWidth / 2 - needed / 2;
+          rawWidth = needed;
+        } else if (!hasNonInlineSiblings && textAlign === "right") {
+          const needed = Math.max(contentWidth, textRect.width + 6);
+          rawLeft = contentRight - needed;
+          rawWidth = needed;
         } else {
           rawLeft = hasNonInlineSiblings || textRect.left > contentLeft + 1.5 ? textRect.left : Math.max(contentLeft, textRect.left);
           rawWidth = Math.max(textRect.width + 6, Math.min(contentWidth, textRect.width * 1.18 + Math.max(20, fontSize)));
         }
-      } else if (!hasNonInlineSiblings && (textAlign === "center" || textAlign === "right")) {
-        rawLeft = contentLeft;
-        rawWidth = Math.max(boundedRight - contentLeft, textRect.width);
+      } else if (!hasNonInlineSiblings && textAlign === "center") {
+        const needed = Math.max(boundedRight - contentLeft, textRect.width);
+        rawLeft = contentLeft + (boundedRight - contentLeft) / 2 - needed / 2;
+        rawWidth = needed;
+      } else if (!hasNonInlineSiblings && textAlign === "right") {
+        const needed = Math.max(boundedRight - contentLeft, textRect.width);
+        rawLeft = boundedRight - needed;
+        rawWidth = needed;
       } else if (isSingleLine && textAlign === "left") {
         rawLeft = hasNonInlineSiblings || textRect.left > contentLeft + 1.5 ? textRect.left : Math.max(contentLeft, textRect.left);
         const tightWidth = Math.ceil(textRect.width * 1.2 + Math.max(24, fontSize));
@@ -936,6 +1421,19 @@ function flattenSlideEl(
       rawWidth += shift + (desiredGutter - shift);
     }
 
+    if (textRect) {
+      // Range.getClientRects() returns glyph ascent-to-descent boxes, which sit
+      // half-leading below the CSS line box top. Shift rawTop up by half-leading
+      // so the rendered text layer's glyphs align with the source page.
+      const halfLeading = Math.min(
+        Math.max(0, (rawSingleLineH - metrics.firstLineHeight) / 2),
+        rawFontSize * 0.4,
+      );
+      if (halfLeading > 0.25) {
+        rawTop = Math.max(contentTop, rawTop - halfLeading);
+      }
+    }
+
     const mapped = mapRect(
       new DOMRect(rawLeft, rawTop, rawWidth, rawHeight),
       rootRect,
@@ -943,21 +1441,26 @@ function flattenSlideEl(
       scaleY,
     );
     const singleLineH = fontSize * lineHeight;
-    const isSingleLineOrHardBreak = mapped.height <= singleLineH * 1.65 || text.includes("\n");
+    const minLinesHeight = Math.ceil(metrics.lineCount * fontSize * lineHeight);
+    const isMultiLineWrapped = metrics.lineCount > 1 && !text.includes("\n");
+    const isSingleLineOrHardBreak = metrics.lineCount <= 1 || mapped.height <= singleLineH * 1.65 || text.includes("\n");
     const widthSlack = preserveNoWrap
-      ? Math.max(12, Math.ceil(fontSize * 0.6))
-      : isSingleLineOrHardBreak
-        ? Math.max(10, Math.ceil(fontSize * 0.5))
-        : 6;
+      ? Math.max(10, Math.ceil(fontSize * 0.5))
+      : isMultiLineWrapped
+        ? 2
+        : isSingleLineOrHardBreak
+          ? Math.max(8, Math.ceil(fontSize * 0.4))
+          : 2;
 
+    const alignedBox = computeAlignedTextBox(mapped.x, mapped.width, widthSlack, textAlign);
     add({
       id: uid("text"),
       type: "text",
       name: el.getAttribute("data-slot") || layerName(text),
-      x: round(mapped.x),
+      x: round(alignedBox.x),
       y: round(mapped.y),
-      width: Math.ceil(mapped.width) + widthSlack,
-      height: Math.ceil(Math.max(mapped.height, singleLineH)) + 4,
+      width: alignedBox.width,
+      height: Math.ceil(Math.max(mapped.height, minLinesHeight)) + 4,
       opacity: round(opacity),
       text,
       html,
@@ -974,6 +1477,10 @@ function flattenSlideEl(
       textAlign,
       lineHeight: round(lineHeight),
       letterSpacing: Number.isFinite(letterSpacing) && letterSpacing !== 0 ? round(letterSpacing) : undefined,
+      wordSpacing: Number.isFinite(wordSpacing) && wordSpacing !== 0 ? round(wordSpacing) : undefined,
+      fontVariantNumeric,
+      wordBreak,
+      textOverflow,
       whiteSpace: preserveNoWrap ? "nowrap" : undefined,
     });
   };
@@ -987,6 +1494,7 @@ function flattenSlideEl(
     parentStyle: CSSStyleDeclaration,
     opacity: number,
     skipForListMarker: boolean,
+    inheritedBg: string = slide.background,
   ) => {
     if (skipForListMarker && pseudo === "::before") return;
     const view = el.ownerDocument?.defaultView ?? window;
@@ -1098,7 +1606,7 @@ function flattenSlideEl(
     const text = applyTextTransform(resolved.text, pStyle.textTransform || "none").trim();
     if (!text) return;
     const rawFs = Number.parseFloat(pStyle.fontSize) || Number.parseFloat(parentStyle.fontSize) || 14;
-    const pFontSize = Math.max(8, round(rawFs * scale));
+    const pFontSize = Math.max(8, round1(rawFs * scale));
     const pLineHeight = Number.parseFloat(pStyle.lineHeight) / Math.max(rawFs, 1) || 1.25;
     const pLetterSpacing = Number.parseFloat(pStyle.letterSpacing) * scale;
     const pPadL = Number.parseFloat(pStyle.paddingLeft) || 0;
@@ -1118,15 +1626,51 @@ function flattenSlideEl(
       rawX = pt.x;
       rawY = pt.y;
     } else {
+      const isBlockDisplay = (d: string) =>
+        d === "block" || d === "flex" || d === "grid" || d === "table" || d === "list-item" || d === "flow-root";
+      const visibleChildren = [...el.children].filter((c) => !isSkippedChild(c));
+      const adjacentChild = pseudo === "::before" ? visibleChildren[0] : visibleChildren[visibleChildren.length - 1];
+      let hasDirectTextBesidePseudo = false;
+      if (adjacentChild) {
+        const childNodes = [...el.childNodes];
+        if (pseudo === "::before") {
+          for (const n of childNodes) {
+            if (n === adjacentChild) break;
+            if (n.nodeType === 3 && n.textContent?.trim()) {
+              hasDirectTextBesidePseudo = true;
+              break;
+            }
+          }
+        } else {
+          for (let i = childNodes.length - 1; i >= 0; i--) {
+            const n = childNodes[i]!;
+            if (n === adjacentChild) break;
+            if (n.nodeType === 3 && n.textContent?.trim()) {
+              hasDirectTextBesidePseudo = true;
+              break;
+            }
+          }
+        }
+      }
+      const adjacentIsBlock = Boolean(
+        adjacentChild && !hasDirectTextBesidePseudo && isBlockDisplay(computedStyleOf(adjacentChild).display),
+      );
       const isCol =
         pStyle.display === "block" ||
+        adjacentIsBlock ||
         ((parentStyle.display === "flex" || parentStyle.display === "inline-flex") &&
           parentStyle.flexDirection.startsWith("column"));
       const textRect = nodesTextRect([...el.childNodes]);
       const gap = Number.parseFloat(parentStyle.columnGap) || Number.parseFloat(parentStyle.gap) || 6;
+      const pMarginL = px(pStyle.marginLeft);
+      const pMarginT = px(pStyle.marginTop);
+      const pMarginB = px(pStyle.marginBottom);
       if (isCol) {
-        rawX = parentRect.left + padL;
-        rawY = pseudo === "::before" ? parentRect.top + padT : Math.max(parentRect.top + padT, parentRect.bottom - padB - rawH);
+        rawX = parentRect.left + padL + pMarginL;
+        rawY =
+          pseudo === "::before"
+            ? parentRect.top + padT + pMarginT
+            : Math.max(parentRect.top + padT, parentRect.bottom - padB - pMarginB - rawH);
       } else if (pseudo === "::before") {
         rawX = parentRect.left + padL;
         rawY = textRect ? textRect.top + (textRect.height - rawH) / 2 : parentRect.top + (parentRect.height - rawH) / 2;
@@ -1140,7 +1684,7 @@ function flattenSlideEl(
     const bWidth = pHasFullBorder ? round(pBt * scale) : undefined;
     const bStyle = pHasFullBorder ? ((pStyle.borderTopStyle as BorderStyle) || "solid") : undefined;
     const bColor = pHasFullBorder ? cssColorValue(pStyle.borderTopColor) : undefined;
-    const hasBadgeBox = Boolean((pBg && pBg !== slide.background) || pHasFullBorder);
+    const hasBadgeBox = Boolean((pBg && pBg !== inheritedBg) || pHasFullBorder);
     add({
       id: uid("text"),
       type: "text",
@@ -1168,17 +1712,59 @@ function flattenSlideEl(
     });
   };
 
-  const visit = (el: Element, inheritedOpacity: number, inheritedGroupId?: string) => {
+  const resolveCellBackground = (cell: Element, cellStyle: CSSStyleDeclaration): string => {
+    const own = paintedBackground(cellStyle);
+    if (own) return own;
+    let cur: Element | null = cell.parentElement;
+    while (cur) {
+      const t = cur.tagName.toUpperCase();
+      if (t === "TR" || t === "THEAD" || t === "TBODY" || t === "TFOOT") {
+        const bg = paintedBackground(computedStyleOf(cur));
+        if (bg) return bg;
+      } else {
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    return "";
+  };
+
+  const visit = (
+    el: Element,
+    inheritedOpacity: number,
+    inheritedGroupId?: string,
+    inheritedBg: string = slide.background,
+    clipRect: ClipBounds | null = null,
+  ) => {
+    if (el !== root && isInsideClosedDetails(el)) return;
     const style = computedStyleOf(el);
     const ownOpacity = Number.parseFloat(style.opacity);
     const opacity = inheritedOpacity * (Number.isFinite(ownOpacity) ? ownOpacity : 1);
     if (style.display === "none" || style.visibility === "hidden" || opacity <= 0.01) {
       return;
     }
-    const rect = el.getBoundingClientRect();
-    if (el !== root && isVisuallyHiddenOrOffscreen(el, style, rect, rootRect)) return;
-    if (rect.width < 1 || rect.height < 1 || (rect.width < 4 && rect.height < 4)) return;
+    const rawRect = el.getBoundingClientRect();
+    if (el !== root && isVisuallyHiddenOrOffscreen(el, style, rawRect, rootRect)) return;
+    if (rawRect.width < 1 || rawRect.height < 1 || (rawRect.width < 4 && rawRect.height < 4)) return;
+    if (
+      clipRect &&
+      (rawRect.right <= clipRect.left + 0.5 ||
+        rawRect.left >= clipRect.right - 0.5 ||
+        rawRect.bottom <= clipRect.top + 0.5 ||
+        rawRect.top >= clipRect.bottom - 0.5)
+    ) {
+      return;
+    }
+    const rotation = el !== root ? extractRotationDeg(style.transform) : undefined;
+    let rect = rawRect;
+    if (rotation !== undefined && (el as HTMLElement).offsetWidth > 0 && (el as HTMLElement).offsetHeight > 0) {
+      const htmlEl = el as HTMLElement;
+      const cx = rawRect.left + rawRect.width / 2;
+      const cy = rawRect.top + rawRect.height / 2;
+      rect = new DOMRect(cx - htmlEl.offsetWidth / 2, cy - htmlEl.offsetHeight / 2, htmlEl.offsetWidth, htmlEl.offsetHeight);
+    }
     const box = mapRect(rect, rootRect, scaleX, scaleY);
+    const clipInset = rotation === undefined ? computeClipInsetCss(rect, clipRect, scaleX, scaleY) : undefined;
     animation = detectAnimation(el, root, steps);
     const tagUpper = el.tagName.toUpperCase();
 
@@ -1261,19 +1847,40 @@ function flattenSlideEl(
 
     // Inline icons/illustrations become image layers; text inside is skipped.
     if (tagUpper === "SVG") {
-      const src = svgToDataUri(el as unknown as SVGSVGElement, style, rect);
-      if (src) {
+      const svgDoc = el.ownerDocument ?? document;
+      const serializedSvg = serializeSvgElement(el as unknown as SVGSVGElement, svgDoc, style);
+      if (serializedSvg && serializedSvg.dataUri && serializedSvg.dataUri.length <= 280_000) {
         add({
           id: uid("image"),
           type: "image",
           name: el.getAttribute("aria-label") || el.querySelector("title")?.textContent?.trim() || "Icon",
           ...box,
           opacity: round(opacity),
-          src,
+          src: serializedSvg.dataUri,
           objectFit: "contain",
+          clipInset,
+          rotation,
         });
       }
       return;
+    }
+
+    if (tagUpper === "CANVAS" || tagUpper === "VIDEO") {
+      const capturedSrc = captureCanvasOrVideoPoster(el);
+      if (capturedSrc) {
+        add({
+          id: uid("image"),
+          type: "image",
+          name: el.getAttribute("aria-label") || (tagUpper === "CANVAS" ? "Chart" : "Video poster"),
+          ...box,
+          opacity: round(opacity),
+          src: capturedSrc,
+          objectFit: (style.objectFit as SlideComponent["objectFit"]) || (tagUpper === "CANVAS" ? "contain" : "cover"),
+          clipInset,
+          rotation,
+        });
+        return;
+      }
     }
 
     const elementChildrenForCell = [...el.children];
@@ -1282,70 +1889,216 @@ function flattenSlideEl(
       elementChildrenForCell.every((child) => isInlineFormattingElement(child));
 
     if ((tagUpper === "TH" || tagUpper === "TD") && allChildrenInlineForCell) {
-      const { text: cellText, html: cellHtml } = serializeInlineNodes([...el.childNodes], style, scale);
-      const cellBg = paintedBackground(style);
+      const visibleCellNodes = [...el.childNodes].filter((n) => !isElementNode(n) || !isSkippedChild(n));
+      const { text: cellText, html: cellHtml } = serializeInlineNodes(visibleCellNodes, style, scale, isSkippedChild);
+      const cellBg = resolveCellBackground(el, style);
+      const hasEffectiveCellBg = Boolean(cellBg && cellBg !== inheritedBg);
+
       const btCell =
         style.borderTopStyle && style.borderTopStyle !== "none" && !isTransparent(style.borderTopColor)
-          ? Number.parseFloat(style.borderTopWidth) || 0
+          ? px(style.borderTopWidth)
+          : 0;
+      const brCell =
+        style.borderRightStyle && style.borderRightStyle !== "none" && !isTransparent(style.borderRightColor)
+          ? px(style.borderRightWidth)
           : 0;
       const bbCell =
         style.borderBottomStyle && style.borderBottomStyle !== "none" && !isTransparent(style.borderBottomColor)
-          ? Number.parseFloat(style.borderBottomWidth) || 0
+          ? px(style.borderBottomWidth)
           : 0;
-      const bColorCell =
-        btCell > 0
-          ? cssColorValue(style.borderTopColor)
-          : bbCell > 0
-            ? cssColorValue(style.borderBottomColor)
-            : "rgba(148, 163, 184, 0.25)";
-      const bWidthCell = Math.max(1, round((btCell || bbCell || 1) * scale));
-      const fontSizeCell = Math.max(8, round((Number.parseFloat(style.fontSize) || 18) * scale));
-      const lineHeightCell =
-        Number.parseFloat(style.lineHeight) / Math.max(Number.parseFloat(style.fontSize) || 18, 1) || 1.25;
+      const blCell =
+        style.borderLeftStyle && style.borderLeftStyle !== "none" && !isTransparent(style.borderLeftColor)
+          ? px(style.borderLeftWidth)
+          : 0;
+      const hasFullCellBorder = btCell > 0 && brCell > 0 && bbCell > 0 && blCell > 0;
+      const hasAnyCellBorder = btCell > 0 || brCell > 0 || bbCell > 0 || blCell > 0;
+
+      // Skip purely empty spacer cells (e.g. `<td width="4%">&nbsp;</td>`) that paint nothing.
+      if (!cellText && !hasEffectiveCellBg && !hasAnyCellBorder) {
+        return;
+      }
+
+      const rawFsCell = px(style.fontSize, 14);
+      const fontSizeCell = Math.max(8, round1(rawFsCell * scale));
+      const cellMetrics = measureLineMetrics(visibleCellNodes, rawFsCell, style.lineHeight);
+      const lineHeightCell = cellMetrics.lineHeight;
+      const letterSpacingCell = px(style.letterSpacing) * scale;
+      const wordSpacingCell = px(style.wordSpacing) * scale;
+      const fontVariantNumericCell =
+        style.fontVariantNumeric && style.fontVariantNumeric !== "normal" ? style.fontVariantNumeric : undefined;
       const rawAlignCell = (style.textAlign || "").toLowerCase();
       const textAlignCell: NonNullable<SlideComponent["textAlign"]> =
-        rawAlignCell === "center"
+        rawAlignCell === "center" || rawAlignCell === "-webkit-center"
           ? "center"
-          : rawAlignCell === "right" || rawAlignCell === "end"
+          : rawAlignCell === "right" || rawAlignCell === "-webkit-right" || rawAlignCell === "end"
             ? "right"
             : "left";
-      const padCell = Math.max(
-        6,
-        round(
-          (((Number.parseFloat(style.paddingTop) || 8) + (Number.parseFloat(style.paddingLeft) || 10)) / 2) *
-            scale,
-        ),
-      );
+      const rawVAlignCell = (style.verticalAlign || "").toLowerCase();
+      const verticalAlignCell: SlideComponent["verticalAlign"] =
+        rawVAlignCell === "middle"
+          ? "middle"
+          : rawVAlignCell === "bottom" || rawVAlignCell === "text-bottom"
+            ? "bottom"
+            : "top";
+
+      let padT = Math.max(0, round(px(style.paddingTop) * scale));
+      let padR = Math.max(0, round(px(style.paddingRight) * scale));
+      let padB = Math.max(0, round(px(style.paddingBottom) * scale));
+      let padL = Math.max(0, round(px(style.paddingLeft) * scale));
+
+      const fullBorderW = hasFullCellBorder ? Math.max(1, round(btCell * scale)) : 0;
+      const fullBorderStyle = hasFullCellBorder ? ((style.borderTopStyle as BorderStyle) || "solid") : undefined;
+      const fullBorderColor = hasFullCellBorder ? cssColorValue(style.borderTopColor) : undefined;
+
+      const cellWidth = Math.max(12, round(box.width));
+      let cellHeight = Math.max(12, Math.ceil(box.height));
+
+      if (cellText) {
+        const neededInnerH = Math.ceil(cellMetrics.lineCount * fontSizeCell * lineHeightCell);
+        const availInnerH = cellHeight - padT - padB - fullBorderW * 2;
+        if (neededInnerH > availInnerH) {
+          let deficit = neededInnerH - availInnerH;
+          // Prefer trimming up to 2px per side from vertical padding so row boxes stay aligned.
+          const trimB = Math.min(padB, Math.min(deficit, 2));
+          padB = round(padB - trimB);
+          deficit -= trimB;
+          if (deficit > 0) {
+            const trimT = Math.min(padT, Math.min(deficit, 2));
+            padT = round(padT - trimT);
+            deficit -= trimT;
+          }
+          if (deficit > 0) {
+            cellHeight = Math.ceil(cellHeight + deficit);
+          }
+        }
+      }
+
+      const cellGroupId = groupId || uid("grp-table");
+      const cellNoWrap = style.whiteSpace === "nowrap" && !cellText.includes("\n");
       add({
         id: el.getAttribute("data-id") || uid("cell"),
         type: "text",
         name: el.getAttribute("data-slot") || layerName(cellText || (tagUpper === "TH" ? "Header" : "Cell")),
         x: round(box.x),
         y: round(box.y),
-        width: Math.max(24, round(box.width)),
-        height: Math.max(20, round(box.height)),
+        width: cellWidth,
+        height: cellHeight,
         opacity: round(opacity),
         text: cellText || "",
         html: cellHtml,
         fontSize: fontSizeCell,
         fontWeight: Number.parseInt(style.fontWeight, 10) || (tagUpper === "TH" ? 700 : 400),
         fontFamily: style.fontFamily,
+        fontStyle: style.fontStyle === "italic" || style.fontStyle === "oblique" ? "italic" : undefined,
+        textDecoration: (style.textDecorationLine || style.textDecoration || "").includes("underline")
+          ? "underline"
+          : (style.textDecorationLine || style.textDecoration || "").includes("line-through")
+            ? "line-through"
+            : undefined,
         color: cssColorValue(style.color),
-        background: cellBg && cellBg !== slide.background ? cellBg : "transparent",
-        border: `${bWidthCell}px solid ${bColorCell}`,
-        borderWidth: bWidthCell,
-        borderStyle: "solid",
-        borderColor: bColorCell,
-        padding: padCell,
+        background: hasEffectiveCellBg ? cellBg : "transparent",
+        border: hasFullCellBorder ? `${fullBorderW}px ${fullBorderStyle} ${fullBorderColor}` : undefined,
+        borderWidth: hasFullCellBorder ? fullBorderW : undefined,
+        borderStyle: fullBorderStyle,
+        borderColor: fullBorderColor,
+        paddingTop: padT,
+        paddingRight: padR,
+        paddingBottom: padB,
+        paddingLeft: padL,
         textAlign: textAlignCell,
+        verticalAlign: verticalAlignCell,
         lineHeight: round(lineHeightCell),
-        groupId: groupId || uid("grp-table"),
+        letterSpacing: Number.isFinite(letterSpacingCell) && letterSpacingCell !== 0 ? round(letterSpacingCell) : undefined,
+        wordSpacing: Number.isFinite(wordSpacingCell) && wordSpacingCell !== 0 ? round(wordSpacingCell) : undefined,
+        fontVariantNumeric: fontVariantNumericCell,
+        whiteSpace: cellNoWrap ? "nowrap" : undefined,
+        groupId: cellGroupId,
       });
+
+      // Emit crisp partial border dividers when the cell only specifies a subset of sides.
+      if (!hasFullCellBorder) {
+        if (btCell > 0 && cellWidth >= 4) {
+          add({
+            id: uid("container"),
+            type: "container",
+            name: "Cell border",
+            x: round(box.x),
+            y: round(box.y),
+            width: cellWidth,
+            height: Math.max(1, round(btCell * scale)),
+            opacity: round(opacity),
+            background: cssColorValue(style.borderTopColor),
+            groupId: cellGroupId,
+          });
+        }
+        if (bbCell > 0 && cellWidth >= 4) {
+          const h = Math.max(1, round(bbCell * scale));
+          add({
+            id: uid("container"),
+            type: "container",
+            name: "Cell border",
+            x: round(box.x),
+            y: round(box.y + cellHeight - h),
+            width: cellWidth,
+            height: h,
+            opacity: round(opacity),
+            background: cssColorValue(style.borderBottomColor),
+            groupId: cellGroupId,
+          });
+        }
+        if (blCell > 0 && cellHeight >= 4) {
+          add({
+            id: uid("container"),
+            type: "container",
+            name: "Cell border",
+            x: round(box.x),
+            y: round(box.y),
+            width: Math.max(1, round(blCell * scale)),
+            height: cellHeight,
+            opacity: round(opacity),
+            background: cssColorValue(style.borderLeftColor),
+            groupId: cellGroupId,
+          });
+        }
+        if (brCell > 0 && cellHeight >= 4) {
+          const w = Math.max(1, round(brCell * scale));
+          add({
+            id: uid("container"),
+            type: "container",
+            name: "Cell border",
+            x: round(box.x + cellWidth - w),
+            y: round(box.y),
+            width: w,
+            height: cellHeight,
+            opacity: round(opacity),
+            background: cssColorValue(style.borderRightColor),
+            groupId: cellGroupId,
+          });
+        }
+      }
       return;
     }
 
+    const bgLayers = splitBackgroundImageLayers(style.backgroundImage);
+    const hasUrlBgLayer = bgLayers.some((layer) => Boolean(urlFromCss(layer)));
     const bgImage = urlFromCss(style.backgroundImage);
-    const background = paintedBackground(style);
+    // Suppress container painting for TR/THEAD/TBODY/TFOOT backgrounds so zebra stripes
+    // never paint over rowspan cells from earlier rows; TD/TH cells inherit those fills instead.
+    const isTableRowGroup = tagUpper === "TR" || tagUpper === "THEAD" || tagUpper === "TBODY" || tagUpper === "TFOOT";
+    const solidBg =
+      tagUpper === "TD" || tagUpper === "TH"
+        ? resolveCellBackground(el, style)
+        : isTableRowGroup || isTransparent(style.backgroundColor)
+          ? ""
+          : cssColorValue(style.backgroundColor);
+    const background =
+      tagUpper === "TD" || tagUpper === "TH"
+        ? solidBg
+        : isTableRowGroup
+          ? ""
+          : hasUrlBgLayer
+            ? solidBg
+            : paintedBackground(style);
     const bt =
       style.borderTopStyle && style.borderTopStyle !== "none" && !isTransparent(style.borderTopColor)
         ? Number.parseFloat(style.borderTopWidth) || 0
@@ -1363,16 +2116,41 @@ function flattenSlideEl(
         ? Number.parseFloat(style.borderLeftWidth) || 0
         : 0;
     const hasBorder = bt > 0 && br > 0 && bb > 0 && bl > 0;
+    const rawBackdrop = (
+      style.backdropFilter ||
+      (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter ||
+      ""
+    ).trim();
+    const backdropFilter = rawBackdrop && rawBackdrop !== "none" ? rawBackdrop : undefined;
+    const tlR = round((Number.parseFloat(style.borderTopLeftRadius) || 0) * scale);
+    const trR = round((Number.parseFloat(style.borderTopRightRadius) || 0) * scale);
+    const brR = round((Number.parseFloat(style.borderBottomRightRadius) || 0) * scale);
+    const blR = round((Number.parseFloat(style.borderBottomLeftRadius) || 0) * scale);
+    const borderRadiusVal = tlR;
+    const borderRadiusCssVal =
+      tlR === trR && trR === brR && brR === blR ? undefined : `${tlR}px ${trR}px ${brR}px ${blR}px`;
+
     const hasPaintedBox =
       el !== root &&
-      ((Boolean(background && background !== slide.background)) ||
+      ((Boolean(background && background !== inheritedBg)) ||
         hasBorder ||
+        Boolean(backdropFilter) ||
         Boolean(style.boxShadow && style.boxShadow !== "none"));
-    const smallBgIconRect = bgImage ? resolveSmallBgImageRect(style, rect) : null;
+    const nextInheritedBg =
+      bgLayers.length > 0
+        ? bgLayers.join(", ") + (solidBg ? ` ${solidBg}` : "")
+        : background &&
+            (isGradient(background) ||
+              colorAlpha(style.backgroundColor) >= 0.99 ||
+              tagUpper === "TD" ||
+              tagUpper === "TH")
+          ? background
+          : inheritedBg;
+    const smallBgIconRect = bgImage && bgLayers.length <= 1 ? resolveSmallBgImageRect(style, rect, bgImage) : null;
 
-    // Group atomic UI controls (buttons, pills, styled links, <select>, small painted badges)
+    // Group atomic UI controls (buttons, pills, styled links, <select>, <input>, <textarea>, <progress>, <meter>, small painted badges)
     // so dragging/selecting them moves background + label + icon as one unit.
-    const rawElementChildren = [...el.children];
+    const rawElementChildren = [...el.children].filter((child) => !isSkippedChild(child));
     const allInlineNow =
       rawElementChildren.length === 0 ||
       rawElementChildren.every((child) => isInlineFormattingElement(child));
@@ -1382,6 +2160,9 @@ function flattenSlideEl(
       (tagUpper === "BUTTON" ||
         tagUpper === "SELECT" ||
         tagUpper === "INPUT" ||
+        tagUpper === "TEXTAREA" ||
+        tagUpper === "PROGRESS" ||
+        tagUpper === "METER" ||
         (tagUpper === "A" && (hasPaintedBox || rect.height <= 64)) ||
         (hasPaintedBox && allInlineNow && rect.height <= 72 && rect.width <= 440 && visibleText(el).length > 0 && visibleText(el).length <= 80));
     if (isAtomicControl) {
@@ -1389,8 +2170,8 @@ function flattenSlideEl(
       currentGroupId = groupId;
     }
 
-    const emitPaintedBox = () => {
-      if (!hasPaintedBox) return;
+    const emitPaintedBox = (forceTransparent = false) => {
+      if (!hasPaintedBox && !forceTransparent) return;
       const bWidth = hasBorder ? round(bt * scale) : undefined;
       const bStyle = hasBorder ? ((style.borderTopStyle as BorderStyle) || "solid") : undefined;
       const bColor = hasBorder ? cssColorValue(style.borderTopColor) : undefined;
@@ -1402,18 +2183,23 @@ function flattenSlideEl(
         ...box,
         opacity: round(opacity),
         background: background || "transparent",
-        borderRadius: round((Number.parseFloat(style.borderRadius) || 0) * scale),
+        borderRadius: borderRadiusVal,
+        borderRadiusCss: borderRadiusCssVal,
         border: borderStr,
         borderWidth: bWidth,
         borderStyle: bStyle,
         borderColor: bColor,
         boxShadow: style.boxShadow && style.boxShadow !== "none" ? style.boxShadow : undefined,
+        backdropFilter,
+        clipInset,
+        rotation,
       });
     };
 
     const emitBgImageLayer = () => {
-      if (!bgImage) return;
-      if (smallBgIconRect) {
+      if (bgLayers.length === 0) return;
+      if (!hasUrlBgLayer) return;
+      if (bgLayers.length === 1 && smallBgIconRect && bgImage) {
         const iconBox = mapRect(smallBgIconRect, rootRect, scaleX, scaleY);
         add({
           id: uid("image"),
@@ -1423,41 +2209,284 @@ function flattenSlideEl(
           opacity: round(opacity),
           src: bgImage,
           objectFit: "contain",
+          clipInset,
+          rotation,
         });
-      } else {
-        add({
-          id: uid("image"),
-          type: "image",
-          name: "Background image",
-          ...box,
-          opacity: round(opacity),
-          src: bgImage,
-          objectFit: style.backgroundSize === "contain" ? "contain" : "cover",
-          borderRadius: round((Number.parseFloat(style.borderRadius) || 0) * scale),
-        });
+        return;
+      }
+      for (const layer of bgLayers) {
+        if (isGradient(layer)) {
+          add({
+            id: uid("container"),
+            type: "container",
+            name: "Background gradient",
+            ...box,
+            opacity: round(opacity),
+            background: layer,
+            borderRadius: borderRadiusVal,
+            borderRadiusCss: borderRadiusCssVal,
+            clipInset,
+            rotation,
+          });
+        } else {
+          const layerUrl = urlFromCss(layer);
+          if (!layerUrl) continue;
+          add({
+            id: uid("image"),
+            type: "image",
+            name: "Background image",
+            ...box,
+            opacity: round(opacity),
+            src: layerUrl,
+            objectFit: style.backgroundSize === "contain" ? "contain" : "cover",
+            borderRadius: borderRadiusVal,
+            borderRadiusCss: borderRadiusCssVal,
+            clipInset,
+            rotation,
+          });
+        }
       }
     };
 
-    if (tagUpper === "SELECT" || tagUpper === "INPUT") {
+    if (tagUpper === "SELECT" || tagUpper === "INPUT" || tagUpper === "TEXTAREA" || tagUpper === "PROGRESS" || tagUpper === "METER") {
+      if (tagUpper !== "SELECT") {
+        const ctrl = describeFormControl(el, style);
+        if (!ctrl) return;
+        if (ctrl.kind === "checkbox" || ctrl.kind === "radio") {
+          const isRadio = ctrl.kind === "radio";
+          const minSide = Math.max(12, Math.min(box.width, box.height));
+          const radius = isRadio ? round(minSide / 2) : Math.max(3, round(minSide * 0.2));
+          const accent = ctrl.accentColor || "#2563eb";
+          if (ctrl.checked) {
+            add({
+              id: uid("container"),
+              type: "container",
+              name: isRadio ? "Radio (selected)" : "Checkbox (checked)",
+              ...box,
+              opacity: round(opacity),
+              background: accent,
+              borderRadius: radius,
+            });
+            if (isRadio) {
+              const dotSize = Math.max(4, round(minSide * 0.42));
+              add({
+                id: uid("container"),
+                type: "container",
+                name: "Radio dot",
+                x: round(box.x + (box.width - dotSize) / 2),
+                y: round(box.y + (box.height - dotSize) / 2),
+                width: dotSize,
+                height: dotSize,
+                opacity: round(opacity),
+                background: "#ffffff",
+                borderRadius: round(dotSize / 2),
+              });
+            } else {
+              const checkFs = Math.max(10, round1(minSide * 0.72));
+              add({
+                id: uid("text"),
+                type: "text",
+                name: "Checkmark",
+                x: round(box.x),
+                y: round(box.y + Math.max(0, (box.height - checkFs * 1.1) / 2)),
+                width: Math.max(12, Math.ceil(box.width)),
+                height: Math.max(12, Math.ceil(box.height)),
+                opacity: round(opacity),
+                text: "✓",
+                fontSize: checkFs,
+                fontWeight: 700,
+                fontFamily: style.fontFamily || "Inter, system-ui, sans-serif",
+                color: "#ffffff",
+                textAlign: "center",
+                lineHeight: 1.05,
+                whiteSpace: "nowrap",
+              });
+            }
+          } else if (hasPaintedBox) {
+            emitPaintedBox();
+          } else {
+            add({
+              id: uid("container"),
+              type: "container",
+              name: isRadio ? "Radio" : "Checkbox",
+              ...box,
+              opacity: round(opacity),
+              background: "#ffffff",
+              borderRadius: radius,
+              border: "1.5px solid #6b7280",
+              borderWidth: 1.5,
+              borderStyle: "solid",
+              borderColor: "#6b7280",
+            });
+          }
+          return;
+        }
+        if (ctrl.kind === "range") {
+          const trackH = Math.max(4, Math.min(8, round(box.height * 0.28)));
+          const trackY = round(box.y + (box.height - trackH) / 2);
+          const ratio = Math.max(0, Math.min(1, ctrl.ratio ?? 0.5));
+          const thumbSize = Math.max(12, Math.min(20, round(Math.min(box.height, 18))));
+          const accent = ctrl.accentColor || "#2563eb";
+          add({
+            id: uid("container"),
+            type: "container",
+            name: "Slider track",
+            x: round(box.x),
+            y: trackY,
+            width: round(box.width),
+            height: trackH,
+            opacity: round(opacity),
+            background: "#e5e7eb",
+            borderRadius: round(trackH / 2),
+          });
+          if (ratio > 0.01) {
+            add({
+              id: uid("container"),
+              type: "container",
+              name: "Slider fill",
+              x: round(box.x),
+              y: trackY,
+              width: Math.max(4, round(box.width * ratio)),
+              height: trackH,
+              opacity: round(opacity),
+              background: accent,
+              borderRadius: round(trackH / 2),
+            });
+          }
+          const thumbX = round(box.x + Math.max(0, Math.min(box.width - thumbSize, (box.width - thumbSize) * ratio)));
+          add({
+            id: uid("container"),
+            type: "container",
+            name: "Slider thumb",
+            x: thumbX,
+            y: round(box.y + (box.height - thumbSize) / 2),
+            width: thumbSize,
+            height: thumbSize,
+            opacity: round(opacity),
+            background: accent,
+            borderRadius: round(thumbSize / 2),
+            border: "2px solid #ffffff",
+            borderWidth: 2,
+            borderStyle: "solid",
+            borderColor: "#ffffff",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.25)",
+          });
+          return;
+        }
+        if (ctrl.kind === "color") {
+          emitPaintedBox();
+          const inset = Math.min(4, Math.floor(Math.min(box.width, box.height) * 0.18));
+          add({
+            id: uid("container"),
+            type: "container",
+            name: "Color swatch",
+            x: round(box.x + inset),
+            y: round(box.y + inset),
+            width: Math.max(4, round(box.width - inset * 2)),
+            height: Math.max(4, round(box.height - inset * 2)),
+            opacity: round(opacity),
+            background: ctrl.swatchColor || "#000000",
+            borderRadius: Math.max(2, borderRadiusVal - inset),
+          });
+          return;
+        }
+        if (ctrl.kind === "progress" || ctrl.kind === "meter") {
+          const trackBg = background && background !== inheritedBg ? background : "#e5e7eb";
+          const radius = borderRadiusVal > 0 ? borderRadiusVal : round(box.height / 2);
+          add({
+            id: uid("container"),
+            type: "container",
+            name: ctrl.kind === "progress" ? "Progress track" : "Meter track",
+            ...box,
+            opacity: round(opacity),
+            background: trackBg,
+            borderRadius: radius,
+            border: hasBorder ? `${round(bt * scale)}px ${(style.borderTopStyle as BorderStyle) || "solid"} ${cssColorValue(style.borderTopColor)}` : undefined,
+            borderWidth: hasBorder ? round(bt * scale) : undefined,
+            borderStyle: hasBorder ? ((style.borderTopStyle as BorderStyle) || "solid") : undefined,
+            borderColor: hasBorder ? cssColorValue(style.borderTopColor) : undefined,
+          });
+          const fillColor =
+            ctrl.kind === "meter"
+              ? ctrl.meterState === "critical"
+                ? "#dc2626"
+                : ctrl.meterState === "suboptimal"
+                  ? "#d97706"
+                  : "#16a34a"
+              : ctrl.accentColor || "#2563eb";
+          const ratio = ctrl.indeterminate ? 0.4 : Math.max(0, Math.min(1, ctrl.ratio ?? 0));
+          if (ratio > 0.005) {
+            add({
+              id: uid("container"),
+              type: "container",
+              name: ctrl.kind === "progress" ? "Progress fill" : "Meter fill",
+              x: round(box.x),
+              y: round(box.y),
+              width: Math.max(4, round(box.width * ratio)),
+              height: round(box.height),
+              opacity: round(opacity),
+              background: fillColor,
+              borderRadius: radius,
+            });
+          }
+          return;
+        }
+        // text-input, textarea, button, file
+        emitPaintedBox();
+        emitBgImageLayer();
+        const labelText = ctrl.displayText;
+        if (labelText) {
+          const rawFs = Number.parseFloat(style.fontSize) || 14;
+          const ctrlFontSize = Math.max(8, round1(rawFs * scale));
+          const ctrlLineHeight = Number.parseFloat(style.lineHeight) / Math.max(rawFs, 1) || 1.25;
+          const padL = (Number.parseFloat(style.paddingLeft) || 10) + (Number.parseFloat(style.borderLeftWidth) || 0);
+          const padR = Math.max(
+            (Number.parseFloat(style.paddingRight) || 10) + (Number.parseFloat(style.borderRightWidth) || 0),
+            smallBgIconRect ? rect.right - smallBgIconRect.left + 6 : 10,
+          );
+          const padT = (Number.parseFloat(style.paddingTop) || 6) + (Number.parseFloat(style.borderTopWidth) || 0);
+          const padB = (Number.parseFloat(style.paddingBottom) || 6) + (Number.parseFloat(style.borderBottomWidth) || 0);
+          const textW = Math.max(16, rect.width - padL - padR);
+          const textH = ctrl.multiline ? Math.max(rawFs * ctrlLineHeight, rect.height - padT - padB) : rawFs * ctrlLineHeight;
+          const textTop = ctrl.multiline ? rect.top + padT : rect.top + (rect.height - textH) / 2;
+          const mapped = mapRect(new DOMRect(rect.left + padL, textTop, textW, textH), rootRect, scaleX, scaleY);
+          const resolvedColor = ctrl.isPlaceholder ? "#9ca3af" : cssColorValue(style.color);
+          add({
+            id: uid("text"),
+            type: "text",
+            name: el.getAttribute("aria-label") || layerName(labelText),
+            x: round(mapped.x),
+            y: round(mapped.y),
+            width: Math.ceil(mapped.width) + 6,
+            height: Math.ceil(Math.max(mapped.height, ctrlFontSize * ctrlLineHeight)) + 2,
+            opacity: round(opacity),
+            text: labelText,
+            fontSize: ctrlFontSize,
+            fontWeight: Number.parseInt(style.fontWeight, 10) || (ctrl.kind === "button" ? 600 : 400),
+            fontFamily: style.fontFamily,
+            color: resolvedColor,
+            textAlign: ctrl.kind === "button" ? "center" : "left",
+            lineHeight: round(ctrlLineHeight),
+            whiteSpace: ctrl.multiline ? "pre-wrap" : "nowrap",
+            clipInset,
+          });
+        }
+        return;
+      }
+
+      // SELECT
       emitPaintedBox();
       emitBgImageLayer();
-      let labelText = "";
-      if (tagUpper === "SELECT") {
-        const sel = el as HTMLSelectElement;
-        labelText = (sel.selectedOptions?.[0]?.textContent ?? sel.options?.[0]?.textContent ?? "").replace(/\s+/g, " ").trim();
-      } else {
-        const inp = el as HTMLInputElement;
-        if (inp.type === "hidden") return;
-        labelText = (inp.value || inp.placeholder || "").trim();
-      }
+      const sel = el as HTMLSelectElement;
+      const labelText = (sel.selectedOptions?.[0]?.textContent ?? sel.options?.[0]?.textContent ?? "").replace(/\s+/g, " ").trim();
       if (labelText) {
         const rawFs = Number.parseFloat(style.fontSize) || 14;
-        const ctrlFontSize = Math.max(8, round(rawFs * scale));
+        const ctrlFontSize = Math.max(8, round1(rawFs * scale));
         const ctrlLineHeight = Number.parseFloat(style.lineHeight) / Math.max(rawFs, 1) || 1.25;
         const padL = (Number.parseFloat(style.paddingLeft) || 10) + (Number.parseFloat(style.borderLeftWidth) || 0);
         const padR = Math.max(
           (Number.parseFloat(style.paddingRight) || 10) + (Number.parseFloat(style.borderRightWidth) || 0),
-          smallBgIconRect ? rect.right - smallBgIconRect.left + 6 : tagUpper === "SELECT" ? 24 : 10,
+          smallBgIconRect ? rect.right - smallBgIconRect.left + 6 : 24,
         );
         const textH = rawFs * ctrlLineHeight;
         const textW = Math.max(16, rect.width - padL - padR);
@@ -1480,6 +2509,41 @@ function flattenSlideEl(
           textAlign: "left",
           lineHeight: round(ctrlLineHeight),
           whiteSpace: "nowrap",
+          clipInset,
+        });
+      }
+      if (
+        !smallBgIconRect &&
+        !hasUrlBgLayer &&
+        (style.appearance || "").toLowerCase() !== "none" &&
+        !sel.multiple &&
+        sel.size <= 1 &&
+        rect.width >= 48 &&
+        rect.height >= 16
+      ) {
+        const chevColor = cssColorValue(style.color) || "#475569";
+        const chevSize = Math.max(10, Math.min(14, Math.round(rect.height * 0.34)));
+        const chevPadR = Math.max(8, Math.min(14, (Number.parseFloat(style.paddingRight) || 10)));
+        const chevRect = new DOMRect(
+          rect.right - (Number.parseFloat(style.borderRightWidth) || 0) - chevPadR - chevSize,
+          rect.top + (rect.height - chevSize) / 2,
+          chevSize,
+          chevSize,
+        );
+        const chevBox = mapRect(chevRect, rootRect, scaleX, scaleY);
+        const chevSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.5 4.25L6 7.75L9.5 4.25" fill="none" stroke="${chevColor}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+        add({
+          id: uid("image"),
+          type: "image",
+          name: "Dropdown arrow",
+          x: round(chevBox.x),
+          y: round(chevBox.y),
+          width: Math.max(8, round(chevBox.width)),
+          height: Math.max(8, round(chevBox.height)),
+          opacity: round(opacity * 0.8),
+          src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(chevSvg)}`,
+          objectFit: "contain",
+          clipInset,
         });
       }
       return;
@@ -1488,8 +2552,8 @@ function flattenSlideEl(
     if (smallBgIconRect) {
       emitPaintedBox();
       emitBgImageLayer();
-    } else if (bgImage) {
-      if (hasBorder || (style.boxShadow && style.boxShadow !== "none")) emitPaintedBox();
+    } else if (hasUrlBgLayer) {
+      emitPaintedBox();
       emitBgImageLayer();
     } else {
       emitPaintedBox();
@@ -1535,62 +2599,147 @@ function flattenSlideEl(
           background: cssColorValue(style.borderTopColor),
         });
       }
+      if (br > 0 && box.height >= 8) {
+        const w = Math.max(1, round(br * scale));
+        add({
+          id: uid("container"),
+          type: "container",
+          name: "Divider",
+          x: round(box.x + box.width - w),
+          y: round(box.y),
+          width: w,
+          height: round(box.height),
+          opacity: round(opacity),
+          background: cssColorValue(style.borderRightColor),
+        });
+      }
     }
 
-    const elementChildren = [...el.children];
+    const elementChildren = [...el.children].filter((child) => !isSkippedChild(child));
     const allChildrenInline =
       elementChildren.length === 0 ||
       elementChildren.every((child) => isInlineFormattingElement(child));
 
     const listMarker = computeListMarker(el, style);
-    emitPseudoElement(el, "::before", rect, style, opacity, Boolean(listMarker && tagUpper === "LI"));
+    const skipBeforeForMarker = Boolean(
+      listMarker && (tagUpper === "LI" || (tagUpper === "SUMMARY" && (style.listStyleType || "").toLowerCase() === "none")),
+    );
+    emitPseudoElement(el, "::before", rect, style, opacity, skipBeforeForMarker, nextInheritedBg);
 
-    if (allChildrenInline) {
-      emitTextRun(el, [...el.childNodes], style, rect, opacity, false, listMarker ?? undefined);
-      emitPseudoElement(el, "::after", rect, style, opacity, false);
-      return;
-    }
+    const rawListAlign = (style.textAlign || "").toLowerCase();
+    const isOutsideHangingMarker = Boolean(
+      listMarker &&
+        tagUpper !== "SUMMARY" &&
+        (style.listStylePosition || "").toLowerCase() !== "inside" &&
+        rawListAlign !== "center" &&
+        rawListAlign !== "-webkit-center" &&
+        rawListAlign !== "right" &&
+        rawListAlign !== "-webkit-right" &&
+        rawListAlign !== "end",
+    );
 
-    if (listMarker) {
+    const emitHangingListMarker = (targetNodes?: Node[]): boolean => {
+      if (!listMarker) return false;
+      const firstTextSample = (el.textContent || "").trimStart();
+      if (firstTextSample && EXISTING_LIST_MARKER_RE.test(firstTextSample)) return false;
       const rawFontSize = Number.parseFloat(style.fontSize) || 16;
-      const markerFontSize = Math.max(8, round(rawFontSize * scale));
+      const markerFontSize = Math.max(8, round1(rawFontSize * scale));
+      const sampleNodes = targetNodes
+        ? targetNodes.filter((n) => !isElementNode(n) || !isSkippedChild(n))
+        : (() => {
+            for (const ch of [...el.childNodes]) {
+              if (ch.nodeType === 3 && ch.textContent?.trim()) return [ch];
+              if (isElementNode(ch) && !isSkippedChild(ch)) return [ch];
+            }
+            return [] as Node[];
+          })();
+      const metrics = sampleNodes.length
+        ? measureLineMetrics(sampleNodes, rawFontSize, style.lineHeight)
+        : null;
       const markerLineHeight =
-        Number.parseFloat(style.lineHeight) / Math.max(rawFontSize, 1) || 1.25;
-      const markerText = listMarker.trim();
-      const padT = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.borderTopWidth) || 0);
-      const gutterRaw = Math.max(rawFontSize * 0.9, listMarker.length * rawFontSize * 0.6);
-      const markerRawLeft = Math.max(rootRect.left, rect.left - gutterRaw);
+        metrics?.lineHeight ||
+        Number.parseFloat(style.lineHeight) / Math.max(rawFontSize, 1) ||
+        1.25;
+      let firstChildTextRect = sampleNodes.length ? nodesTextRect(sampleNodes) : null;
+      if (!firstChildTextRect && sampleNodes.length && isElementNode(sampleNodes[0])) {
+        const r = sampleNodes[0].getBoundingClientRect();
+        if (r && r.width > 0.5 && r.height > 0.5) firstChildTextRect = r;
+      }
+      if (firstChildTextRect && metrics) {
+        const rawSingleLineH = rawFontSize * markerLineHeight;
+        const halfLeading = Math.min(
+          Math.max(0, (rawSingleLineH - metrics.firstLineHeight) / 2),
+          rawFontSize * 0.4,
+        );
+        if (halfLeading > 0.25) {
+          const contentTop = rect.top + (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.paddingTop) || 0);
+          firstChildTextRect = new DOMRect(
+            firstChildTextRect.left,
+            Math.max(contentTop, firstChildTextRect.top - halfLeading),
+            firstChildTextRect.width,
+            firstChildTextRect.height,
+          );
+        }
+      }
+      const hanging = computeHangingListMarker(rect, firstChildTextRect, listMarker, rawFontSize, {
+        lineHeight: markerLineHeight,
+        minLeft: rootRect.left,
+        paddingLeft: Number.parseFloat(style.paddingLeft) || 0,
+        paddingTop: Number.parseFloat(style.paddingTop) || 0,
+      });
       const markerBox = mapRect(
-        new DOMRect(markerRawLeft, rect.top + padT, Math.max(gutterRaw, rawFontSize), rawFontSize * markerLineHeight),
+        new DOMRect(hanging.left, hanging.top, hanging.width, hanging.height),
         rootRect,
         scaleX,
         scaleY,
       );
+      const markerW = Math.max(10, Math.ceil(markerBox.width));
+      const markerX = round(markerBox.x + markerBox.width - markerW);
       add({
         id: uid("text"),
         type: "text",
         name: "List marker",
-        x: round(markerBox.x),
+        x: Math.max(0, markerX),
         y: round(markerBox.y),
-        width: Math.max(12, Math.ceil(markerBox.width)),
+        width: markerW,
         height: Math.ceil(Math.max(markerBox.height, markerFontSize * markerLineHeight) + 2),
         opacity: round(opacity),
-        text: markerText,
+        text: hanging.text,
         fontSize: markerFontSize,
         fontWeight: Number.parseInt(style.fontWeight, 10) || 400,
         fontFamily: style.fontFamily,
         color: cssColorValue(style.color),
-        textAlign: "left",
+        textAlign: hanging.textAlign,
         lineHeight: round(markerLineHeight),
+        whiteSpace: "nowrap",
       });
+      return true;
+    };
+
+    if (allChildrenInline) {
+      const childNodesList = [...el.childNodes];
+      const emittedHanging = isOutsideHangingMarker ? emitHangingListMarker(childNodesList) : false;
+      emitTextRun(el, childNodesList, style, rect, opacity, false, emittedHanging ? undefined : listMarker ?? undefined);
+      emitPseudoElement(el, "::after", rect, style, opacity, false, nextInheritedBg);
+      return;
+    }
+
+    if (listMarker) {
+      emitHangingListMarker();
     }
 
     // Mixed children: group contiguous text nodes + inline formatting elements into single rich text runs,
-    // and recursively visit non-inline children (such as badges, cards, or block children) in DOM order.
+    // and recursively visit non-inline children ordered by CSS painting order (static flow before
+    // positioned siblings like `position: absolute` icons/badges, preserving DOM order within each tier).
+    type MixedItem =
+      | { kind: "run"; nodes: Node[]; rank: [number, number]; order: number }
+      | { kind: "el"; el: Element; rank: [number, number]; order: number };
+    const mixedItems: MixedItem[] = [];
     let currentRun: Node[] = [];
+    let orderIdx = 0;
     const flushRun = () => {
       if (!currentRun.length) return;
-      emitTextRun(el, currentRun, style, rect, opacity, true);
+      mixedItems.push({ kind: "run", nodes: currentRun, rank: [1, 0], order: orderIdx++ });
       currentRun = [];
     };
 
@@ -1598,17 +2747,73 @@ function flattenSlideEl(
       if (node.nodeType === 3) {
         currentRun.push(node);
       } else if (isElementNode(node)) {
+        if (isSkippedChild(node)) continue;
         if (isInlineFormattingElement(node)) {
           currentRun.push(node);
         } else {
           flushRun();
-          visit(node, opacity, groupId);
-          currentGroupId = groupId;
+          const cStyle = computedStyleOf(node);
+          mixedItems.push({
+            kind: "el",
+            el: node,
+            rank: cssPaintRank(cStyle.position, cStyle.zIndex),
+            order: orderIdx++,
+          });
         }
       }
     }
     flushRun();
-    emitPseudoElement(el, "::after", rect, style, opacity, false);
+
+    mixedItems.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.order - b.order);
+    const clipsChildren =
+      el !== root &&
+      (style.overflow === "hidden" ||
+        style.overflow === "clip" ||
+        style.overflowX === "hidden" ||
+        style.overflowX === "clip" ||
+        style.overflowY === "hidden" ||
+        style.overflowY === "clip");
+    const childClipRect = clipsChildren
+      ? (() => {
+          const innerL = rect.left + bl;
+          const innerT = rect.top + bt;
+          const innerW = Math.max(0, rect.width - bl - br);
+          const innerH = Math.max(0, rect.height - bt - bb);
+          const rawTl = Math.max(0, px(style.borderTopLeftRadius) - Math.max(bt, bl));
+          const rawTr = Math.max(0, px(style.borderTopRightRadius) - Math.max(bt, br));
+          const rawBr = Math.max(0, px(style.borderBottomRightRadius) - Math.max(bb, br));
+          const rawBl = Math.max(0, px(style.borderBottomLeftRadius) - Math.max(bb, bl));
+          let radii: [number, number, number, number] | undefined;
+          if (rawTl > 0.5 || rawTr > 0.5 || rawBr > 0.5 || rawBl > 0.5) {
+            const f = Math.min(
+              1,
+              rawTl + rawTr > 0 ? innerW / (rawTl + rawTr) : 1,
+              rawBl + rawBr > 0 ? innerW / (rawBl + rawBr) : 1,
+              rawTl + rawBl > 0 ? innerH / (rawTl + rawBl) : 1,
+              rawTr + rawBr > 0 ? innerH / (rawTr + rawBr) : 1,
+            );
+            radii = [rawTl * f, rawTr * f, rawBr * f, rawBl * f];
+          }
+          return intersectClipBounds(clipRect, {
+            left: innerL,
+            top: innerT,
+            right: innerL + innerW,
+            bottom: innerT + innerH,
+            width: innerW,
+            height: innerH,
+            radii,
+          });
+        })()
+      : clipRect;
+    for (const item of mixedItems) {
+      if (item.kind === "run") {
+        emitTextRun(el, item.nodes, style, rect, opacity, true);
+      } else {
+        visit(item.el, opacity, groupId, nextInheritedBg, childClipRect);
+        currentGroupId = groupId;
+      }
+    }
+    emitPseudoElement(el, "::after", rect, style, opacity, false, nextInheritedBg);
     } finally {
       restoreCounters();
     }
@@ -1627,7 +2832,13 @@ function flattenSlideEl(
   if (rootInlineNodes.length) {
     emitTextRun(root, rootInlineNodes, rootStyle, rootRect, initialOpacity, true);
   }
-  for (const child of [...root.children]) visit(child, initialOpacity);
+  const rootChildren = [...root.children]
+    .map((child, idx) => {
+      const cStyle = computedStyleOf(child);
+      return { child, rank: cssPaintRank(cStyle.position, cStyle.zIndex), idx };
+    })
+    .sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.idx - b.idx);
+  for (const item of rootChildren) visit(item.child, initialOpacity, undefined, slide.background);
 
   if (!slide.components.length) {
     const fallback = visibleText(root);
@@ -1739,6 +2950,7 @@ function isEntranceTransform(value: string): boolean {
 function revealBuildSteps(root: Element) {
   const rootRect = root.getBoundingClientRect();
   root.querySelectorAll(FRAGMENT_SELECTOR).forEach((el) => {
+    if (isInsideClosedDetails(el)) return;
     const style = getComputedStyle(el);
     if (isVisuallyHiddenOrOffscreen(el, style, el.getBoundingClientRect(), rootRect)) return;
     el.classList.add(...FRAGMENT_STATE_CLASSES);
@@ -1747,6 +2959,7 @@ function revealBuildSteps(root: Element) {
   });
   finishMotion(root);
   root.querySelectorAll<HTMLElement>("*").forEach((el) => {
+    if (isInsideClosedDetails(el)) return;
     const style = getComputedStyle(el);
     if (style.display === "none") return;
     if (isVisuallyHiddenOrOffscreen(el, style, el.getBoundingClientRect(), rootRect)) return;
@@ -2058,18 +3271,60 @@ async function waitForAssets(scope: ParentNode, doc: Document): Promise<void> {
       ...allLinks.map((link) => loaded(link, !!link.sheet)),
       ...[...scope.querySelectorAll("img")].map((img) => loaded(img, img.complete)),
     ]),
-    2500,
+    4000,
   );
   // Fonts only start loading once text that uses them is laid out, and at this
-  // point most slides are still `display:none` (only the active one shows), so
-  // `fonts.ready` would resolve before the deck's webfont was even requested
-  // and every hidden slide would be measured in the fallback font. Load each
-  // declared face outright.
+  // point hidden slides may still be `display:none`. However, `doc.fonts` also
+  // holds hundreds of editor-curated font faces that this import does not use —
+  // calling `.load()` on all of them saturates connections and blows the timeout
+  // before the imported document's actual webfonts finish loading. Collect the
+  // font families actually referenced by this document and load only those faces.
   await settle();
-  await withTimeout(
-    Promise.all([...doc.fonts].map((face) => face.load().catch(() => undefined))),
-    1500,
-  );
+  const usedFamilies = new Set<string>();
+  const addStack = (rawStack: string | undefined) => {
+    if (!rawStack) return;
+    for (const part of rawStack.split(",")) {
+      const fam = part.trim().replace(/^["']|["']$/g, "").trim().toLowerCase();
+      if (!fam || GENERIC_FONT.test(fam)) continue;
+      usedFamilies.add(fam);
+    }
+  };
+  const scopeEls = [...scope.querySelectorAll("*")];
+  for (let i = 0; i < scopeEls.length; i++) {
+    const el = scopeEls[i]!;
+    try {
+      addStack(computedStyleOf(el).fontFamily);
+    } catch {
+      // ignore detached elements
+    }
+  }
+  const deckFontsCss = doc.getElementById("deck-fonts")?.textContent ?? "";
+  for (const m of deckFontsCss.matchAll(/font-family\s*:\s*([^;}\n]+)/gi)) {
+    addStack(m[1]);
+  }
+  for (const url of extractImportUrls(deckFontsCss)) {
+    for (const famMatch of url.matchAll(/[?&]family=([^&:]+)/gi)) {
+      try {
+        addStack(decodeURIComponent((famMatch[1] ?? "").replace(/\+/g, " ")));
+      } catch {
+        // ignore malformed family query
+      }
+    }
+  }
+  const allFaces = [...doc.fonts];
+  const targetFaces =
+    usedFamilies.size > 0
+      ? allFaces.filter((face) => {
+          const fam = face.family.trim().replace(/^["']|["']$/g, "").trim().toLowerCase();
+          return usedFamilies.has(fam);
+        })
+      : allFaces;
+  if (targetFaces.length > 0) {
+    await withTimeout(
+      Promise.all(targetFaces.map((face) => face.load().catch(() => undefined))),
+      3500,
+    );
+  }
   await withTimeout(doc.fonts.ready, 1500);
   await settle();
 }
@@ -2121,8 +3376,7 @@ export function collectFontCss(doc: Document): string {
   });
   doc.querySelectorAll("style").forEach((style) => {
     const css = (style.textContent ?? "").replace(/<\/style/gi, "");
-    for (const match of css.matchAll(/@import\s+(?:url\()?\s*["']?([^"')\s;]+)["']?\s*\)?[^;]*;/g)) {
-      const url = match[1] ?? "";
+    for (const url of extractImportUrls(css)) {
       if (isAllowedFontUrl(url)) parts.push(`@import url("${url}");`);
     }
     for (const match of css.matchAll(/@font-face\s*\{[^}]*\}/g)) {
@@ -2149,7 +3403,7 @@ function detectInitialLayoutSize(html: string): { width: number; height: number;
   if (/class=["'][^"']*\bslide\b|data-slide\b/i.test(html)) {
     return { width: SLIDE_WIDTH, height: SLIDE_HEIGHT };
   }
-  return { width: 1280, height: SLIDE_HEIGHT };
+  return { width: 1280, height: 900 };
 }
 
 async function flattenViaIframe(html: string): Promise<Deck | null> {
@@ -2521,11 +3775,15 @@ export function rewriteCss(css: string, layoutWidth = SLIDE_WIDTH, layoutHeight 
   const vwUnit = layoutWidth / 100;
   const vhUnit = layoutHeight / 100;
   const mediaResolved = rewriteMediaQueries(css, layoutWidth, layoutHeight);
+  const vminUnit = Math.min(layoutWidth, layoutHeight) / 100;
+  const vmaxUnit = Math.max(layoutWidth, layoutHeight) / 100;
   return mediaResolved
     .replace(/:root\b/g, ".__body")
     .replace(/(^|[\s,}>~+])(html|body)(?=[\s,{.:#[>~+])/g, "$1.__body")
-    .replace(/(\d*\.?\d+)vw\b/g, (_, n: string) => `${(Number(n) * vwUnit).toFixed(2)}px`)
-    .replace(/(\d*\.?\d+)vh\b/g, (_, n: string) => `${(Number(n) * vhUnit).toFixed(2)}px`);
+    .replace(/(\d*\.?\d+)(?:s|d|l)?vw\b/g, (_, n: string) => `${(Number(n) * vwUnit).toFixed(2)}px`)
+    .replace(/(\d*\.?\d+)(?:s|d|l)?vh\b/g, (_, n: string) => `${(Number(n) * vhUnit).toFixed(2)}px`)
+    .replace(/(\d*\.?\d+)vmin\b/g, (_, n: string) => `${(Number(n) * vminUnit).toFixed(2)}px`)
+    .replace(/(\d*\.?\d+)vmax\b/g, (_, n: string) => `${(Number(n) * vmaxUnit).toFixed(2)}px`);
 }
 
 /** `rem` resolves against the page, not the wrapper; pin it to the deck's root size. */
@@ -2546,9 +3804,13 @@ async function flattenViaShadow(html: string): Promise<Deck> {
   const layoutWidth = preExplicitSlides ? SLIDE_WIDTH : initialSize.width;
   const layoutHeight = preExplicitSlides ? SLIDE_HEIGHT : initialSize.height;
 
+  const hasFixedHeight = preExplicitSlides || Boolean(initialSize.declaredHeight);
+  const hostHeightCss = hasFixedHeight ? `${layoutHeight}px` : "auto";
+  const bodyMinHeightCss = hasFixedHeight ? `${layoutHeight}px` : "0";
+
   const host = document.createElement("div");
   host.style.cssText =
-    `position:fixed;left:-20000px;top:0;width:${layoutWidth}px;height:${layoutHeight}px;overflow:visible;pointer-events:none;`;
+    `position:fixed;left:-20000px;top:0;width:${layoutWidth}px;height:${hostHeightCss};overflow:visible;pointer-events:none;`;
   document.body.append(host);
   try {
     const shadow = host.attachShadow({ mode: "open" });
@@ -2558,10 +3820,12 @@ async function flattenViaShadow(html: string): Promise<Deck> {
     // fixed` descendants (counters, logos), which would otherwise position
     // against the real viewport and land off-slide.
     reset.textContent =
-      `:host{all:initial;display:block}.__body{position:relative;width:${layoutWidth}px;min-height:${layoutHeight}px;margin:0;transform:translateZ(0);font-family:Inter,system-ui,sans-serif}`;
+      `:host{all:initial;display:block}.__body{position:relative;width:${layoutWidth}px;min-height:${bodyMinHeightCss};margin:0;transform:translateZ(0);font-family:Inter,system-ui,sans-serif}`;
     shadow.append(reset);
 
     parsed.querySelectorAll('link[rel~="stylesheet"]').forEach((link) => {
+      const rawHref = (link.getAttribute("href") ?? "").trim();
+      if (isAllowedFontUrl(rawHref)) return;
       const clone = document.createElement("link");
       clone.rel = "stylesheet";
       clone.href = (link as HTMLLinkElement).href;
@@ -2762,6 +4026,7 @@ export function fontFamilyForWeight(
   const primary = unquoteFamily(parts[0] ?? "");
   if (!primary || GENERIC_FONT.test(primary) || isStandardOrSystemFont(primary) || isIsolatedFamily(primary)) return fontFamily;
   if (variableFamilies?.has(primary.toLowerCase())) return fontFamily;
+  if (availableWeightsByBase && !availableWeightsByBase.has(primary)) return fontFamily;
   const chosenWeight = resolveAvailableWeight(weight ?? 400, availableWeightsByBase?.get(primary));
   const isolated = isolatedFamilyName(primary, chosenWeight);
   const quoted = JSON.stringify(isolated);
@@ -2793,7 +4058,8 @@ export function rewriteInlineHtmlFonts(
     !baseFamily ||
     GENERIC_FONT.test(baseFamily) ||
     isStandardOrSystemFont(baseFamily) ||
-    variableFamilies?.has(baseFamily.toLowerCase())
+    variableFamilies?.has(baseFamily.toLowerCase()) ||
+    (availableWeightsByBase && !availableWeightsByBase.has(baseFamily))
   ) {
     return html;
   }
@@ -2871,8 +4137,7 @@ export function prepareDeckFonts(deck: Deck): void {
 export function ensureFontStyles(fontCss: string | undefined) {
   const css = normalizeFontCssOrder(fontCss ?? "") ?? "";
   if (css) {
-    for (const match of css.matchAll(/@import\s+(?:url\()?\s*["']?([^"')\s;]+)["']?\s*\)?[^;]*;/gi)) {
-      const url = (match[1] ?? "").trim();
+    for (const url of extractImportUrls(css)) {
       if (!url || !isAllowedFontUrl(url)) continue;
       const existing = [...document.head.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"]')].some(
         (link) => link.getAttribute("href") === url || link.href === url,

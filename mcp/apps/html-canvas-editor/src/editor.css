@@ -1048,6 +1048,14 @@ button.btn.play:disabled {
   overflow: visible;
 }
 
+.el[data-type="text"][data-ellipsis="true"]:not(.editing) {
+  overflow: hidden;
+}
+
+.el[data-valign] .text {
+  height: auto;
+}
+
 .el img {
   width: 100%;
   height: 100%;
