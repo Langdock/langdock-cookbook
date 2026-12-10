@@ -35,19 +35,43 @@ export type SlideComponent = {
   lineHeight?: number;
   /** px */
   letterSpacing?: number;
+  /** px */
+  wordSpacing?: number;
+  /** Optional numeric figure style (e.g. "tabular-nums"). */
+  fontVariantNumeric?: string;
+  /** Optional line-breaking rule. */
+  wordBreak?: "normal" | "break-word" | "break-all";
+  /** Optional vertical alignment inside the layer box. */
+  verticalAlign?: "top" | "middle" | "bottom";
+  /** Optional text overflow mode (e.g. "ellipsis" for clipped single-line controls). */
+  textOverflow?: "clip" | "ellipsis";
+  /** Optional text wrapping mode (e.g. "nowrap" for single-line buttons/pills). */
+  whiteSpace?: "normal" | "pre-wrap" | "nowrap";
   /** Entrance animation, preserved from the imported deck and re-emitted on export. */
   animation?: LayerAnimation;
   src?: string;
   objectFit?: ObjectFit;
   background?: string;
   borderRadius?: number;
+  /** Optional multi-corner CSS border-radius (e.g. "12px 12px 0px 0px"). */
+  borderRadiusCss?: string;
   border?: string;
   borderWidth?: number;
   borderStyle?: BorderStyle;
   borderColor?: string;
   padding?: number;
+  paddingTop?: number;
+  paddingRight?: number;
+  paddingBottom?: number;
+  paddingLeft?: number;
   margin?: number;
   boxShadow?: string;
+  /** Optional CSS clip-path inset(...) derived from ancestor overflow clipping. */
+  clipInset?: string;
+  /** Optional 2D rotation in degrees around the layer center. */
+  rotation?: number;
+  /** Optional backdrop filter (e.g. "blur(12px)"). */
+  backdropFilter?: string;
   html?: string;
   /** Optional group identifier so grouped items select and move together. */
   groupId?: string;
@@ -529,4 +553,59 @@ export function renderArrowSvgMarkup(comp: SlideComponent): {
     : "";
 
   return { svg, labelHtml, midLocalX, midLocalY };
+}
+
+/**
+ * Return all higher-z-index layers spatially enclosed within `container`
+ * (within `tolerance` px), plus any group siblings of enclosed atomic groups.
+ * Used when dragging a container card/banner so its interior headings, body
+ * text, images, and buttons move cleanly with it (unless Alt is held to detach).
+ */
+export function findEnclosedHigherZLayers(
+  components: SlideComponent[],
+  container: SlideComponent,
+  tolerance = 8,
+): SlideComponent[] {
+  const containerIdx = components.findIndex((c) => c.id === container.id);
+  if (containerIdx < 0) return [];
+  const left = container.x - tolerance;
+  const top = container.y - tolerance;
+  const right = container.x + container.width + tolerance;
+  const bottom = container.y + container.height + tolerance;
+
+  const enclosedIds = new Set<string>();
+  const enclosedGroups = new Set<string>();
+
+  for (let i = containerIdx + 1; i < components.length; i++) {
+    const c = components[i]!;
+    if (c.id === container.id) continue;
+    const cRight = c.x + c.width;
+    const cBottom = c.y + c.height;
+    let isEnclosed = c.x >= left && c.y >= top && cRight <= right && cBottom <= bottom;
+    if (!isEnclosed && c.type === "text" && c.width > 0 && c.height > 0) {
+      const cx = c.x + c.width / 2;
+      const cy = c.y + c.height / 2;
+      if (cx >= left && cx <= right && cy >= top && cy <= bottom) {
+        const ix = Math.max(0, Math.min(cRight, right) - Math.max(c.x, left));
+        const iy = Math.max(0, Math.min(cBottom, bottom) - Math.max(c.y, top));
+        const overlapRatio = (ix * iy) / (c.width * c.height);
+        if (overlapRatio >= 0.85) isEnclosed = true;
+      }
+    }
+    if (isEnclosed) {
+      enclosedIds.add(c.id);
+      if (c.groupId) enclosedGroups.add(c.groupId);
+    }
+  }
+
+  if (enclosedGroups.size > 0) {
+    for (let i = containerIdx + 1; i < components.length; i++) {
+      const c = components[i]!;
+      if (c.groupId && enclosedGroups.has(c.groupId)) {
+        enclosedIds.add(c.id);
+      }
+    }
+  }
+
+  return components.filter((c) => enclosedIds.has(c.id));
 }

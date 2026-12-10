@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import JSZip from "jszip";
+import { resolveComponentBorder } from "./color.ts";
+import { canExportInlineHtml, decodeHtmlEntities } from "./html.ts";
 import type { Deck, LayerAnimation, Slide, SlideComponent } from "./types.ts";
-import { SLIDE_HEIGHT, SLIDE_WIDTH, renderArrowSvgMarkup, syncArrowBounds } from "./types.ts";
+import { SLIDE_HEIGHT, SLIDE_WIDTH, renderArrowSvgMarkup, slideSize, syncArrowBounds } from "./types.ts";
 
 /**
  * Deck → .pptx, written as Office Open XML directly.
@@ -13,14 +15,23 @@ import { SLIDE_HEIGHT, SLIDE_WIDTH, renderArrowSvgMarkup, syncArrowBounds } from
  * shape (editable in PowerPoint), and the six entrance effects become a
  * `<p:timing>` tree with the same delays, durations and click steps.
  *
- * Units: the 1920×1080 canvas maps to a 13.333×7.5 in slide, so
- * 1 px = 6350 EMU and 1 px of font size = 0.5 pt.
+ * Units: a 1920×1080 canvas maps to a 13.333×7.5 in slide, so
+ * 1 px = 6350 EMU and 1 px of font size = 0.5 pt. Non-16:9 decks (e.g. A4
+ * 794×1123 or custom page dimensions) compute their slide size dynamically,
+ * scaling proportionally if either dimension would exceed PowerPoint's 56 in
+ * (51,206,400 EMU) maximum.
  */
 
 const EMU_PER_PX = 6350;
-const SLIDE_CX = SLIDE_WIDTH * EMU_PER_PX; // 12192000
-const SLIDE_CY = SLIDE_HEIGHT * EMU_PER_PX; // 6858000
+const MAX_SLIDE_EMU = 51_206_400; // 56 inches (OOXML sldSz limit)
 const PT_PER_PX = 0.5;
+
+type SlideMetrics = {
+  emuPerPx: number;
+  ptPerPx: number;
+  slideWidth: number;
+  slideHeight: number;
+};
 
 const NS = {
   a: "http://schemas.openxmlformats.org/drawingml/2006/main",
@@ -52,9 +63,28 @@ type Options = {
 export async function deckToPptx(deck: Deck, options: Options = {}): Promise<Uint8Array> {
   const zip = new JSZip();
   const media = new MediaStore(zip, options);
+
+  const baseSize = deck.slides[0]
+    ? slideSize(deck, deck.slides[0])
+    : {
+        width: Math.max(64, Math.round(deck.width || SLIDE_WIDTH)),
+        height: Math.max(64, Math.round(deck.height || SLIDE_HEIGHT)),
+      };
+  const maxDim = Math.max(baseSize.width, baseSize.height, 1);
+  const emuPerPx = maxDim * EMU_PER_PX > MAX_SLIDE_EMU ? MAX_SLIDE_EMU / maxDim : EMU_PER_PX;
+  const ptPerPx = (emuPerPx / EMU_PER_PX) * PT_PER_PX;
+  const slideCx = Math.max(1, Math.round(baseSize.width * emuPerPx));
+  const slideCy = Math.max(1, Math.round(baseSize.height * emuPerPx));
+  const metrics: SlideMetrics = {
+    emuPerPx,
+    ptPerPx,
+    slideWidth: baseSize.width,
+    slideHeight: baseSize.height,
+  };
+
   const slideXml: string[] = [];
   for (const [index, slide] of deck.slides.entries()) {
-    slideXml.push(await renderSlide(slide, index, media, zip));
+    slideXml.push(await renderSlide(slide, index, media, zip, metrics));
   }
 
   const slideRels = deck.slides.map((_, i) => `<Relationship Id="rId${i + 2}" Type="${REL}/slide" Target="slides/slide${i + 1}.xml"/>`);
@@ -108,7 +138,7 @@ ${deck.slides.map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" 
 <p:presentation xmlns:a="${NS.a}" xmlns:r="${NS.r}" xmlns:p="${NS.p}" saveSubsetFonts="1">
 <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
 <p:sldIdLst>${slideIds.join("")}</p:sldIdLst>
-<p:sldSz cx="${SLIDE_CX}" cy="${SLIDE_CY}"/><p:notesSz cx="6858000" cy="9144000"/>
+<p:sldSz cx="${slideCx}" cy="${slideCy}"/><p:notesSz cx="6858000" cy="9144000"/>
 <p:defaultTextStyle><a:defPPr><a:defRPr lang="en-US"/></a:defPPr></p:defaultTextStyle>
 </p:presentation>`,
   );
@@ -153,26 +183,101 @@ ${slideRels.join("\n")}
 // ---- slides -----------------------------------------------------------------
 
 type ShapeRef = { spid: number; kind: "sp" | "pic"; animation?: LayerAnimation };
+type RenderedShape = {
+  xml: string;
+  groupId?: string;
+  bounds: { x: number; y: number; width: number; height: number };
+};
 
-async function renderSlide(slide: Slide, index: number, media: MediaStore, zip: JSZip): Promise<string> {
+async function renderSlide(
+  slide: Slide,
+  index: number,
+  media: MediaStore,
+  zip: JSZip,
+  metrics: SlideMetrics,
+): Promise<string> {
   const rels: string[] = [`<Relationship Id="rId1" Type="${REL}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`];
   let nextRel = 2;
   let nextId = 2;
-  const shapes: string[] = [];
+  const rendered: RenderedShape[] = [];
   const refs: ShapeRef[] = [];
 
   for (const component of slide.components) {
     const spid = nextId++;
     if (component.type === "arrow") {
       const synced = syncArrowBounds(component);
-      const { svg } = renderArrowSvgMarkup(synced);
+      const { svg, midLocalX, midLocalY } = renderArrowSvgMarkup(synced);
       const svgSrc = "data:image/svg+xml;base64," + Buffer.from(svg, "utf8").toString("base64");
       const image = await media.image({ ...synced, type: "image", src: svgSrc, objectFit: "contain" });
       if (image) {
         const rid = `rId${nextRel++}`;
         rels.push(`<Relationship Id="${rid}" Type="${REL}/image" Target="../media/${image.name}"/>`);
-        shapes.push(picture({ ...synced, type: "image", src: svgSrc, objectFit: "contain", border: undefined }, spid, rid, image));
+        rendered.push({
+          xml: picture(
+            {
+              ...synced,
+              type: "image",
+              src: svgSrc,
+              objectFit: "contain",
+              border: undefined,
+              borderWidth: undefined,
+              borderStyle: undefined,
+              borderColor: undefined,
+            },
+            spid,
+            rid,
+            image,
+            metrics,
+          ),
+          groupId: component.groupId,
+          bounds: { x: synced.x, y: synced.y, width: synced.width, height: synced.height },
+        });
         refs.push({ spid, kind: "pic", animation: component.animation });
+      }
+      const labelText = (synced.text ?? "").trim();
+      if (labelText) {
+        const labelFontSize = synced.fontSize ?? 15;
+        const labelW = Math.max(48, Math.round(labelText.length * labelFontSize * 0.62 + 24));
+        const labelH = Math.max(26, Math.round(labelFontSize * 1.65 + 8));
+        const labelX = Math.round(synced.x + midLocalX - labelW / 2);
+        const labelY = Math.round(synced.y + midLocalY - labelH / 2);
+        const stroke = synced.strokeColor || "#4469fc";
+        const labelComp: SlideComponent = {
+          ...synced,
+          id: `${synced.id}-label`,
+          type: "text",
+          name: `${synced.name || "Arrow"} label`,
+          x: labelX,
+          y: labelY,
+          width: labelW,
+          height: labelH,
+          text: labelText,
+          html: synced.html,
+          background: "#ffffff",
+          color: synced.color || stroke,
+          border: `1.5px solid ${stroke}`,
+          borderWidth: undefined,
+          borderStyle: undefined,
+          borderColor: undefined,
+          borderRadius: Math.round(labelH / 2),
+          fontSize: labelFontSize,
+          fontWeight: synced.fontWeight ?? 600,
+          textAlign: "center",
+          verticalAlign: "middle",
+          padding: 4,
+          paddingTop: undefined,
+          paddingRight: undefined,
+          paddingBottom: undefined,
+          paddingLeft: undefined,
+          rotation: undefined,
+        };
+        const labelSpid = nextId++;
+        rendered.push({
+          xml: shape(labelComp, labelSpid, metrics),
+          groupId: component.groupId,
+          bounds: { x: labelX, y: labelY, width: labelW, height: labelH },
+        });
+        refs.push({ spid: labelSpid, kind: "sp", animation: component.animation });
       }
       continue;
     }
@@ -181,13 +286,61 @@ async function renderSlide(slide: Slide, index: number, media: MediaStore, zip: 
       if (!image) continue;
       const rid = `rId${nextRel++}`;
       rels.push(`<Relationship Id="${rid}" Type="${REL}/image" Target="../media/${image.name}"/>`);
-      shapes.push(picture(component, spid, rid, image));
+      rendered.push({
+        xml: picture(component, spid, rid, image, metrics),
+        groupId: component.groupId,
+        bounds: { x: component.x, y: component.y, width: component.width, height: component.height },
+      });
       refs.push({ spid, kind: "pic", animation: component.animation });
       continue;
     }
     if (component.type === "html") continue; // never survives flattening; nothing to draw
-    shapes.push(shape(component, spid));
+    rendered.push({
+      xml: shape(component, spid, metrics),
+      groupId: component.groupId,
+      bounds: { x: component.x, y: component.y, width: component.width, height: component.height },
+    });
     refs.push({ spid, kind: "sp", animation: component.animation });
+  }
+
+  // Group shapes sharing a groupId (2+ members) into native PowerPoint <p:grpSp>.
+  const groupCounts = new Map<string, number>();
+  for (const item of rendered) {
+    if (item.groupId) groupCounts.set(item.groupId, (groupCounts.get(item.groupId) ?? 0) + 1);
+  }
+  const emittedGroups = new Set<string>();
+  const shapes: string[] = [];
+  for (const item of rendered) {
+    const gid = item.groupId;
+    if (!gid || (groupCounts.get(gid) ?? 0) < 2) {
+      shapes.push(item.xml);
+      continue;
+    }
+    if (emittedGroups.has(gid)) continue;
+    emittedGroups.add(gid);
+    const members = rendered.filter((entry) => entry.groupId === gid);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const member of members) {
+      minX = Math.min(minX, member.bounds.x);
+      minY = Math.min(minY, member.bounds.y);
+      maxX = Math.max(maxX, member.bounds.x + member.bounds.width);
+      maxY = Math.max(maxY, member.bounds.y + member.bounds.height);
+    }
+    const gx = emu(minX, metrics);
+    const gy = emu(minY, metrics);
+    const gcx = Math.max(1, emu(Math.max(1, maxX - minX), metrics));
+    const gcy = Math.max(1, emu(Math.max(1, maxY - minY), metrics));
+    const grpSpid = nextId++;
+    shapes.push(
+      `<p:grpSp>
+<p:nvGrpSpPr><p:cNvPr id="${grpSpid}" name="${esc(gid)}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+<p:grpSpPr><a:xfrm><a:off x="${gx}" y="${gy}"/><a:ext cx="${gcx}" cy="${gcy}"/><a:chOff x="${gx}" y="${gy}"/><a:chExt cx="${gcx}" cy="${gcy}"/></a:xfrm></p:grpSpPr>
+${members.map((m) => m.xml).join("\n")}
+</p:grpSp>`,
+    );
   }
 
   zip.file(
@@ -207,7 +360,7 @@ ${shapes.join("\n")}
 </p:spTree>
 </p:cSld>
 <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
-${timing(refs)}
+${timing(refs, metrics)}
 </p:sld>`;
 }
 
@@ -217,8 +370,9 @@ function background(css: string): string {
   return `<p:bg><p:bgPr>${fill}<a:effectLst/></p:bgPr></p:bg>`;
 }
 
-function xfrm(c: { x: number; y: number; width: number; height: number }): string {
-  return `<a:xfrm><a:off x="${emu(c.x)}" y="${emu(c.y)}"/><a:ext cx="${Math.max(1, emu(c.width))}" cy="${Math.max(1, emu(c.height))}"/></a:xfrm>`;
+function xfrm(c: { x: number; y: number; width: number; height: number; rotation?: number }, metrics: SlideMetrics): string {
+  const rot = c.rotation ? ` rot="${Math.round(c.rotation * 60000)}"` : "";
+  return `<a:xfrm${rot}><a:off x="${emu(c.x, metrics)}" y="${emu(c.y, metrics)}"/><a:ext cx="${Math.max(1, emu(c.width, metrics))}" cy="${Math.max(1, emu(c.height, metrics))}"/></a:xfrm>`;
 }
 
 function geometry(c: SlideComponent): string {
@@ -229,16 +383,17 @@ function geometry(c: SlideComponent): string {
   return `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${adj}"/></a:avLst></a:prstGeom>`;
 }
 
-function shape(c: SlideComponent, spid: number): string {
+function shape(c: SlideComponent, spid: number, metrics: SlideMetrics): string {
   const fill = c.background ? fillXml(c.background, c.opacity) : null;
-  const line = c.border ? lineXml(c.border, c.opacity) : null;
+  const resolvedBorder = resolveComponentBorder(c);
+  const line = resolvedBorder ? lineXml(resolvedBorder, c.opacity, metrics) : null;
   // An input field goes out as a text box holding whatever was typed into it.
   const isText = c.type === "text" || c.type === "input";
   const frame = c.type === "text" ? textFrame(c) : { x: c.x, y: c.y, width: c.width, height: c.height, wrap: true };
   return `<p:sp>
 <p:nvSpPr><p:cNvPr id="${spid}" name="${esc(c.name || c.type)}"/><p:cNvSpPr txBox="${isText ? 1 : 0}"/><p:nvPr/></p:nvSpPr>
-<p:spPr>${xfrm(frame)}${geometry(c)}${fill ?? "<a:noFill/>"}${line ?? "<a:ln><a:noFill/></a:ln>"}</p:spPr>
-${isText ? textBody(c, frame.wrap) : `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody>`}
+<p:spPr>${xfrm({ ...frame, rotation: c.rotation }, metrics)}${geometry(c)}${fill ?? "<a:noFill/>"}${line ?? "<a:ln><a:noFill/></a:ln>"}</p:spPr>
+${isText ? textBody(c, frame.wrap, metrics) : `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody>`}
 </p:sp>`;
 }
 
@@ -252,8 +407,9 @@ ${isText ? textBody(c, frame.wrap) : `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:
 function textFrame(c: SlideComponent): { x: number; y: number; width: number; height: number; wrap: boolean } {
   const text = c.text ?? "";
   const lineHeight = (c.fontSize ?? 32) * (c.lineHeight ?? 1.25);
-  const innerHeight = c.height - 2 * (c.padding ?? 0);
-  const singleLine = !text.includes("\n") && innerHeight < lineHeight * 1.9;
+  const padY = (c.paddingTop ?? c.padding ?? 0) + (c.paddingBottom ?? c.padding ?? 0);
+  const innerHeight = c.height - padY;
+  const singleLine = !text.includes("\n") && !/<br\b/i.test(c.html ?? "") && innerHeight < lineHeight * 1.9;
   if (singleLine) {
     // No wrapping; keep the box so alignment (and any fill/border) stays put.
     return { x: c.x, y: c.y, width: c.width, height: c.height, wrap: false };
@@ -265,24 +421,205 @@ function textFrame(c: SlideComponent): { x: number; y: number; width: number; he
   return { x: c.x, y: c.y, width: c.width + slack, height: c.height, wrap: true };
 }
 
-function textBody(c: SlideComponent, wrap: boolean): string {
-  const pad = emu(c.padding ?? 0);
-  const size = Math.max(1, Math.round((c.fontSize ?? 32) * PT_PER_PX * 100));
-  const color = parseColor(c.color ?? "#111827");
-  const font = fontName(c.fontFamily);
+type RunStyle = {
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+  color: Rgba | null;
+  highlight: Rgba | null;
+  fontSizePx: number;
+  fontFamily: string;
+};
+
+type TextRun = { text: string; style: RunStyle };
+
+function applyInlineCssToRunStyle(base: RunStyle, styleAttr: string): RunStyle {
+  const next: RunStyle = { ...base };
+  for (const decl of styleAttr.split(";")) {
+    const colon = decl.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const val = decl.slice(colon + 1).trim();
+    if (!val) continue;
+    if (prop === "font-weight") {
+      const num = Number.parseFloat(val);
+      if (/\bbold\b/i.test(val) || (Number.isFinite(num) && num >= 600)) next.bold = true;
+      else if (/\bnormal\b/i.test(val) || (Number.isFinite(num) && num < 600)) next.bold = false;
+    } else if (prop === "font-style") {
+      if (/\b(?:italic|oblique)\b/i.test(val)) next.italic = true;
+      else if (/\bnormal\b/i.test(val)) next.italic = false;
+    } else if (prop === "text-decoration" || prop === "text-decoration-line") {
+      if (/\bnone\b/i.test(val)) {
+        next.underline = false;
+        next.strike = false;
+      } else {
+        if (/\bunderline\b/i.test(val)) next.underline = true;
+        if (/\bline-through\b/i.test(val)) next.strike = true;
+      }
+    } else if (prop === "color") {
+      const c = parseColor(val);
+      if (c) next.color = c;
+    } else if (prop === "background-color" || prop === "background") {
+      const bg = parseColor(val);
+      if (bg && bg.alpha > 0) next.highlight = bg;
+    } else if (prop === "font-size") {
+      if (val.endsWith("px")) {
+        const px = Number.parseFloat(val);
+        if (Number.isFinite(px) && px > 0) next.fontSizePx = px;
+      } else if (val.endsWith("em") || val.endsWith("rem")) {
+        const em = Number.parseFloat(val);
+        if (Number.isFinite(em) && em > 0) next.fontSizePx = base.fontSizePx * em;
+      } else if (val.endsWith("%")) {
+        const pct = Number.parseFloat(val);
+        if (Number.isFinite(pct) && pct > 0) next.fontSizePx = (base.fontSizePx * pct) / 100;
+      }
+    } else if (prop === "font-family") {
+      next.fontFamily = fontName(val);
+    }
+  }
+  return next;
+}
+
+export function parseInlineRuns(html: string, base: RunStyle, preserveNewlines = false): TextRun[][] {
+  const paragraphs: TextRun[][] = [[]];
+  const stack: Array<{ tag: string; style: RunStyle }> = [{ tag: "", style: base }];
+  const currentStyle = () => stack[stack.length - 1]!.style;
+
+  const tokenRe = /(<[^>]+>)|([^<]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(html)) !== null) {
+    const tagToken = match[1];
+    const textToken = match[2];
+    if (tagToken) {
+      const closeMatch = tagToken.match(/^<\/\s*([a-z0-9-]+)\s*>$/i);
+      if (closeMatch) {
+        const closingTag = closeMatch[1]!.toLowerCase();
+        if (closingTag === "p" || closingTag === "div" || closingTag === "li") {
+          if (paragraphs[paragraphs.length - 1]!.length > 0) paragraphs.push([]);
+        }
+        for (let i = stack.length - 1; i >= 1; i--) {
+          if (stack[i]!.tag === closingTag) {
+            stack.splice(i, 1);
+            break;
+          }
+        }
+        continue;
+      }
+      const openMatch = tagToken.match(/^<\s*([a-z0-9-]+)([\s\S]*?)(\/?)>$/i);
+      if (!openMatch) continue;
+      const tag = openMatch[1]!.toLowerCase();
+      const attrs = openMatch[2] ?? "";
+      const selfClosing = openMatch[3] === "/" || tag === "br";
+      if (tag === "br") {
+        paragraphs.push([]);
+        continue;
+      }
+      if ((tag === "p" || tag === "div" || tag === "li") && paragraphs[paragraphs.length - 1]!.length > 0) {
+        paragraphs.push([]);
+      }
+      let nextStyle: RunStyle = { ...currentStyle() };
+      if (tag === "strong" || tag === "b") nextStyle.bold = true;
+      else if (tag === "em" || tag === "i") nextStyle.italic = true;
+      else if (tag === "u") nextStyle.underline = true;
+      else if (tag === "s" || tag === "del" || tag === "strike") nextStyle.strike = true;
+      else if (tag === "code" || tag === "kbd" || tag === "samp") nextStyle.fontFamily = "Consolas";
+      else if (tag === "mark") nextStyle.highlight = parseColor("#fef08a");
+      else if (tag === "small") nextStyle.fontSizePx = Math.max(8, nextStyle.fontSizePx * 0.85);
+
+      const styleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      if (styleMatch) {
+        nextStyle = applyInlineCssToRunStyle(nextStyle, decodeHtmlEntities(styleMatch[1] ?? styleMatch[2] ?? ""));
+      }
+      if (!selfClosing) {
+        stack.push({ tag, style: nextStyle });
+      }
+    } else if (textToken) {
+      const decoded = decodeHtmlEntities(textToken);
+      if (!decoded) continue;
+      if (preserveNewlines) {
+        const lines = decoded.replace(/\r\n?/g, "\n").split("\n");
+        lines.forEach((line, idx) => {
+          if (idx > 0) paragraphs.push([]);
+          if (line) paragraphs[paragraphs.length - 1]!.push({ text: line, style: { ...currentStyle() } });
+        });
+      } else {
+        const normalized = decoded.replace(/\r?\n/g, " ");
+        if (normalized) {
+          paragraphs[paragraphs.length - 1]!.push({ text: normalized, style: { ...currentStyle() } });
+        }
+      }
+    }
+  }
+
+  while (paragraphs.length > 1 && paragraphs[paragraphs.length - 1]!.length === 0) {
+    paragraphs.pop();
+  }
+  return paragraphs;
+}
+
+function formatRunXml(text: string, style: RunStyle, opacity: number, spacingAttr: string, metrics: SlideMetrics): string {
+  const sz = Math.max(1, Math.round(style.fontSizePx * metrics.ptPerPx * 100));
+  const b = style.bold ? ` b="1"` : "";
+  const i = style.italic ? ` i="1"` : "";
+  const u = style.underline ? ` u="sng"` : "";
+  const strike = style.strike ? ` strike="sngStrike"` : "";
+  const highlight = style.highlight
+    ? `<a:highlight><a:srgbClr val="${style.highlight.hex}"/></a:highlight>`
+    : "";
+  const rPr = `<a:rPr lang="en-US" sz="${sz}"${b}${i}${u}${strike}${spacingAttr} dirty="0">${solidFill(style.color, opacity)}${highlight}<a:latin typeface="${esc(style.fontFamily)}"/><a:cs typeface="${esc(style.fontFamily)}"/></a:rPr>`;
+  return `<a:r>${rPr}<a:t>${esc(text)}</a:t></a:r>`;
+}
+
+function textBody(c: SlideComponent, wrap: boolean, metrics: SlideMetrics): string {
+  const lIns = emu(c.paddingLeft ?? c.padding ?? 0, metrics);
+  const tIns = emu(c.paddingTop ?? c.padding ?? 0, metrics);
+  const rIns = emu(c.paddingRight ?? c.padding ?? 0, metrics);
+  const bIns = emu(c.paddingBottom ?? c.padding ?? 0, metrics);
+  const baseFontSize = c.fontSize ?? 32;
+  const size = Math.max(1, Math.round(baseFontSize * metrics.ptPerPx * 100));
+  const baseStyle: RunStyle = {
+    bold: (c.fontWeight ?? 400) >= 600,
+    italic: c.fontStyle === "italic",
+    underline: (c.textDecoration ?? "").includes("underline"),
+    strike: (c.textDecoration ?? "").includes("line-through"),
+    color: parseColor(c.color ?? "#111827"),
+    highlight: null,
+    fontSizePx: baseFontSize,
+    fontFamily: fontName(c.fontFamily),
+  };
   const align = alignXml(c.textAlign);
+  const anchor = c.verticalAlign === "middle" ? "ctr" : c.verticalAlign === "bottom" ? "b" : "t";
   // CSS line-height is a multiple of the font size; PowerPoint's percentage
   // is of "single" spacing, which is ~1.2× the font size for most fonts.
   const lineSpacing = c.lineHeight ? `<a:lnSpc><a:spcPct val="${Math.round((c.lineHeight / 1.2) * 100000)}"/></a:lnSpc>` : "";
-  const spacing = c.letterSpacing ? ` spc="${Math.round(c.letterSpacing * PT_PER_PX * 100)}"` : "";
-  const bold = (c.fontWeight ?? 400) >= 600 ? ` b="1"` : "";
-  const rPr = `<a:rPr lang="en-US" sz="${size}"${bold}${spacing} dirty="0">${solidFill(color, c.opacity)}<a:latin typeface="${esc(font)}"/><a:cs typeface="${esc(font)}"/></a:rPr>`;
-  const paragraphs = (c.text ?? "")
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => `<a:p><a:pPr${align}>${lineSpacing}</a:pPr>${line ? `<a:r>${rPr}<a:t>${esc(line)}</a:t></a:r>` : ""}<a:endParaRPr lang="en-US" sz="${size}"/></a:p>`)
-    .join("");
-  return `<p:txBody><a:bodyPr wrap="${wrap ? "square" : "none"}" lIns="${pad}" tIns="${pad}" rIns="${pad}" bIns="${pad}" rtlCol="0" anchor="t"><a:noAutofit/></a:bodyPr><a:lstStyle/>${paragraphs}</p:txBody>`;
+  const spacing = c.letterSpacing ? ` spc="${Math.round(c.letterSpacing * metrics.ptPerPx * 100)}"` : "";
+
+  let paragraphs: string;
+  if (canExportInlineHtml(c) && c.html) {
+    const parsedParagraphs = parseInlineRuns(
+      c.html,
+      baseStyle,
+      c.whiteSpace === "pre-wrap",
+    );
+    paragraphs = parsedParagraphs
+      .map((runs) => {
+        const runsXml = runs.map((run) => formatRunXml(run.text, run.style, c.opacity, spacing, metrics)).join("");
+        return `<a:p><a:pPr${align}>${lineSpacing}</a:pPr>${runsXml}<a:endParaRPr lang="en-US" sz="${size}"/></a:p>`;
+      })
+      .join("");
+  } else {
+    paragraphs = (c.text ?? "")
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map(
+        (line) =>
+          `<a:p><a:pPr${align}>${lineSpacing}</a:pPr>${line ? formatRunXml(line, baseStyle, c.opacity, spacing, metrics) : ""}<a:endParaRPr lang="en-US" sz="${size}"/></a:p>`,
+      )
+      .join("");
+  }
+
+  return `<p:txBody><a:bodyPr wrap="${wrap ? "square" : "none"}" lIns="${lIns}" tIns="${tIns}" rIns="${rIns}" bIns="${bIns}" rtlCol="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${paragraphs}</p:txBody>`;
 }
 
 function alignXml(align: string | undefined): string {
@@ -291,7 +628,7 @@ function alignXml(align: string | undefined): string {
   return "";
 }
 
-function picture(c: SlideComponent, spid: number, rid: string, image: Media): string {
+function picture(c: SlideComponent, spid: number, rid: string, image: Media, metrics: SlideMetrics): string {
   // contain: shrink the frame to the letterboxed image. cover: crop the source.
   const fit = c.objectFit ?? "cover";
   let frame = { x: c.x, y: c.y, width: c.width, height: c.height };
@@ -311,11 +648,12 @@ function picture(c: SlideComponent, spid: number, rid: string, image: Media): st
     }
   }
   const alpha = c.opacity < 1 ? `<a:alphaModFix amt="${Math.round(c.opacity * 100000)}"/>` : "";
-  const line = c.border ? lineXml(c.border, c.opacity) : `<a:ln><a:noFill/></a:ln>`;
+  const resolvedBorder = resolveComponentBorder(c);
+  const line = resolvedBorder ? lineXml(resolvedBorder, c.opacity, metrics) : `<a:ln><a:noFill/></a:ln>`;
   return `<p:pic>
 <p:nvPicPr><p:cNvPr id="${spid}" name="${esc(c.name || "Image")}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
 <p:blipFill><a:blip r:embed="${rid}">${alpha}</a:blip>${srcRect}<a:stretch><a:fillRect/></a:stretch></p:blipFill>
-<p:spPr>${xfrm(frame)}${geometry({ ...c, ...frame })}${line}</p:spPr>
+<p:spPr>${xfrm({ ...frame, rotation: c.rotation }, metrics)}${geometry({ ...c, ...frame })}${line ?? `<a:ln><a:noFill/></a:ln>`}</p:spPr>
 </p:pic>`;
 }
 
@@ -326,7 +664,7 @@ function picture(c: SlideComponent, spid: number, rid: string, image: Media): st
  * when the slide appears, group n on the n-th click. Inside a group each
  * layer is its own effect with the deck's delay and duration.
  */
-function timing(refs: ShapeRef[]): string {
+function timing(refs: ShapeRef[], metrics: SlideMetrics): string {
   const animated = refs.filter((ref) => ref.animation);
   if (!animated.length) return "";
   const groups = new Map<number, ShapeRef[]>();
@@ -346,7 +684,7 @@ function timing(refs: ShapeRef[]): string {
       const effects = members
         .map((ref, i) => {
           const node = step === 0 ? "withEffect" : i === 0 ? "clickEffect" : "withEffect";
-          const xml = effect(ref, id, node);
+          const xml = effect(ref, id, node, metrics);
           id = xml.nextId;
           return xml.xml;
         })
@@ -376,10 +714,8 @@ const PRESETS: Record<LayerAnimation["effect"], { id: number; subtype: number }>
   "fade-right": { id: 2, subtype: 8 }, // Fly In, from left (moves right)
   scale: { id: 53, subtype: 16 }, // Zoom in
 };
-/** How far the fade-* effects travel, as a fraction of the slide (≈24 px). */
-const SLIDE_OFFSET = 24 / SLIDE_HEIGHT;
 
-function effect(ref: ShapeRef, firstId: number, nodeType: string): { xml: string; nextId: number } {
+function effect(ref: ShapeRef, firstId: number, nodeType: string, metrics: SlideMetrics): { xml: string; nextId: number } {
   const anim = ref.animation!;
   const preset = PRESETS[anim.effect] ?? PRESETS.fade;
   const dur = Math.max(1, Math.round(anim.duration));
@@ -394,9 +730,10 @@ function effect(ref: ShapeRef, firstId: number, nodeType: string): { xml: string
   parts.push(`<p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="${id++}" dur="${dur}"/>${target}</p:cBhvr></p:animEffect>`);
   const move = (attr: "ppt_x" | "ppt_y", fromExpr: string) =>
     `<p:anim calcmode="lin" valueType="num"><p:cBhvr additive="base"><p:cTn id="${id++}" dur="${dur}" fill="hold"/>${target}<p:attrNameLst><p:attrName>${attr}</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0"><p:val><p:strVal val="${fromExpr}"/></p:val></p:tav><p:tav tm="100000"><p:val><p:strVal val="#${attr}"/></p:val></p:tav></p:tavLst></p:anim>`;
-  const dx = SLIDE_OFFSET * (SLIDE_HEIGHT / SLIDE_WIDTH); // same visual distance horizontally
-  if (anim.effect === "fade-up") parts.push(move("ppt_y", `#ppt_y+${SLIDE_OFFSET.toFixed(4)}`));
-  if (anim.effect === "fade-down") parts.push(move("ppt_y", `#ppt_y-${SLIDE_OFFSET.toFixed(4)}`));
+  const slideOffset = 24 / Math.max(1, metrics.slideHeight);
+  const dx = slideOffset * (metrics.slideHeight / Math.max(1, metrics.slideWidth));
+  if (anim.effect === "fade-up") parts.push(move("ppt_y", `#ppt_y+${slideOffset.toFixed(4)}`));
+  if (anim.effect === "fade-down") parts.push(move("ppt_y", `#ppt_y-${slideOffset.toFixed(4)}`));
   if (anim.effect === "fade-left") parts.push(move("ppt_x", `#ppt_x+${dx.toFixed(4)}`));
   if (anim.effect === "fade-right") parts.push(move("ppt_x", `#ppt_x-${dx.toFixed(4)}`));
   if (anim.effect === "scale") {
@@ -418,7 +755,7 @@ function solidFill(color: Rgba | null, opacity = 1): string {
   return `<a:solidFill><a:srgbClr val="${color.hex}">${alpha < 100000 ? `<a:alpha val="${alpha}"/>` : ""}</a:srgbClr></a:solidFill>`;
 }
 
-/** CSS background → DrawingML fill. Solid colours and linear gradients. */
+/** CSS background → DrawingML fill. Solid colours, linear gradients, and radial gradients. */
 function fillXml(css: string, opacity: number): string | null {
   const value = css.trim();
   if (!value || value === "none" || value === "transparent") return null;
@@ -432,6 +769,16 @@ function fillXml(css: string, opacity: number): string | null {
       .join("");
     return `<a:gradFill rotWithShape="1"><a:gsLst>${stops}</a:gsLst><a:lin ang="${Math.round(gradient.angle * 60000)}" scaled="0"/></a:gradFill>`;
   }
+  const radial = parseRadialGradient(value);
+  if (radial) {
+    const stops = radial.stops
+      .map((stop) => {
+        const alpha = Math.round(stop.color.alpha * opacity * 100000);
+        return `<a:gs pos="${Math.round(stop.pos * 100000)}"><a:srgbClr val="${stop.color.hex}">${alpha < 100000 ? `<a:alpha val="${alpha}"/>` : ""}</a:srgbClr></a:gs>`;
+      })
+      .join("");
+    return `<a:gradFill rotWithShape="1"><a:gsLst>${stops}</a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>`;
+  }
   const color = parseColor(value);
   if (!color) return null;
   if (color.alpha <= 0) return null;
@@ -439,13 +786,13 @@ function fillXml(css: string, opacity: number): string | null {
 }
 
 /** `1px solid #abc` → `<a:ln>`. Dashed/dotted keep their dash. */
-function lineXml(css: string, opacity: number): string | null {
+function lineXml(css: string, opacity: number, metrics: SlideMetrics): string | null {
   const width = Number.parseFloat(css);
   const colorText = css.match(/(#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|hsla?\([^)]*\)|\b[a-z]+\s*$)/i)?.[1]?.trim();
   const color = colorText ? parseColor(colorText) : null;
   if (!Number.isFinite(width) || width <= 0 || !color || /\bnone\b|\bhidden\b/.test(css)) return null;
   const dash = /\bdashed\b/.test(css) ? `<a:prstDash val="dash"/>` : /\bdotted\b/.test(css) ? `<a:prstDash val="sysDot"/>` : "";
-  return `<a:ln w="${Math.round(width * EMU_PER_PX)}">${solidFill(color, opacity)}${dash}</a:ln>`;
+  return `<a:ln w="${Math.round(width * metrics.emuPerPx)}">${solidFill(color, opacity)}${dash}</a:ln>`;
 }
 
 const NAMED: Record<string, string> = {
@@ -498,6 +845,18 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 
 type Gradient = { angle: number; stops: Array<{ pos: number; color: Rgba }> };
 
+function parseGradientStops(stopArgs: string[]): Array<{ pos: number; color: Rgba }> {
+  const stops: Array<{ pos: number; color: Rgba }> = [];
+  stopArgs.forEach((arg, i) => {
+    const parts = arg.trim().match(/^(.*?)(?:\s+([\d.]+)%)?$/);
+    const color = parseColor(parts?.[1]?.trim() ?? "");
+    if (!color) return;
+    const pos = parts?.[2] != null ? Number(parts[2]) / 100 : stopArgs.length === 1 ? 0 : i / (stopArgs.length - 1);
+    stops.push({ pos: Math.max(0, Math.min(1, pos)), color });
+  });
+  return stops;
+}
+
 /** `linear-gradient(135deg, #a 0%, #b 100%)` → DrawingML angle (0 = left→right, clockwise) + stops. */
 function parseLinearGradient(css: string): Gradient | null {
   const m = css.match(/linear-gradient\((.*)\)\s*$/is);
@@ -516,18 +875,24 @@ function parseLinearGradient(css: string): Gradient | null {
     cssAngle = dirs[first.replace(/\s+/g, " ")]!;
     stopArgs = args.slice(1);
   }
-  const stops: Gradient["stops"] = [];
-  stopArgs.forEach((arg, i) => {
-    const parts = arg.trim().match(/^(.*?)(?:\s+([\d.]+)%)?$/);
-    const color = parseColor(parts?.[1]?.trim() ?? "");
-    if (!color) return;
-    const pos = parts?.[2] != null ? Number(parts[2]) / 100 : stopArgs.length === 1 ? 0 : i / (stopArgs.length - 1);
-    stops.push({ pos: Math.max(0, Math.min(1, pos)), color });
-  });
+  const stops = parseGradientStops(stopArgs);
   if (stops.length < 2) return stops.length === 1 ? { angle: 0, stops: [stops[0]!, { ...stops[0]!, pos: 1 }] } : null;
   // CSS: 0deg points up, clockwise. DrawingML: 0 points right, clockwise.
   const angle = (((cssAngle - 90) % 360) + 360) % 360;
   return { angle, stops };
+}
+
+/** `radial-gradient(circle at 50% 50%, #a 0%, #b 100%)` → stops for DrawingML path="circle". */
+function parseRadialGradient(css: string): { stops: Array<{ pos: number; color: Rgba }> } | null {
+  const m = css.match(/radial-gradient\((.*)\)\s*$/is);
+  if (!m) return null;
+  const args = splitTopLevel(m[1]!);
+  if (!args.length) return null;
+  const firstColorPart = args[0]!.trim().match(/^(.*?)(?:\s+[\d.]+%)?$/)?.[1]?.trim() ?? "";
+  const stopArgs = parseColor(firstColorPart) ? args : args.slice(1);
+  const stops = parseGradientStops(stopArgs);
+  if (stops.length < 2) return stops.length === 1 ? { stops: [stops[0]!, { ...stops[0]!, pos: 1 }] } : null;
+  return { stops };
 }
 
 function splitTopLevel(text: string): string[] {
@@ -728,8 +1093,8 @@ export function imageSize(bytes: Uint8Array): { width: number; height: number } 
 
 // ---- helpers ----------------------------------------------------------------
 
-function emu(px: number): number {
-  return Math.round(px * EMU_PER_PX);
+function emu(px: number, metrics: SlideMetrics): number {
+  return Math.round(px * metrics.emuPerPx);
 }
 
 function esc(value: string): string {

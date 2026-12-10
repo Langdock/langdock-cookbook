@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deckToHtml, htmlToDeck } from "./html.ts";
+import { canExportInlineHtml, decodeHtmlEntities, deckToHtml, htmlToDeck, stripInlineTags } from "./html.ts";
 import { sampleDeck } from "./sample.ts";
 import { arrowGeometry, defaultComponent, emptyDeck, renderArrowSvgMarkup, syncArrowBounds } from "./types.ts";
 
@@ -679,4 +679,124 @@ test("htmlToDeck preserves bullet and numbered list markers on leaf list items",
   assert.ok(texts.some((t) => t.startsWith("• ") && t.includes("Bending")));
   assert.ok(texts.some((t) => t.startsWith("1. ") && t.includes("First step")));
   assert.ok(texts.some((t) => t.startsWith("2. ") && t.includes("Second step")));
+});
+
+test("decodeHtmlEntities and stripInlineTags decode named, decimal, and hex entities without corrupting literal text", () => {
+  assert.equal(decodeHtmlEntities("R&amp;D &mdash; 10 &times; 5 &euro; &#8217; &#x2192;"), "R&D — 10 × 5 € ’ →");
+  assert.equal(stripInlineTags("<strong>Bold</strong> &amp; <span style=\"color:red\">accent</span><br>Line 2"), "Bold & accent\nLine 2");
+
+  const comp = defaultComponent("text", 10, 10);
+  comp.text = "A & B";
+  comp.html = "<strong>A</strong> &amp; B";
+  assert.equal(canExportInlineHtml(comp), true);
+
+  comp.text = "Edited text";
+  assert.equal(canExportInlineHtml(comp), false);
+});
+
+test("deckToHtml and htmlToDeck round-trip new typography, directional padding, rotation, clipInset, and backdropFilter fields", () => {
+  const deck = emptyDeck("Parity Deck");
+  const comp = defaultComponent("text", 100, 80);
+  comp.text = "Metric 123";
+  comp.wordSpacing = 2.5;
+  comp.fontVariantNumeric = "tabular-nums";
+  comp.wordBreak = "break-word";
+  comp.verticalAlign = "middle";
+  comp.textOverflow = "ellipsis";
+  comp.paddingTop = 12;
+  comp.paddingRight = 18;
+  comp.paddingBottom = 14;
+  comp.paddingLeft = 20;
+  comp.clipInset = "4px 6px 4px 6px round 8px";
+  comp.rotation = 15;
+  comp.backdropFilter = "blur(8px)";
+  deck.slides[0]!.components.push(comp);
+
+  const html = deckToHtml(deck);
+  const restored = htmlToDeck(html);
+  const back = restored.slides[0]!.components[0]!;
+  assert.equal(back.wordSpacing, 2.5);
+  assert.equal(back.fontVariantNumeric, "tabular-nums");
+  assert.equal(back.wordBreak, "break-word");
+  assert.equal(back.verticalAlign, "middle");
+  assert.equal(back.textOverflow, "ellipsis");
+  assert.equal(back.paddingTop, 12);
+  assert.equal(back.paddingRight, 18);
+  assert.equal(back.paddingBottom, 14);
+  assert.equal(back.paddingLeft, 20);
+  assert.equal(back.clipInset, "4px 6px 4px 6px round 8px");
+  assert.equal(back.rotation, 15);
+  assert.equal(back.backdropFilter, "blur(8px)");
+});
+
+test("detectDeclaredPageSize ignores @media print and mobile @media blocks", () => {
+  const doc = `<!DOCTYPE html><html><head><style>
+    .sheet { width: 794px; min-height: 1123px; }
+    @media print { .sheet { width: 210mm; } body { width: 600px; } }
+    @media (max-width: 640px) { .sheet { width: 375px; } }
+  </style></head><body><div class="sheet"><h1>Report</h1></div></body></html>`;
+  const size = detectDeclaredPageSize(doc);
+  assert.ok(size);
+  assert.equal(size.width, 794);
+});
+
+test("htmlToDeck resolves nested var(), calc()/clamp(), filters hidden nodes, flattens form controls, and parses table colspan/rowspan + caption", () => {
+  const doc = `<!DOCTYPE html><html><head><style>
+    :root { --accent-raw: #2563eb; --accent: var(--accent-raw); --pad: 16px; }
+    .card { width: calc(300px + 2 * var(--pad)); padding: clamp(8px, 12px, 24px); background: var(--accent); color: #ffffff; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+    .badge::before { content: "NEW "; color: #f59e0b; }
+  </style></head><body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <span class="sr-only">Screen reader only</span>
+    <div style="display:none">Hidden block</div>
+    <details><summary>Open summary</summary><p>Closed secret body</p></details>
+    <div class="card"><span class="badge">Feature</span></div>
+    <select><option>Draft</option><option selected>Approved</option><option>Archived</option></select>
+    <input type="text" value="Q4 Forecast" />
+    <table>
+      <caption>Quarterly Totals</caption>
+      <tr><th colspan="2">Summary</th><th>Delta</th></tr>
+      <tr><td rowspan="2">North</td><td>100</td><td>+10%</td></tr>
+      <tr><td>120</td><td>+20%</td></tr>
+    </table>
+    <svg style="display:none">
+      <defs><symbol id="ic-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="currentColor"/></symbol></defs>
+    </svg>
+    <svg aria-label="Status dot" width="24" height="24" viewBox="0 0 24 24" style="color:#111827">
+      <use href="#ic-dot" />
+    </svg>
+  </body></html>`;
+  const deck = htmlToDeck(doc);
+  const comps = deck.slides[0]!.components;
+  const allText = comps.map((c) => c.text ?? "").join(" | ");
+
+  assert.ok(!allText.includes("Skip to content"), "skip-link excluded");
+  assert.ok(!allText.includes("Screen reader only"), "sr-only excluded");
+  assert.ok(!allText.includes("Hidden block"), "display:none excluded");
+  assert.ok(!allText.includes("Closed secret body"), "closed details body excluded");
+  assert.ok(allText.includes("Open summary"), "details summary kept");
+  assert.ok(allText.includes("Approved"), "selected <option> kept");
+  assert.ok(!allText.includes("Archived"), "unselected <option> excluded");
+  assert.ok(allText.includes("Q4 Forecast"), "input value kept");
+  assert.ok(allText.includes("Quarterly Totals"), "table caption kept");
+
+  // Verify table cells have non-overlapping grid placement for colspan/rowspan
+  const tableCells = comps.filter((c) => c.groupId?.startsWith("grp-table") && c.type === "text");
+  const north = tableCells.find((c) => c.text === "North");
+  const summary = tableCells.find((c) => c.text === "Summary");
+  const delta = tableCells.find((c) => c.text === "Delta");
+  const v100 = tableCells.find((c) => c.text === "100");
+  const v120 = tableCells.find((c) => c.text === "120");
+  assert.ok(north && summary && delta && v100 && v120);
+  assert.ok(summary.width > delta.width, "colspan=2 header wider than single col");
+  assert.ok(north.height > v100.height, "rowspan=2 cell taller than single row");
+  assert.ok(v120.x >= north.x + north.width - 2, "row 3 cell shifted past rowspan=2 column");
+
+  // Verify SVG image inlined symbol and resolved currentColor
+  const svgImg = comps.find((c) => c.type === "image" && c.name === "Status dot");
+  assert.ok(svgImg, "SVG exported as image");
+  const decodedSvg = decodeURIComponent(svgImg.src!.split(",")[1] ?? "");
+  assert.ok(decodedSvg.includes("<circle"), "<use> symbol inlined");
+  assert.ok(!decodedSvg.includes("currentColor"), "currentColor resolved");
 });

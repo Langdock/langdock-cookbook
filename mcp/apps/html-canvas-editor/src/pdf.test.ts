@@ -297,10 +297,10 @@ test("real Chromium flatten + deckToPdf embeds zero Type 3 fonts for inline bold
   assert.match(paragraphLayer.html ?? "", /font-family:'BrandSans-700'/);
 
   const allLayerText = textLayers.map((c) => c.text ?? "").join("\n");
-  assert.ok(allLayerText.includes("• Fast solid-state laser source"), `Missing bullet marker in:\n${allLayerText}`);
-  assert.ok(allLayerText.includes("• Automated nozzle changer"), `Missing second bullet marker in:\n${allLayerText}`);
-  assert.ok(allLayerText.includes("3. Load sheet metal blank"), `Missing ordered marker 3. in:\n${allLayerText}`);
-  assert.ok(allLayerText.includes("4. Start automated cutting program"), `Missing ordered marker 4. in:\n${allLayerText}`);
+  assert.match(allLayerText, /•\s+Fast solid-state laser source/, `Missing bullet marker in:\n${allLayerText}`);
+  assert.match(allLayerText, /•\s+Automated nozzle changer/, `Missing second bullet marker in:\n${allLayerText}`);
+  assert.match(allLayerText, /3\.\s+Load sheet metal blank/, `Missing ordered marker 3. in:\n${allLayerText}`);
+  assert.match(allLayerText, /4\.\s+Start automated cutting program/, `Missing ordered marker 4. in:\n${allLayerText}`);
 
   // Ensure deckToPdf exports the flattened deck (not rawHtml)
   delete flattened.rawHtml;

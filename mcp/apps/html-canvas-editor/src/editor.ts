@@ -15,6 +15,13 @@ import {
   friendlyFontName,
   resolveSelectedFontValue,
 } from "./fonts.ts";
+import {
+  adjustNoWrapControlWidth,
+  analyzeTableMembers,
+  createCoalescedTextController,
+  reconcileInlineHtmlStyle,
+  selectTemplateTableRow,
+} from "./editor-helpers.ts";
 import { STEP_GAP_MS, animationValue, deckToHtml } from "./html.ts";
 import { isPptx, pptxToDeck } from "./pptx-import.ts";
 import { Presenter } from "./presenter.ts";
@@ -40,6 +47,7 @@ import {
   contentBounds,
   defaultComponent,
   emptySlide,
+  findEnclosedHigherZLayers,
   isTextual,
   renderArrowSvgMarkup,
   slideSize,
@@ -155,10 +163,14 @@ export class SlideEditor {
         origin: SlideComponent;
         /** Every selected layer as it was when the drag started (move). */
         origins?: SlideComponent[];
+        /** Higher-z layers enclosed inside a dragged container (move; detached when Alt is held). */
+        enclosedOrigins?: SlideComponent[];
         /** Marquee: selection to keep when Shift was held. */
         keep?: string[];
         /** Clicking an already-selected text item a second time (without dragging) enters inline edit. */
         canClickEdit?: boolean;
+        /** Deferred Alt-click layer cycle when Alt+pointerdown lands on a selected detachable container. */
+        altCycleTargetId?: string;
         moved: boolean;
       }
     | null = null;
@@ -210,6 +222,7 @@ export class SlideEditor {
 
   getDeck(): Deck {
     this.finishTextEdit();
+    this.flushEmit();
     return snapshot(this.deck);
   }
 
@@ -255,11 +268,14 @@ export class SlideEditor {
         if (targetDeck.mode) flattened.mode = targetDeck.mode;
         if (targetDeck.revision !== undefined) flattened.revision = targetDeck.revision;
         this.deck = flattened;
+        prepareDeckFonts(this.deck);
+        ensureFontStyles(this.deck.fontCss);
         this.committed = snapshot(flattened);
         this.history = [];
         this.future = [];
-        this.status = "Imported slide is editable";
+        this.status = "Ready";
         this.render();
+        if (!this.userZoomed) this.fit();
         this.onChange?.(this.committed);
       }
     } finally {
@@ -279,6 +295,10 @@ export class SlideEditor {
     // An inline text edit may still be open (e.g. user clicked straight into
     // the props panel). Close it first so this change is never dropped.
     if (this.editing) this.finishTextEdit(false);
+    if (this.emitTimer != null) {
+      window.clearTimeout(this.emitTimer);
+      this.emitTimer = null;
+    }
     this.history.push(this.committed);
     if (this.history.length > HISTORY_LIMIT) this.history.shift();
     this.future = [];
@@ -319,10 +339,7 @@ export class SlideEditor {
     const index = slide.components.findIndex((component) => component.id === this.selectedId);
     if (index < 0) return;
     slide.components[index] = clampComponent(
-      {
-        ...slide.components[index]!,
-        ...patch,
-      },
+      applyPatchWithHtmlReconciliation(slide.components[index]!, patch),
       this.clampOpts(),
     );
     this.commit(label, redraw);
@@ -334,10 +351,7 @@ export class SlideEditor {
     const index = slide.components.findIndex((component) => component.id === this.selectedId);
     if (index < 0) return;
     slide.components[index] = clampComponent(
-      {
-        ...slide.components[index]!,
-        ...patch,
-      },
+      applyPatchWithHtmlReconciliation(slide.components[index]!, patch),
       this.clampOpts(),
     );
     this.renderSlide();
@@ -735,10 +749,23 @@ export class SlideEditor {
 
     const hits = this.hitsAt(point.x, point.y);
     let hit = hits[0];
+    let altCycleTargetId: string | undefined;
     if (event.altKey && hits.length > 1 && this.selectedId) {
       const currentIdx = hits.findIndex((c) => c.id === this.selectedId);
       if (currentIdx >= 0) {
-        hit = hits[(currentIdx + 1) % hits.length];
+        const current = hits[currentIdx]!;
+        const isDetachableContainer =
+          currentIdx === 0 &&
+          current.type === "container" &&
+          !current.groupId &&
+          findEnclosedHigherZLayers(this.current().components, current).length > 0;
+        if (isDetachableContainer) {
+          // Keep the container as the drag target so Alt+drag detaches it from its
+          // enclosed children; if the user releases without dragging, cycle on pointerup.
+          altCycleTargetId = hits[(currentIdx + 1) % hits.length]!.id;
+        } else {
+          hit = hits[(currentIdx + 1) % hits.length];
+        }
       }
     }
     const additive = event.shiftKey || event.metaKey || event.ctrlKey;
@@ -775,13 +802,22 @@ export class SlideEditor {
         } else if (!this.isSelected(hit.id)) {
           this.selectedId = hit.id;
         }
+        const selectedLayers = this.selectedAll();
+        const enclosedOrigins =
+          selectedLayers.length === 1 &&
+          selectedLayers[0]!.type === "container" &&
+          !selectedLayers[0]!.groupId
+            ? findEnclosedHigherZLayers(this.current().components, selectedLayers[0]!).map((c) => structuredClone(c))
+            : undefined;
         this.drag = {
           kind: "move",
           startX: event.clientX,
           startY: event.clientY,
           origin: structuredClone(hit),
-          origins: this.selectedAll().map((component) => structuredClone(component)),
+          origins: selectedLayers.map((component) => structuredClone(component)),
+          enclosedOrigins: enclosedOrigins?.length ? enclosedOrigins : undefined,
           canClickEdit: wasPrimarySelected && Boolean(isTextual(hit)),
+          altCycleTargetId,
           moved: false,
         };
       }
@@ -922,32 +958,44 @@ export class SlideEditor {
       const sy = snap(origin.y + dy, useGrid) - origin.y;
       let gx = sx;
       let gy = sy;
+      const moveWithEnclosed = Boolean(this.drag.enclosedOrigins?.length) && !event.altKey;
+      const activeMoving = moveWithEnclosed
+        ? [...(this.drag.origins ?? [origin]), ...(this.drag.enclosedOrigins ?? [])]
+        : (this.drag.origins ?? [origin]);
       // Only clamp to slide bounds when explicitly in boxed slide mode.
       if (this.deck.mode === "slide") {
-        for (const o of this.drag.origins ?? [origin]) {
+        for (const o of activeMoving) {
           gx = Math.max(-o.x, Math.min(gx, size.width - o.width - o.x));
           gy = Math.max(-o.y, Math.min(gy, size.height - o.height - o.y));
         }
       }
-      for (const o of this.drag.origins ?? [origin]) {
+      const applyOffset = (o: SlideComponent, ox: number, oy: number) => {
         const index = slide.components.findIndex((component) => component.id === o.id);
-        if (index < 0) continue;
+        if (index < 0) return;
         const current = slide.components[index]!;
         if (o.type === "arrow") {
           const movedArrow = syncArrowBounds({
             ...current,
-            x: o.x + gx,
-            y: o.y + gy,
-            x1: (o.x1 ?? o.x + 16) + gx,
-            y1: (o.y1 ?? o.y + o.height / 2) + gy,
-            x2: (o.x2 ?? o.x + o.width - 16) + gx,
-            y2: (o.y2 ?? o.y + o.height / 2) + gy,
+            x: o.x + ox,
+            y: o.y + oy,
+            x1: (o.x1 ?? o.x + 16) + ox,
+            y1: (o.y1 ?? o.y + o.height / 2) + oy,
+            x2: (o.x2 ?? o.x + o.width - 16) + ox,
+            y2: (o.y2 ?? o.y + o.height / 2) + oy,
           });
           slide.components[index] = movedArrow;
           this.updateArrowNode(movedArrow);
         } else {
-          slide.components[index] = { ...current, x: o.x + gx, y: o.y + gy };
+          slide.components[index] = { ...current, x: o.x + ox, y: o.y + oy };
           this.positionNode(slide.components[index]!);
+        }
+      };
+      for (const o of this.drag.origins ?? [origin]) {
+        applyOffset(o, gx, gy);
+      }
+      if (this.drag.enclosedOrigins?.length) {
+        for (const o of this.drag.enclosedOrigins) {
+          applyOffset(o, moveWithEnclosed ? gx : 0, moveWithEnclosed ? gy : 0);
         }
       }
     } else {
@@ -1039,6 +1087,20 @@ export class SlideEditor {
       return;
     }
     if (drag.moved) {
+      if (drag.kind === "resize") {
+        const comp = this.current().components.find((c) => c.id === drag.origin.id);
+        if (comp && comp.type === "text" && comp.width < drag.origin.width) {
+          const node = this.textNode(comp.id);
+          if (node) {
+            const vertPad = (comp.paddingTop ?? comp.padding ?? 0) + (comp.paddingBottom ?? comp.padding ?? 0);
+            const borderW = comp.borderWidth ?? parseBorder(comp.border).width;
+            const neededHeight = Math.ceil(node.scrollHeight + vertPad + borderW * 2);
+            if (neededHeight > comp.height) {
+              comp.height = neededHeight;
+            }
+          }
+        }
+      }
       const label =
         drag.kind === "arrow-handle"
           ? "Adjusted arrow"
@@ -1048,6 +1110,14 @@ export class SlideEditor {
               ? `Moved ${drag.origins!.length} layers`
               : "Moved";
       this.commit(label);
+      return;
+    }
+    if (drag.kind === "move" && drag.altCycleTargetId) {
+      this.selectedId = drag.altCycleTargetId;
+      this.setPropsOpen(this.selectedIds.length > 0);
+      this.renderOverlay();
+      this.renderLayers();
+      this.renderProps();
       return;
     }
     // Clicking an already-selected text component a second time (without dragging)
@@ -1156,6 +1226,20 @@ export class SlideEditor {
     }, 120);
   }
 
+  private flushEmit(force = false) {
+    const hadPending = this.emitTimer != null;
+    if (this.emitTimer != null) {
+      window.clearTimeout(this.emitTimer);
+      this.emitTimer = null;
+    }
+    if (!hadPending && !force) return;
+    this.deck.updatedAt = new Date().toISOString();
+    this.deck.source = "user";
+    delete this.deck.rawHtml;
+    this.committed = snapshot(this.deck);
+    this.onChange?.(this.committed);
+  }
+
   private startTextEdit(opts?: { clientX?: number; clientY?: number; selectAll?: boolean }) {
     const selected = this.selected();
     if (!isTextual(selected)) return;
@@ -1193,14 +1277,33 @@ export class SlideEditor {
       if (comp.type === "arrow") {
         node.dataset.empty = text.trim() ? "false" : "true";
       } else {
-        // Auto-expand box height if newly typed lines exceed current height
-        const pad = (comp.padding ?? 0) * 2;
-        const neededHeight = Math.ceil(node.scrollHeight + pad);
+        // Auto-expand box height if newly typed lines exceed current height (incl. directional padding & borders)
+        const vertPad = (comp.paddingTop ?? comp.padding ?? 0) + (comp.paddingBottom ?? comp.padding ?? 0);
+        const horizPad = (comp.paddingLeft ?? comp.padding ?? 0) + (comp.paddingRight ?? comp.padding ?? 0);
+        const borderW = comp.borderWidth ?? parseBorder(comp.border).width;
+        const neededHeight = Math.ceil(node.scrollHeight + vertPad + borderW * 2);
+        let boxChanged = false;
         if (neededHeight > comp.height) {
           comp.height = neededHeight;
           wrap.style.height = `${comp.height}px`;
-          this.renderOverlay();
+          boxChanged = true;
         }
+        if (comp.whiteSpace === "nowrap") {
+          const neededWidth = Math.ceil(node.scrollWidth + horizPad + borderW * 2);
+          const { deltaW, updatedIds } = adjustNoWrapControlWidth(this.current().components, comp, neededWidth);
+          if (deltaW > 0) {
+            for (const id of updatedIds) {
+              const el = this.root.querySelector<HTMLElement>(`.el[data-id="${id}"]`);
+              const updated = this.current().components.find((c) => c.id === id);
+              if (el && updated) {
+                el.style.left = `${updated.x}px`;
+                el.style.width = `${updated.width}px`;
+              }
+            }
+            boxChanged = true;
+          }
+        }
+        if (boxChanged) this.renderOverlay();
       }
       this.syncPropValues(comp);
       this.scheduleEmit();
@@ -1254,8 +1357,60 @@ export class SlideEditor {
       }
     };
 
+    const onPaste = (event: ClipboardEvent) => {
+      event.preventDefault();
+      const htmlClip = event.clipboardData?.getData("text/html") ?? "";
+      const plainClip = event.clipboardData?.getData("text/plain") ?? "";
+      const cleanHtml = htmlClip ? sanitizeInlineHtmlFragment(htmlClip) : undefined;
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        if (cleanHtml) {
+          const temp = document.createElement("div");
+          temp.innerHTML = cleanHtml;
+          const frag = document.createDocumentFragment();
+          let lastNode: Node | null = null;
+          while (temp.firstChild) {
+            lastNode = temp.firstChild;
+            frag.appendChild(lastNode);
+          }
+          range.insertNode(frag);
+          if (lastNode) {
+            range.setStartAfter(lastNode);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        } else if (plainClip) {
+          const lines = plainClip.replace(/\r\n?/g, "\n").split("\n");
+          const frag = document.createDocumentFragment();
+          let lastNode: Node | null = null;
+          lines.forEach((line, idx) => {
+            if (idx > 0) {
+              lastNode = document.createElement("br");
+              frag.appendChild(lastNode);
+            }
+            if (line) {
+              lastNode = document.createTextNode(line);
+              frag.appendChild(lastNode);
+            }
+          });
+          range.insertNode(frag);
+          if (lastNode) {
+            range.setStartAfter(lastNode);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        }
+      }
+      onInput();
+    };
+
     node.addEventListener("input", onInput);
     node.addEventListener("keydown", onKeyDown);
+    node.addEventListener("paste", onPaste);
     node.addEventListener(
       "blur",
       () => {
@@ -1346,12 +1501,28 @@ export class SlideEditor {
       if (comp.type === "arrow") {
         node.dataset.empty = text.trim() ? "false" : "true";
       } else {
-        const pad = (comp.padding ?? 0) * 2;
-        const neededHeight = Math.ceil(node.scrollHeight + pad);
+        const vertPad = (comp.paddingTop ?? comp.padding ?? 0) + (comp.paddingBottom ?? comp.padding ?? 0);
+        const horizPad = (comp.paddingLeft ?? comp.padding ?? 0) + (comp.paddingRight ?? comp.padding ?? 0);
+        const borderW = comp.borderWidth ?? parseBorder(comp.border).width;
+        const neededHeight = Math.ceil(node.scrollHeight + vertPad + borderW * 2);
         if (neededHeight > comp.height) {
           comp.height = neededHeight;
           const wrap = this.root.querySelector<HTMLElement>(`.el[data-id="${comp.id}"]`);
           if (wrap) wrap.style.height = `${comp.height}px`;
+        }
+        if (comp.whiteSpace === "nowrap") {
+          const neededWidth = Math.ceil(node.scrollWidth + horizPad + borderW * 2);
+          const { deltaW, updatedIds } = adjustNoWrapControlWidth(this.current().components, comp, neededWidth);
+          if (deltaW > 0) {
+            for (const id of updatedIds) {
+              const el = this.root.querySelector<HTMLElement>(`.el[data-id="${id}"]`);
+              const updated = this.current().components.find((c) => c.id === id);
+              if (el && updated) {
+                el.style.left = `${updated.x}px`;
+                el.style.width = `${updated.width}px`;
+              }
+            }
+          }
         }
       }
     }
@@ -1361,7 +1532,12 @@ export class SlideEditor {
     const baseComp = baseDeck
       ? slideAt(baseDeck, this.slideIndex)?.components.find((c) => c.id === comp.id)
       : undefined;
-    const changed = !baseComp || baseComp.text !== comp.text || baseComp.html !== comp.html || baseComp.height !== comp.height;
+    const changed =
+      !baseComp ||
+      baseComp.text !== comp.text ||
+      baseComp.html !== comp.html ||
+      baseComp.height !== comp.height ||
+      baseComp.width !== comp.width;
 
     if (!commitChange) return;
 
@@ -1816,7 +1992,7 @@ export class SlideEditor {
     slide.components = slide.components.map((component) => {
       if (!this.isSelected(component.id)) return component;
       changed = true;
-      return clampComponent({ ...component, ...patch(component) }, this.clampOpts());
+      return clampComponent(applyPatchWithHtmlReconciliation(component, patch(component)), this.clampOpts());
     });
     if (changed) this.commit(label);
   }
@@ -1983,12 +2159,15 @@ export class SlideEditor {
       const step = direction > 0 ? Math.max(2, rawNext - oldSize) : Math.min(-2, rawNext - oldSize);
       const nextSize = Math.max(10, Math.min(200, oldSize + step));
       if (c.type === "arrow") {
-        return { ...c, fontSize: nextSize };
+        return applyPatchWithHtmlReconciliation(c, { fontSize: nextSize });
       }
       const ratio = nextSize / Math.max(10, oldSize);
       const nextHeight =
         direction > 0 ? Math.max(c.height, Math.round(c.height * Math.min(1.18, ratio))) : c.height;
-      return clampComponent({ ...c, fontSize: nextSize, height: nextHeight }, this.clampOpts());
+      return clampComponent(
+        applyPatchWithHtmlReconciliation(c, { fontSize: nextSize, height: nextHeight }),
+        this.clampOpts(),
+      );
     });
     this.commit(direction > 0 ? "Larger text" : "Smaller text");
   }
@@ -2069,61 +2248,12 @@ export class SlideEditor {
   private analyzeTableGroup(groupId: string): {
     cells: SlideComponent[];
     bgContainers: SlideComponent[];
+    nestedDecorations: SlideComponent[];
     rows: SlideComponent[][];
     cols: SlideComponent[][];
   } | null {
     const members = this.current().components.filter((c) => c.groupId === groupId);
-    if (!members.length) return null;
-
-    const bgContainers: SlideComponent[] = [];
-    const cells: SlideComponent[] = [];
-    const textualCount = members.filter((c) => isTextual(c)).length;
-
-    for (const m of members) {
-      if (m.type === "container" && textualCount >= 2) {
-        const enclosed = members.filter(
-          (other) =>
-            other.id !== m.id &&
-            other.x >= m.x - 8 &&
-            other.y >= m.y - 8 &&
-            other.x + other.width <= m.x + m.width + 8 &&
-            other.y + other.height <= m.y + m.height + 8,
-        );
-        if (enclosed.length >= 2) {
-          bgContainers.push(m);
-          continue;
-        }
-      }
-      cells.push(m);
-    }
-
-    if (!cells.length) return null;
-
-    const sortedByY = [...cells].sort((a, b) => a.y - b.y || a.x - b.x);
-    const rows: SlideComponent[][] = [];
-    for (const cell of sortedByY) {
-      const lastRow = rows[rows.length - 1];
-      if (lastRow && Math.abs(cell.y - lastRow[0]!.y) <= 16) {
-        lastRow.push(cell);
-      } else {
-        rows.push([cell]);
-      }
-    }
-    for (const r of rows) r.sort((a, b) => a.x - b.x);
-
-    const sortedByX = [...cells].sort((a, b) => a.x - b.x || a.y - b.y);
-    const cols: SlideComponent[][] = [];
-    for (const cell of sortedByX) {
-      const lastCol = cols[cols.length - 1];
-      if (lastCol && Math.abs(cell.x - lastCol[0]!.x) <= 16) {
-        lastCol.push(cell);
-      } else {
-        cols.push([cell]);
-      }
-    }
-    for (const col of cols) col.sort((a, b) => a.y - b.y);
-
-    return { cells, bgContainers, rows, cols };
+    return analyzeTableMembers(members);
   }
 
   isTableGroup(groupId: string): boolean {
@@ -2155,9 +2285,10 @@ export class SlideEditor {
     if (!info || !info.rows.length) return;
 
     const lastRow = info.rows[info.rows.length - 1]!;
+    const templateRow = selectTemplateTableRow(info.rows);
     const rowTop = Math.min(...lastRow.map((c) => c.y));
     const rowBottom = Math.max(...lastRow.map((c) => c.y + c.height));
-    const rowH = Math.max(36, Math.round(rowBottom - rowTop));
+    const rowH = Math.max(36, Math.round(Math.max(...templateRow.map((c) => c.height))));
     let gapY = 0;
     if (info.rows.length >= 2) {
       const prevRow = info.rows[info.rows.length - 2]!;
@@ -2167,9 +2298,9 @@ export class SlideEditor {
     const nextY = Math.round(rowBottom + gapY);
     const deltaH = rowH + gapY;
     const rowNumber = info.rows.length;
-    const wasOnlyHeader = info.rows.length === 1;
+    const wasOnlyHeader = templateRow === info.rows[0] && (info.rows.length === 1 || (templateRow[0]?.fontWeight ?? 400) >= 600);
 
-    const created: SlideComponent[] = lastRow.map((template, cIdx) => {
+    const created: SlideComponent[] = templateRow.map((template, cIdx) => {
       const cell: SlideComponent = {
         ...structuredClone(template),
         id: uid(template.type),
@@ -3594,6 +3725,7 @@ export class SlideEditor {
                   <div class="field">
                     <label>Cell text</label>
                     <textarea id="prop-text" rows="2">${escape(activeCell.text ?? "")}</textarea>
+                    ${hasInlineFormatting(activeCell) ? '<p class="hint">Edit directly on the page to keep bold or highlighted words.</p>' : ""}
                   </div>
                   <div class="quick-row props-quick-row quick-row-colors">
                     <label class="quick-color-chip" title="Cell text color">
@@ -3688,9 +3820,12 @@ export class SlideEditor {
 
       const quickColor = props.querySelector<HTMLInputElement>("#group-quick-color");
       quickColor?.addEventListener("input", () => {
-        for (const c of this.current().components) {
-          if (this.isSelected(c.id) && isTextual(c)) c.color = quickColor.value;
-        }
+        const slide = this.current();
+        slide.components = slide.components.map((c) =>
+          this.isSelected(c.id) && isTextual(c)
+            ? applyPatchWithHtmlReconciliation(c, { color: quickColor.value })
+            : c,
+        );
         this.renderSlide();
       });
       quickColor?.addEventListener("change", () => {
@@ -3713,9 +3848,12 @@ export class SlideEditor {
           id: "group-color",
           label: "Text color",
           onPreview: (color) => {
-            for (const c of this.current().components) {
-              if (this.isSelected(c.id) && isTextual(c)) c.color = color;
-            }
+            const slide = this.current();
+            slide.components = slide.components.map((c) =>
+              this.isSelected(c.id) && isTextual(c)
+                ? applyPatchWithHtmlReconciliation(c, { color })
+                : c,
+            );
             this.renderSlide();
           },
           onCommit: (color, label) => {
@@ -3753,15 +3891,7 @@ export class SlideEditor {
       });
       bindTableCardButtons();
       if (activeCell) {
-        this.bindField(
-          "prop-text",
-          (value) => {
-            this.mutateSelected({ text: value, html: undefined }, "Edited cell text", false);
-            const node = this.textNode(activeCell.id);
-            if (node) node.textContent = value;
-          },
-          "input",
-        );
+        this.bindCoalescedTextField("prop-text", activeCell.id, "Edited cell text");
         const cellTextColor = props.querySelector<HTMLInputElement>("#cell-text-color");
         cellTextColor?.addEventListener("input", () => this.previewSelected({ color: cellTextColor.value }));
         cellTextColor?.addEventListener("change", () =>
@@ -4020,6 +4150,7 @@ export class SlideEditor {
                 <div class="field">
                   <label>Label on arrow</label>
                   <input id="prop-arrow-label" value="${escape(selected.text ?? "")}" placeholder="Optional label…" />
+                  ${hasInlineFormatting(selected) ? '<p class="hint">Edit directly on the page to keep bold or highlighted words.</p>' : ""}
                 </div>
               `,
             )
@@ -4039,7 +4170,7 @@ export class SlideEditor {
                 <div class="field"><label>Hint text</label><input id="prop-placeholder" value="${escape(selected.placeholder ?? "")}" placeholder="Shown when empty…" /></div>`
                     : ""
                 }
-                ${selected.type !== "arrow" ? `<div class="field"><label>${selected.type === "input" ? "Text value" : "Text"}</label><textarea id="prop-text">${escape(selected.text ?? "")}</textarea></div>` : ""}
+                ${selected.type !== "arrow" ? `<div class="field"><label>${selected.type === "input" ? "Text value" : "Text"}</label><textarea id="prop-text">${escape(selected.text ?? "")}</textarea>${hasInlineFormatting(selected) ? '<p class="hint">Edit directly on the page to keep bold or highlighted words.</p>' : ""}</div>` : ""}
                 <div class="field">
                   <label>Font</label>
                   <select id="prop-font">
@@ -4425,18 +4556,7 @@ export class SlideEditor {
         onPreview: (color) => this.previewSelected({ strokeColor: color }),
         onCommit: (color, label) => this.mutateSelected({ strokeColor: color }, label),
       });
-      this.bindField(
-        "prop-arrow-label",
-        (value) => {
-          this.mutateSelected({ text: value, html: undefined }, "Arrow label", false);
-          const node = this.textNode();
-          if (node) {
-            node.textContent = value;
-            node.dataset.empty = value.trim() ? "false" : "true";
-          }
-        },
-        "input",
-      );
+      this.bindCoalescedTextField("prop-arrow-label", selected.id, "Arrow label", true);
     }
 
 
@@ -4453,11 +4573,7 @@ export class SlideEditor {
     this.bindField("prop-name", (value) => this.mutateSelected({ name: value }, "Renamed"));
 
     if (textual) {
-      this.bindField("prop-text", (value) => {
-        this.mutateSelected({ text: value, html: undefined }, "Edited text", false);
-        const node = this.textNode();
-        if (node) node.textContent = value;
-      }, "input");
+      this.bindCoalescedTextField("prop-text", selected.id, "Edited text");
       this.bindField("prop-placeholder", (value) => this.mutateSelected({ placeholder: value }, "Edited hint text"));
       this.bindField("prop-font", (value) => {
         this.mutateSelected({ fontFamily: value || undefined }, "Changed font");
@@ -4799,6 +4915,42 @@ export class SlideEditor {
     const field = this.root.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`#${id}`);
     field?.addEventListener(eventName, () => apply(field.value));
   }
+
+  private bindCoalescedTextField(id: string, targetId: string, label: string, isArrow = false) {
+    const field = this.root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`);
+    if (!field) return;
+    const ctrl = createCoalescedTextController({
+      getBaseDeck: () => snapshot(this.committed),
+      getText: () => this.current().components.find((c) => c.id === targetId)?.text ?? "",
+      applyLiveText: (value) => {
+        const comp = this.current().components.find((c) => c.id === targetId);
+        if (!comp) return;
+        if (value !== (comp.text ?? "")) {
+          comp.html = undefined;
+        }
+        comp.text = value;
+        const node = this.textNode(targetId);
+        if (node) {
+          node.textContent = value;
+          if (isArrow) node.dataset.empty = value.trim() ? "false" : "true";
+        }
+        this.scheduleEmit();
+      },
+      commitHistory: (baseDeck) => {
+        this.history.push(baseDeck);
+        if (this.history.length > HISTORY_LIMIT) this.history.shift();
+        this.future = [];
+        this.status = label;
+        this.flushEmit(true);
+        this.renderStatus();
+        this.renderLayers();
+      },
+    });
+    field.addEventListener("focus", () => ctrl.onFocus());
+    field.addEventListener("input", () => ctrl.onInput(field.value));
+    field.addEventListener("blur", () => ctrl.onCommit());
+    field.addEventListener("change", () => ctrl.onCommit());
+  }
 }
 
 const TYPE_LABELS: Record<SlideComponent["type"], string> = {
@@ -5003,6 +5155,7 @@ function describeAnimation(anim: LayerAnimation): string {
   return `${EFFECT_LABELS[anim.effect] ?? anim.effect} (${when})`;
 }
 
+
 function intersects(
   a: { x: number; y: number; width: number; height: number },
   b: { x: number; y: number; width: number; height: number },
@@ -5131,3 +5284,41 @@ function resizeBox(
     height: Math.max(24, snap(height, useGrid)),
   };
 }
+
+
+function hasInlineFormatting(comp: SlideComponent): boolean {
+  return Boolean(comp.html && /<[a-z]/i.test(comp.html));
+}
+
+function applyPatchWithHtmlReconciliation(
+  component: SlideComponent,
+  patch: Partial<SlideComponent>,
+): SlideComponent {
+  const merged: SlideComponent = { ...component, ...patch };
+  if (
+    component.html &&
+    patch.html === undefined &&
+    (patch.fontFamily !== undefined || patch.fontSize !== undefined || patch.color !== undefined)
+  ) {
+    const prevSize = component.fontSize ?? (component.type === "arrow" ? 16 : 32);
+    merged.html = reconcileInlineHtmlStyle(
+      component.html,
+      {
+        fontFamily: patch.fontFamily,
+        fontSize: patch.fontSize,
+        color: patch.color,
+      },
+      prevSize,
+      (component.text ?? "").length,
+    );
+  }
+  return merged;
+}
+
+export {
+  adjustNoWrapControlWidth,
+  analyzeTableMembers,
+  createCoalescedTextController,
+  reconcileInlineHtmlStyle,
+  selectTemplateTableRow,
+};
