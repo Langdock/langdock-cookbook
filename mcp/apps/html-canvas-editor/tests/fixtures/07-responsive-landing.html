@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseFlow — Automated Workflow Observability</title>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --ink: #0f172a;
+      --muted: #475569;
+      --indigo: #4338ca;
+      --indigo-soft: #eef2ff;
+    }
+    * { box-sizing: border-box; }
+    html { font-size: 16px; }
+    body {
+      margin: 0;
+      background: #ffffff;
+      color: var(--ink);
+      font-family: "Inter", system-ui, sans-serif;
+    }
+    .nav {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 18px min(4vw, 40px);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .logo {
+      font-family: "Outfit", sans-serif;
+      font-weight: 700;
+      font-size: 20px;
+      color: var(--indigo);
+    }
+    .desktop-nav {
+      display: flex;
+      gap: 28px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .mobile-menu-pill {
+      display: none;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: #f1f5f9;
+    }
+    .hero {
+      background: linear-gradient(160deg, #1e1b4b 0%, #312e81 60%, #4338ca 100%);
+      color: #ffffff;
+      padding: min(4.5vw, 56px) min(4vw, 48px) 84px;
+      min-height: max(260px, 34vh);
+    }
+    .hero-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 1.3fr 1fr;
+      gap: calc(1.5rem + 1.2vw);
+      align-items: center;
+    }
+    .hero h1 {
+      font-family: "Outfit", sans-serif;
+      font-size: clamp(1.75rem, 2.6vw + 0.5rem, 3rem);
+      line-height: 1.1;
+      margin: 0 0 16px;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      font-size: 1.05rem;
+      line-height: 1.6;
+      color: #c7d2fe;
+      max-width: min(56ch, 100%);
+      margin: 0 0 22px;
+    }
+    .hero-actions {
+      display: flex;
+      gap: 12px;
+    }
+    .btn-primary {
+      background: #ffffff;
+      color: #1e1b4b;
+      padding: 11px 20px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 14px;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+    .btn-ghost {
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      color: #ffffff;
+      padding: 11px 20px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 14px;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+    .preview-card {
+      position: relative;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 16px;
+      padding: 24px;
+    }
+    .floating-badge {
+      position: absolute;
+      top: -14px;
+      right: 18px;
+      z-index: 10;
+      background: #f59e0b;
+      color: #1c1917;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      padding: 5px 12px;
+      border-radius: 999px;
+      box-shadow: 0 6px 14px rgba(0, 0, 0, 0.25);
+      white-space: nowrap;
+    }
+    .preview-card h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      font-family: "Outfit", sans-serif;
+    }
+    .preview-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: #e0e7ff;
+    }
+    .overlap-strip {
+      max-width: 1040px;
+      margin: -38px auto 36px;
+      position: relative;
+      z-index: 5;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 22px 28px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+    .strip-stat strong {
+      display: block;
+      font-family: "Outfit", sans-serif;
+      font-size: 26px;
+      color: var(--indigo);
+    }
+    .strip-stat span {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .features-section {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 min(4vw, 40px) 48px;
+    }
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: calc(1rem + 0.6vw);
+      margin-bottom: 36px;
+    }
+    .feature-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 22px;
+    }
+    .feature-card h3 {
+      margin: 0 0 8px;
+      font-family: "Outfit", sans-serif;
+      font-size: 17px;
+    }
+    .feature-card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .faq-section h2 {
+      font-family: "Outfit", sans-serif;
+      font-size: 22px;
+      margin: 0 0 14px;
+    }
+    details {
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 12px;
+      background: #ffffff;
+    }
+    summary {
+      font-weight: 600;
+      font-size: 15px;
+      cursor: pointer;
+      color: var(--ink);
+    }
+    details p {
+      margin: 10px 0 0;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--muted);
+    }
+    /* Deliberate responsive breakpoints to verify desktop virtual layout width (1280px) */
+    @media (max-width: 900px) {
+      .desktop-nav { display: none; }
+      .mobile-menu-pill { display: inline-block; }
+      .hero-inner { grid-template-columns: 1fr; }
+      .overlap-strip { grid-template-columns: 1fr; margin-top: 16px; }
+      .feature-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      .hero h1 { font-size: 24px; }
+      .hero-actions { flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="nav">
+    <div class="logo">PulseFlow</div>
+    <div class="desktop-nav">
+      <span>Traces</span>
+      <span>Anomaly Alerts</span>
+      <span>Pricing</span>
+      <span>Documentation</span>
+    </div>
+    <span class="mobile-menu-pill">Menu</span>
+  </nav>
+
+  <section class="hero">
+    <div class="hero-inner">
+      <div>
+        <h1>Trace Every Background Job Before Customers Notice</h1>
+        <p>Correlate distributed queues, scheduled pipelines, and webhook retries in one unified timeline with zero SDK lock-in.</p>
+        <div class="hero-actions">
+          <a class="btn-primary" href="#start">Start Free Sandbox</a>
+          <a class="btn-ghost" href="#demo">Book Architecture Tour</a>
+        </div>
+      </div>
+      <div class="preview-card">
+        <span class="floating-badge">NEW · 2.4 RELEASE</span>
+        <h3>Automatic Root-Cause Grouping</h3>
+        <p>Clusters 14,000 noisy retry failures into a single upstream rate-limit fingerprint within 800 ms.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="overlap-strip">
+    <div class="strip-stat"><strong>4.2B+</strong><span>Daily workflow spans ingested</span></div>
+    <div class="strip-stat"><strong>99.98%</strong><span>Alert delivery reliability</span></div>
+    <div class="strip-stat"><strong>&lt; 6 min</strong><span>Average deployment setup time</span></div>
+  </section>
+
+  <main class="features-section">
+    <div class="feature-grid">
+      <div class="feature-card">
+        <h3>OpenTelemetry Native</h3>
+        <p>Point existing OTLP exporters at your regional collector endpoint without writing proprietary middleware.</p>
+      </div>
+      <div class="feature-card">
+        <h3>Dead-Letter Replay</h3>
+        <p>Inspect failed payloads, patch malformed headers, and replay batches directly from the incident drawer.</p>
+      </div>
+      <div class="feature-card">
+        <h3>SLO Burn Alerts</h3>
+        <p>Trigger escalation policies only when sustained error-budget burn threatens monthly customer commitments.</p>
+      </div>
+    </div>
+
+    <section class="faq-section">
+      <h2>Frequently Asked Questions</h2>
+      <details open>
+        <summary>How does PulseFlow avoid adding latency to production workers?</summary>
+        <p>Spans are buffered asynchronously in a bounded ring buffer and flushed over pooled HTTP/2 batches every 2 seconds, keeping per-job overhead under 0.3 milliseconds.</p>
+      </details>
+      <details>
+        <summary>Can we restrict telemetry storage to European data centers?</summary>
+        <p>Yes. All Enterprise workspaces support dedicated Frankfurt ingestion and storage endpoints with zero cross-region replication.</p>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

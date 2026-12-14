@@ -18,6 +18,7 @@ import {
   SLIDE_WIDTH,
   safeHref, type InteractiveFields,
   clampComponent,
+  deckHasUnmeasuredLayout,
   emptyDeck,
   emptySlide,
   syncArrowBounds,
@@ -274,7 +275,7 @@ function isInlineFormattingElement(child: Element): boolean {
   if (isInsideClosedDetails(child)) return false;
   const tag = child.tagName.toUpperCase();
   if (tag === "BR" || tag === "WBR") return true;
-  if (!INLINE_FORMATTING_TAGS.has(tag) || child.matches("[role=tab],[data-tab],[role=button],[data-toggle],[data-href],[data-copy],[onclick]") || inertHandlers.has(child)) return false;
+  if (!INLINE_FORMATTING_TAGS.has(tag) || child.matches("[role=tab],[data-tab],[data-tab-target],[role=button],[data-toggle],[data-href],[data-copy],[onclick]") || inertHandlers.has(child)) return false;
   if (child.getAttribute("data-slot") || child.getAttribute("data-component")) return false;
   const style = computedStyleOf(child);
   const disp = style.display;
@@ -1182,7 +1183,7 @@ function inspectActions(root: Element) {
     if (
       !inertHandlers.has(el) &&
       !el.matches(
-        "a[href],button,summary,[role=button],[role=tab],[data-tab]," +
+        "a[href],button,summary,[role=button],[role=tab],[data-tab],[data-tab-target]," +
           "[data-copy],[data-clipboard-text],[data-href],[data-toggle],[aria-controls],[aria-expanded],[data-target],[onclick],input",
       )
     )
@@ -4331,10 +4332,10 @@ export function prepareDeckFonts(deck: Deck): void {
  * calls this for whatever deck it shows; the import calls it so measuring
  * and rendering use the same fonts.
  */
-export function ensureFontStyles(fontCss: string | undefined) {
+export function ensureFontStyles(fontCss: string | undefined, customFontUrls: string[] = []) {
   const css = normalizeFontCssOrder(fontCss ?? "") ?? "";
-  if (css) {
-    for (const url of extractImportUrls(css)) {
+  if (css || customFontUrls.length) {
+    for (const url of [...extractImportUrls(css), ...customFontUrls]) {
       if (!url || !isAllowedFontUrl(url)) continue;
       const existing = [...document.head.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"]')].some(
         (link) => link.getAttribute("href") === url || link.href === url,
@@ -4382,9 +4383,5 @@ export async function flattenHtmlDocument(html: string): Promise<Deck> {
 }
 
 export function needsFlatten(deck: Deck): boolean {
-  return Boolean(deck.rawHtml) ||
-    deck.slides.some(
-      (slide) =>
-        slide.components.length === 1 && slide.components[0]?.type === "html",
-    );
+  return deckHasUnmeasuredLayout(deck);
 }

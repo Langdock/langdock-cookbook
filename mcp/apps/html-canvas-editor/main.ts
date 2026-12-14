@@ -1,7 +1,9 @@
+import { closeBlockCompiler } from "./src/block-compiler.ts";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import cors from "cors";
 import express from "express";
 import type { Request, Response } from "express";
+import type { Server } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,11 +11,43 @@ import { fileURLToPath } from "node:url";
 import { deckToHtml, fileSlug } from "./src/html.ts";
 import { PDF_MIME, closePdfBrowser, deckToPdf, htmlToPdf } from "./src/pdf.ts";
 import { PPTX_MIME, deckToPptx } from "./src/pptx.ts";
-import { deckStore, isValidDeckId } from "./src/store.ts";
+import { RevisionConflictError, RevisionRequiredError, deckStore, isValidDeckId } from "./src/store.ts";
 import { createServer, readCanvasHtml } from "./server.ts";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT ?? 8788);
+const activeSseClosers = new Set<() => void>();
+
+/** Close all open SSE responses immediately so HTTP server shutdown never hangs. */
+export function closeActiveSseStreams(): number {
+  const closers = [...activeSseClosers];
+  for (const close of closers) {
+    try {
+      close();
+    } catch {
+      // ignore stream errors during shutdown
+    }
+  }
+  return closers.length;
+}
+
+function parseExpectedRevision(req: Request): number | undefined {
+  const rawBody = (req.body as { expectedRevision?: unknown } | undefined)?.expectedRevision;
+  if (typeof rawBody === "number" && Number.isInteger(rawBody) && rawBody >= 0) {
+    return rawBody;
+  }
+  if (typeof rawBody === "string" && /^\d+$/.test(rawBody.trim())) {
+    return Number(rawBody.trim());
+  }
+  const ifMatch = req.headers["if-match"];
+  if (typeof ifMatch === "string") {
+    const cleaned = ifMatch.trim().replace(/^W\//i, "").replace(/^"+|"+$/g, "").trim();
+    if (/^\d+$/.test(cleaned)) {
+      return Number(cleaned);
+    }
+  }
+  return undefined;
+}
 
 async function sendCanvas(req: Request, res: Response) {
   try {
@@ -63,7 +97,7 @@ export function createApp() {
     cors({
       origin: "*",
       methods: ["GET", "POST", "PUT", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization", "Accept"],
+      allowedHeaders: ["Content-Type", "Authorization", "Accept", "If-Match", "X-Client-Id"],
     }),
   );
   // Decks carry their images and fonts inline.
@@ -137,8 +171,9 @@ export function createApp() {
       });
     }
 
-    const unsubscribe = deckStore.subscribe(id, (deck) => {
+    const unsubscribe = deckStore.subscribe(id, (deck, change) => {
       writeEvent({
+        clientId: change.clientId,
         deckId: deck.id,
         revision: deck.revision ?? 1,
         updatedAt: deck.updatedAt,
@@ -163,7 +198,17 @@ export function createApp() {
       closed = true;
       clearInterval(heartbeat);
       unsubscribe();
+      activeSseClosers.delete(forceClose);
     };
+    const forceClose = () => {
+      cleanup();
+      try {
+        if (!res.writableEnded) res.end();
+      } catch {
+        // already ended
+      }
+    };
+    activeSseClosers.add(forceClose);
 
     req.on("close", cleanup);
     res.on("close", cleanup);
@@ -172,7 +217,7 @@ export function createApp() {
   app.options("/api/decks/:id", (_req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, PUT, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept, If-Match, X-Client-Id");
     res.status(204).end();
   });
 
@@ -221,8 +266,34 @@ export function createApp() {
       return;
     }
     try {
-      res.json(deckStore.save({ ...req.body, id }, "user"));
+      const expectedRevision = parseExpectedRevision(req);
+      const body = req.body && typeof req.body === "object" ? { ...req.body } : {};
+      delete (body as { expectedRevision?: unknown }).expectedRevision;
+      const headerClient = req.headers["x-client-id"];
+      const bodyClient = (body as { clientId?: unknown }).clientId;
+      delete (body as { clientId?: unknown }).clientId;
+      const rawClient = typeof headerClient === "string" ? headerClient : bodyClient;
+      const clientId = typeof rawClient === "string" && /^[\w-]{6,64}$/.test(rawClient) ? rawClient : undefined;
+      res.json(
+        deckStore.save(id, { ...body, id }, { source: "user", expectedRevision, clientId, requireRevision: true }),
+      );
     } catch (error) {
+      if (error instanceof RevisionRequiredError) {
+        res.status(400).json({
+          error: "revision_required",
+          message: "Reload the latest version before saving.",
+          currentRevision: error.currentRevision,
+        });
+        return;
+      }
+      if (error instanceof RevisionConflictError) {
+        res.status(409).json({
+          error: "revision_conflict",
+          currentRevision: error.currentRevision,
+          deck: error.deck,
+        });
+        return;
+      }
       res.status(400).json({ error: error instanceof Error ? error.message : "Invalid deck" });
     }
   });
@@ -323,6 +394,55 @@ export function createApp() {
   return app;
 }
 
+/**
+ * Clean bounded shutdown: stops accepting new HTTP connections, terminates active
+ * SSE streams immediately so `server.close()` does not hang, and closes browser
+ * workers within a bounded timeout.
+ */
+export async function gracefulShutdown(
+  server: Server,
+  options?: {
+    timeoutMs?: number;
+    closeBrowsers?: () => Promise<unknown>;
+  },
+): Promise<{ timedOut: boolean; closedSseStreams: number }> {
+  const timeoutMs = options?.timeoutMs ?? 5_000;
+  const closeBrowsers =
+    options?.closeBrowsers ?? (() => Promise.allSettled([closePdfBrowser(), closeBlockCompiler()]));
+
+  const closedSseStreams = closeActiveSseStreams();
+  const serverClosed = new Promise<void>((resolve) => {
+    try {
+      server.close(() => resolve());
+      server.closeIdleConnections?.();
+    } catch {
+      resolve();
+    }
+  });
+
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      server.closeAllConnections?.();
+      resolve();
+    }, timeoutMs);
+    timer.unref?.();
+  });
+
+  try {
+    await Promise.race([
+      Promise.allSettled([serverClosed, Promise.resolve().then(() => closeBrowsers())]).then(() => undefined),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  return { timedOut, closedSseStreams };
+}
+
 async function start() {
   const canvasHtml = path.join(rootDir, "dist", "mcp-app.html");
   if (!fs.existsSync(canvasHtml)) {
@@ -336,10 +456,13 @@ async function start() {
     console.log(`MCP:    http://localhost:${port}/mcp`);
   });
 
+  let shuttingDown = false;
   const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`Received ${signal}, shutting down…`);
-    void closePdfBrowser().finally(() => {
-      server.close(() => process.exit(0));
+    void gracefulShutdown(server, { timeoutMs: 5_000 }).finally(() => {
+      process.exit(0);
     });
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));

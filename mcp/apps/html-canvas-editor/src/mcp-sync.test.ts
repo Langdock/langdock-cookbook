@@ -62,6 +62,9 @@ test("bidirectional MCP workflow: open_slide_canvas -> user edit -> read_canvas 
     try {
       // 2. User edits text and moves an element directly in the visual canvas
       const current = structuredClone(deckStore.get(deckId)!);
+      // Simulate the visual editor saving measured layers rather than the raw import.
+      delete current.rawHtml;
+      current.layoutState = "ready";
       const headline = current.slides[0]!.components.find((c) => c.type === "text");
       assert.ok(headline);
       headline.text = "Revenue grew 42% YoY (User Edited)";
@@ -100,6 +103,7 @@ test("bidirectional MCP workflow: open_slide_canvas -> user edit -> read_canvas 
         name: "update_canvas",
         arguments: {
           deckId,
+          expectedRevision: readStructured.revision,
           html: modifiedHtml,
           title: "Q4 Final Report",
         },
@@ -149,6 +153,7 @@ test("open_slide_canvas with existing deckId and new html updates in place inste
       name: "open_slide_canvas",
       arguments: {
         deckId,
+        expectedRevision: 1,
         title: "Second Version",
         html: "<section class=\"slide\"><h1>Updated Slide One</h1></section>",
       },
@@ -167,13 +172,14 @@ test("open_slide_canvas with existing deckId and new html updates in place inste
     const texts = secondStructured.deck.slides[0]!.components.map((c) => c.text).join(" ");
     assert.match(texts, /Updated Slide One/);
 
-    // Also test read_canvas with omitted deckId (defaults to latest)
+    // read_canvas never falls back to another (possibly another user's) latest canvas
     const latestRead = await client.callTool({
       name: "read_canvas",
       arguments: {},
     });
-    assert.ok(!latestRead.isError);
-    assert.equal((latestRead.structuredContent as { deckId: string }).deckId, deckId);
+    assert.equal(latestRead.isError, true);
+    assert.equal((latestRead.structuredContent as { code: string }).code, "missing_deck_id");
+    assert.doesNotMatch(JSON.stringify(latestRead), new RegExp(deckId));
   });
 });
 
@@ -201,6 +207,8 @@ test("deckStore and MCP tools reject path-traversal deckIds and format arrow lay
     });
     const deckId = (opened.structuredContent as { deckId: string }).deckId;
     const current = structuredClone(deckStore.get(deckId)!);
+    delete current.rawHtml;
+    current.layoutState = "ready";
     current.slides[0]!.components.push({
       id: "arrow-1",
       type: "arrow",
@@ -225,7 +233,7 @@ test("deckStore and MCP tools reject path-traversal deckIds and format arrow lay
     });
     assert.ok(!readRes.isError);
     const summary = (readRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
-    assert.match(summary, /\[arrow\] id=arrow-1 name="Flow Arrow" @[0-9(),x ]+: arrow\(120,204 -> 380,204, style=curved, label="gRPC"\)/);
+    assert.match(summary, /\[arrow\] id=arrow-1 name="Flow Arrow" x=100 y=180 w=300 h=48 role=arrow: arrow\(120,204 -> 380,204, style=curved, label="gRPC"\)/);
   });
 });
 
@@ -249,6 +257,7 @@ test("open_slide_canvas and update_canvas auto-detect mode when omitted and resp
       name: "update_canvas",
       arguments: {
         deckId: autoSlideData.deckId,
+        expectedRevision: autoSlideData.deck.revision,
         canvasMode: "free",
       },
     });
@@ -281,7 +290,7 @@ test("open_slide_canvas and update_canvas auto-detect mode when omitted and resp
 });
 
 
-test("open_slide_canvas and read_canvas preserve <style>, :root vars, position:absolute, grid cards, and emit anti-loop guidance", async () => {
+test("open_slide_canvas and read_canvas preserve <style>, :root vars, position:absolute, grid cards, and emit anti-loop guidance without exposing provisional IDs", async () => {
   await withMcpClient(async (client) => {
     const styledHtml = `
       <!DOCTYPE html>
@@ -336,9 +345,8 @@ test("open_slide_canvas and read_canvas preserve <style>, :root vars, position:a
     });
     assert.ok(!readRes.isError);
     const readText = (readRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
-    assert.match(readText, /nextAction: Pass deckId="/);
-    assert.match(readText, /\[container\].*bg=#1e293b/);
-    assert.match(readText, /"Live Sync"/);
+    assert.match(readText, /nextAction: .*wait for live context layoutState: "ready"/);
+    assert.doesNotMatch(readText, /\[container\]|"Live Sync"/);
   });
 });
 
@@ -413,7 +421,7 @@ test("deterministic PDF input rejection across open_slide_canvas, update_canvas,
   });
 });
 
-test("export_slides_pdf supports deckId, direct html without creating a deck, attached html file, and latest fallback", async () => {
+test("export_slides_pdf supports deckId, direct html without creating a deck, attached html file, and never falls back to latest", async () => {
   await withMcpClient(async (client) => {
     const opened = await client.callTool({
       name: "open_slide_canvas",
@@ -473,13 +481,13 @@ test("export_slides_pdf supports deckId, direct html without creating a deck, at
     assert.equal(link3?.name, "product-sheet.pdf");
     assert.equal(link3?.mimeType, "application/pdf");
 
-    // 4. Fallback to latest deck when omitted
+    // 4. No implicit latest-deck fallback when deckId is omitted
     const fallback = await client.callTool({
       name: "export_slides_pdf",
       arguments: {},
     });
-    assert.ok(!fallback.isError);
-    const link4 = (fallback.content as Array<{ type: string; uri?: string }>).find((c) => c.type === "resource_link");
-    assert.equal(link4?.uri, `file:///slides/${deckId}.pdf`);
+    assert.equal(fallback.isError, true);
+    assert.equal((fallback.structuredContent as { code: string }).code, "missing_deck_id");
+    assert.ok(!(fallback.content as Array<{ type: string }>).some((c) => c.type === "resource_link"));
   });
 });

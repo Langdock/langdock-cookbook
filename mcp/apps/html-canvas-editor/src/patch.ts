@@ -3,9 +3,15 @@ import { analyzeTableMembers, reconcileInlineHtmlStyle } from "./editor-helpers.
 import { ensureDeckFontImports, normalizeFontCssOrder } from "./fonts.ts";
 import { changePanel, decodeHtmlEntities, htmlToDeck, stripInlineTags } from "./html.ts";
 import {
-  ANIMATION_EFFECTS, arrowGeometry, defaultComponent, emptySlide, linkFields, safeHref, slideSize, syncArrowBounds, uid,
-  type Deck, type Slide, type SlideComponent,
+  ANIMATION_EFFECTS, arrowGeometry, buttonPreset, defaultComponent, emptySlide, linkFields, safeHref, slideSize, syncArrowBounds, uid,
+  type CompiledHtmlBlock, type Deck, type Slide, type SlideComponent,
 } from "./types.ts";
+
+import {
+  bounds, describeLayer, detectOverlaps, hiddenByInteraction, move, normalizeBlockOrigin, overlapArea,
+  peerSets, resolvePlacement, resolveSelector, shiftRegion, TargetError, textQualityWarnings,
+  type Bounds, type OverlapWarning, type PlaceSpec, type PlacementReport, type ShiftSpec,
+} from "./patch-layout.ts";
 
 const id = z.string().min(1);
 const ids = z.array(id).min(1);
@@ -79,23 +85,80 @@ const props = {
   flow: z.strictObject({ top: num, height: num.nonnegative(), frameIds: z.array(id).optional() }).nullish(),
   table: matrix.optional(),
 };
-const set = z.strictObject(props).optional().describe("Properties to change. null clears optional fields; text replaces inline formatting. Use boxShadow and arrowHeads.");
-const element = z.strictObject({ ...props, id: id.optional(), type: z.enum(["text", "container", "box", "image", "arrow", "table", "input", "html"]) });
+const dimensions = { w: size.optional(), h: size.optional(), width: size.optional(), height: size.optional() };
+const set = z.strictObject({ ...props, ...dimensions }).optional().describe("Properties to change. null clears optional fields. Use preserveFormatting or replaceText to retain inline styles.");
+const rectangle = z.strictObject({ x: num, y: num, width: size, height: size });
+const selector = z.strictObject({ text: id.optional(), exactText: id.optional(), kind: id.optional(), role: id.optional(),
+  groupId, region: rectangle.optional(), ...page }).optional();
+const place = z.strictObject({ relativeTo: z.union([id, ids]),
+  position: z.enum(["right_of", "left_of", "below", "above", "inside_top", "inside_bottom", "replace"]),
+  align: z.enum(["start", "center", "end"]).optional(), gap: num.nonnegative().optional(),
+  avoidOverlap: z.boolean().optional(), autoShiftBelow: z.boolean().optional(),
+  replaceTarget: z.boolean().optional().describe("With position 'replace': remove the anchor once the new layer is in its place"),
+}).optional();
+const reflowMode = z.enum(["auto", "full_width", "column"]).optional()
+  .describe("How layers below an insertion make room: full_width shifts everything below across the page, column only the inserted block's columns, auto picks full_width for blocks at least 55% of the page width");
+const xRange = z.tuple([num, num]).optional();
+const position = { x: num.optional(), y: num.optional(), place };
+const motion = { ...position, dx: num.optional(), dy: num.optional(), includeGroup: z.boolean().optional() };
+const substitution = { find: id, replace: str, caseSensitive: z.boolean().optional() };
+const style = z.strictObject({
+  fontSize: props.fontSize, fontWeight: props.fontWeight, fontFamily: opt, fontStyle: props.fontStyle, color: opt,
+  fill: opt, textColor: opt, background: opt, textAlign: props.textAlign, verticalAlign: props.verticalAlign,
+  lineHeight: props.lineHeight, letterSpacing: props.letterSpacing, textDecoration: opt, whiteSpace: props.whiteSpace,
+  border: opt, borderWidth: props.borderWidth, borderStyle: props.borderStyle, borderColor: opt,
+  borderRadius: props.borderRadius, borderRadiusCss: opt, padding: props.padding, paddingTop: props.paddingTop,
+  paddingLeft: props.paddingLeft, paddingBottom: props.paddingBottom, paddingRight: props.paddingRight,
+  boxShadow: opt, opacity: props.opacity,
+}).optional();
+const actionSchema = z.union([interaction, href]).nullish();
+const aliases = { ...dimensions, text: opt, html: opt, style, action: actionSchema };
+const kind = z.enum(["text", "container", "box", "image", "arrow", "table", "input", "html", "button"]);
+const addProps = { ...props, ...aliases, id: id.optional(), kind: kind.optional(), matchStyleFrom: id.optional(), place, reflowMode };
+const element = z.strictObject({ ...addProps, type: kind.optional() });
+// Even precompiled layers go through the normal writable-field and URL checks.
+const compiledLayer = z.object({ ...props, id, name: str, type: z.enum(["text", "container", "image", "arrow", "input", "html"]),
+  x: num, y: num, width: size, height: size, opacity: props.opacity.unwrap(), table: z.never().optional(),
+}).refine(c => !Object.values(c).includes(null), "Omit unset compiled properties");
+const compiledBlock = z.strictObject({ components: z.array(compiledLayer).min(1), width: size, height: size,
+  fontUrls: z.array(z.url({ protocol: /^https?$/ })).optional(), compiler: z.enum(["chromium", "fallback"]),
+  warnings: z.array(str).optional(),
+}) as z.ZodType<CompiledHtmlBlock, CompiledHtmlBlock>;
 const operation = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("update_element"), ...page, id, set, delta }),
+  z.strictObject({ op: z.literal("update_element"), ...page, id: id.optional(), selector, set, delta, ...motion, ...aliases,
+    replaceText: z.strictObject(substitution).optional(), preserveFormatting: z.boolean().optional() }),
+  z.strictObject({ op: z.literal("move_element"), ...page, id: id.optional(), selector, groupId, ...motion }),
+  z.strictObject({ op: z.literal("align_elements"), ...page, ids: ids.optional(), groupId,
+    alignment: z.enum(["left", "center", "right", "top", "middle", "bottom"]) }),
+  z.strictObject({ op: z.literal("distribute_elements"), ...page, ids, axis: z.enum(["horizontal", "vertical"]), gap: num.optional() }),
   z.strictObject({ op: z.literal("bulk_update"), ...page, where: whereSchema, set, delta }),
-  z.strictObject({ op: z.literal("find_replace"), ...page, find: id, replace: str, caseSensitive: z.boolean().optional(), regex: z.boolean().optional(), wholeWord: z.boolean().optional() }),
-  z.strictObject({ op: z.literal("add_element"), ...page, element, index: index.optional() }),
+  z.strictObject({ op: z.literal("find_replace"), ...page, ...substitution, regex: z.boolean().optional(), wholeWord: z.boolean().optional(),
+    componentIds: ids.optional(), groupId, region: rectangle.optional(), visibleOnly: z.boolean().optional(),
+    expectedMatches: index.optional(), maxMatches: index.optional(), all: z.boolean().optional().describe("Allow multiple matching components"),
+    preserveFormatting: z.boolean().optional() }),
+  z.strictObject({ op: z.literal("add_element"), ...page, ...addProps, element: element.optional(), index: index.optional() }),
   z.strictObject({
-    op: z.literal("insert_html_block"), ...page, html: str.min(1), x: num, y: num, width: size, height: size.optional(),
-    shiftBelow: z.boolean().optional(), gap: z.number().nonnegative().optional(), groupId,
+    op: z.literal("insert_html_block"), ...page, html: str.min(1).optional(), compiledBlock: compiledBlock.optional(),
+    ...position, width: size.optional(), maxWidth: size.optional(), height: size.optional(), xRange, autoShiftBelow: z.boolean().optional(),
+    shiftBelow: z.boolean().optional(), gap: z.number().nonnegative().optional(), groupId, reflowMode,
+  }),
+  z.strictObject({
+    op: z.literal("insert_section"), ...page, html: str.min(1).optional(), compiledBlock: compiledBlock.optional(),
+    y: num.optional(), below: id.optional().describe("Section, group or layer id to insert after"),
+    above: id.optional().describe("Section, group or layer id to insert before"), gap: z.number().nonnegative().optional(),
+    width: size.optional(), height: size.optional(), groupId,
+  }),
+  z.strictObject({
+    op: z.literal("replace_section"), ...page, html: str.min(1).optional(), compiledBlock: compiledBlock.optional(),
+    yStart: num.optional(), yEnd: num.optional(), groupId, componentIds: ids.optional(),
+    width: size.optional(), height: size.optional(), newGroupId: id.optional(),
   }),
   z.strictObject({ op: z.literal("delete_elements"), ...page, ids: ids.optional(), groupId, region }),
   z.strictObject({ op: z.literal("duplicate_elements"), ...page, ids, set, dx: num.optional(), dy: num.optional(), targetSlideIndex: index.optional() }),
   z.strictObject({ op: z.literal("reorder_elements"), ...page, ids, action: z.enum(["bring_forward", "send_backward", "bring_to_front", "send_to_back", "move_to"]), index: index.optional() }),
   z.strictObject({ op: z.literal("group_elements"), ...page, ids, groupId }),
   z.strictObject({ op: z.literal("ungroup_elements"), ...page, ids: ids.optional(), groupId }),
-  z.strictObject({ op: z.literal("shift_region"), ...page, fromY: num, toY: num.optional(), dx: num.optional(), dy: num, excludeIds: ids.optional(), adjustPageHeight: z.boolean().optional() }),
+  z.strictObject({ op: z.literal("shift_region"), ...page, xRange, fromY: num, toY: num.optional(), dx: num.optional(), dy: num, excludeIds: ids.optional(), adjustPageHeight: z.boolean().optional() }),
   z.strictObject({
     op: z.literal("update_table"), ...page, id: id.describe("Table group ID or member layer ID"),
     action: z.enum(["set_cell", "set_cells", "add_row", "remove_row", "add_col", "remove_col"]),
@@ -113,6 +176,40 @@ export const patchOpsSchema = z.array(operation).min(1).max(100);
 export type PatchOp = z.infer<typeof operation>;
 type Op<T extends PatchOp["op"]> = Extract<PatchOp, { op: T }>;
 type Changes = z.infer<typeof set>;
+export type Replacement = { id: string; before: string; after: string; x: number; y: number };
+export interface PlacementTelemetry { id: string; requested: string; actual: string; fallback: boolean; reason?: string }
+export interface PatchResult {
+  deck: Deck;
+  results: PatchSummary[];
+  /** Newly created and directly targeted layers first, incidental auto-shifted layers last. */
+  elements: Array<ReturnType<typeof describeLayer> & { slideIndex: number }>;
+  overlaps: OverlapWarning[];
+  matches: Replacement[];
+  replacements?: Replacement[];
+  /** Actionable, deterministic diagnostics: placement fallbacks, out-of-bounds, low contrast, overflow. */
+  warnings: string[];
+  /** One entry per `place`, showing whether the requested direction was honoured. */
+  placements?: PlacementTelemetry[];
+  /** True when the patch was evaluated on a clone only; the caller must not save `deck`. */
+  dryRun: boolean;
+  /** True when the patch changed nothing (e.g. find_replace with 0 matches). Do not save or bump the revision. */
+  noOp: boolean;
+  /** Revision of the deck the patch was applied to; never changed by this function. */
+  revision?: number;
+  /** Layer ids created or updated by any op (not only text replacements). */
+  editedLayerIds: string[];
+  deletedLayerIds: string[];
+  /** editedLayerIds + deletedLayerIds. */
+  affectedCount: number;
+  /** Every layer that was created, targeted, deleted-from-view or moved, before `elements` was capped. */
+  totalAffectedElements: number;
+  /** True only when `elements` omits some affected layers. */
+  truncated: boolean;
+}
+export interface ApplyPatchOptions {
+  /** Run the full patch, layout and diagnostics on a clone and flag the result as a preview. */
+  dryRun?: boolean;
+}
 type Filter = z.infer<typeof whereSchema>;
 // Metadata from richer clients is retained even when the current editor doesn't render it.
 export type Layer = SlideComponent & { richHtml?: string };
@@ -120,6 +217,12 @@ export type PatchSummary = {
   op: PatchOp["op"]; created?: string[]; updated?: string[]; deleted?: string[];
   matches?: number; groupId?: string; blockHeight?: number;
 };
+
+// Per-transaction scratch space. applyCanvasPatch is synchronous, so a module slot is safe.
+interface Context { warnings: string[]; placements: PlacementTelemetry[]; incidental: Set<string>; measured: Set<string>; deleted: string[] }
+let context: Context | undefined;
+const scratch = (): Context => context ??= { warnings: [], placements: [], incidental: new Set(), measured: new Set(), deleted: [] };
+const takeDeleted = () => { const list = scratch().deleted; scratch().deleted = []; return list; };
 
 export function matchesLayer(c: Layer, f: Filter): boolean {
   if (f.ids && !f.ids.includes(c.id)) return false;
@@ -155,7 +258,7 @@ function requireIds(layers: SlideComponent[], requested?: string[]) {
   if (!requested) return;
   const available = new Set(layers.map(c => c.id));
   for (const key of requested) {
-    check(available.has(key), `Unknown or repeated layer id '${key}'. Check slideIndex and read_canvas first.`);
+    if (!available.has(key)) throw new TargetError(`Unknown or repeated layer id '${key}'. Check slideIndex.`, [], key);
     available.delete(key);
   }
 }
@@ -171,21 +274,21 @@ function withoutScripts(html: string, inspectActions = false): string {
       (attr, _, d, s, u) => safeHref(decodeHtmlEntities(d ?? s ?? u)) ? attr : "");
   });
 }
-function move(c: SlideComponent, dx: number, dy: number) {
-  c.x += dx;
-  c.y += dy;
-  if (c.flow) c.flow.top += dy;
-  if (c.type === "arrow") {
-    if (c.x1 != null) c.x1 += dx;
-    if (c.x2 != null) c.x2 += dx;
-    if (c.y1 != null) c.y1 += dy;
-    if (c.y2 != null) c.y2 += dy;
-  }
-  check(Number.isFinite(c.x) && Number.isFinite(c.y), "Position out of range");
+function dimensionsOf<T extends { w?: number; h?: number; width?: number; height?: number }>(input: T) {
+  const { w, h, ...rest } = input;
+  if (w !== undefined) rest.width ??= w;
+  if (h !== undefined) rest.height ??= h;
+  return rest;
+}
+function styles(input: z.infer<typeof style>, action: z.infer<typeof actionSchema>) {
+  const { fill, textColor, ...result } = input ?? {};
+  if (fill !== undefined) result.background = fill;
+  if (textColor !== undefined) result.color = textColor;
+  return { ...result, ...(typeof action === "string" ? { href: action } : action !== undefined ? { interaction: action } : {}) };
 }
 
 function edit(c: Layer, changes: Changes, d: z.infer<typeof delta> = {}) {
-  const { table, ...p } = structuredClone(changes ?? {});
+  const { table, ...p } = dimensionsOf(structuredClone(changes ?? {}));
   // A layer has one click action. Keep both representations in sync when a
   // client sets just href, just interaction, or clears either side of a link.
   const a = p.interaction;
@@ -254,50 +357,121 @@ function edit(c: Layer, changes: Changes, d: z.infer<typeof delta> = {}) {
   move(c, d.dx ?? 0, d.dy ?? 0);
 }
 
-function replaceText(layers: Layer[], op: Op<"find_replace">) {
+// Tags may contain quoted `>` characters. Keep markup, comments and style blocks
+// byte-for-byte intact and escape only edited text runs.
+const tokens = /<!--[\s\S]*?-->|<(?:script|style)\b[\s\S]*?<\/(?:script|style)\s*>|<(?:[^"'<>]|"[^"]*"|'[^']*')*>|[^<]+/gi;
+const escapeText = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+function visibleText(markup: string) {
+  return markup.replace(tokens, t => /^<br\b/i.test(t) ? "\n" : t.startsWith("<") ? "" : decodeHtmlEntities(t));
+}
+
+/** Map unchanged prefix/suffix back to the same runs. For a full rewrite,
+ * preserve line breaks and divide the edited part at nearby word boundaries. */
+function rewriteMarkup(markup: string, replacement: string) {
+  const old = visibleText(markup);
+  const value = replacement.replace(/\r\n/g, "\n");
+  let start = 0, tail = 0;
+  while (start < old.length && old[start] === value[start]) start++;
+  while (tail < Math.min(old.length, value.length) - start && old.at(-tail - 1) === value.at(-tail - 1)) tail++;
+  let offset = 0, cursor = 0;
+  return markup.replace(tokens, token => {
+    if (/^<br\b/i.test(token)) {
+      offset++;
+      if (/\s/.test(value[cursor] ?? "")) cursor++;
+      return token;
+    }
+    if (token.startsWith("<")) return token;
+    const part = decodeHtmlEntities(token);
+    offset += part.length;
+    let end = offset;
+    if (offset >= old.length - tail) end += value.length - old.length;
+    else if (offset > start) {
+      const ratio = (offset - start) / (old.length - tail - start);
+      end = start + Math.round(ratio * (value.length - tail - start));
+      const breakAt = value.indexOf("\n", cursor);
+      if (old[offset] === "\n" && breakAt >= 0) end = breakAt;
+      else if (old[offset] === "\n" || /\s/.test(old[offset - 1])) {
+        const prev = value.lastIndexOf(" ", end), next = value.indexOf(" ", end);
+        if (prev <= cursor && next === -1) end = value.length - tail;
+        else end = prev > cursor && (next < 0 || end - prev <= next - end) ? prev : next;
+        if (old[offset] !== "\n" && value[end] === " ") end++;
+      }
+    }
+    end = Math.max(cursor, end);
+    const text = value.slice(cursor, end);
+    cursor = end;
+    return text === part ? token : escapeText(text);
+  });
+}
+
+const isBreak = (t: string) => /^<br\b/i.test(t);
+/** Like rewriteMarkup, but the visible text of the result ALWAYS equals the requested text. When the
+ * replacement has fewer lines or runs than the original, the first run of each line keeps its formatting
+ * and obsolete runs and <br> tags are dropped; extra lines are appended as <br>-separated text. */
+function exactRewrite(markup: string, replacement: string) {
+  const value = replacement.replace(/\r\n/g, "\n");
+  const attempt = rewriteMarkup(markup, value);
+  const lines = value.split("\n");
+  const breaks = (html: string) => (html.match(tokens) ?? []).filter(isBreak).length;
+  if (visibleText(attempt) === value && breaks(attempt) === (value.includes("\n") ? lines.length - 1 : breaks(attempt))) return attempt;
+  const parts = markup.match(tokens) ?? [];
+  const segments = parts.filter(isBreak).length + 1;
+  let segment = 0, filled = -1;
+  const out = parts.map(token => {
+    if (isBreak(token)) return segment++ < lines.length - 1 ? token : "";
+    if (token.startsWith("<") || !/\S/.test(decodeHtmlEntities(token)) || filled === segment) return token.startsWith("<") ? token : "";
+    filled = segment;
+    const mine = segment === segments - 1 ? lines.slice(segment) : lines.slice(segment, segment + 1);
+    return mine.length ? mine.map(escapeText).join("<br>") : "";
+  }).join("");
+  return visibleText(out) === value ? out : lines.map(escapeText).join("<br>");
+}
+
+function replaceText(layers: Layer[], op: Op<"find_replace">, replacements: Replacement[]) {
+  requireIds(layers, op.componentIds);
   const pattern = op.regex ? op.find : op.find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const word = "[\\p{L}\\p{N}_]";
   const re = new RegExp(op.wholeWord ? `(?<!${word})(?:${pattern})(?!${word})` : pattern, op.caseSensitive ? "gu" : "giu");
-  const updated: string[] = [];
+  const changes = [];
   let matches = 0;
   for (const c of layers) {
-    // Plain text and inline HTML are two representations of the same visible matches.
-    // Keep tags (including quoted '>' characters), comments and style blocks verbatim.
-    let hits = 0;
-    const replace = (text: string) => {
-      let count = 0;
-      for (const _ of text.matchAll(re)) count++;
-      hits += count;
-      if (!count) return text;
-      return op.regex ? text.replace(re, op.replace) : text.replace(re, () => op.replace);
-    };
+    if (op.visibleOnly !== false && hiddenByInteraction(c) || op.componentIds && !op.componentIds.includes(c.id)
+      || op.groupId && op.groupId !== c.groupId || op.region && !overlapArea(c, op.region)) continue;
     const markup = c.html ?? c.richHtml;
-    if (markup) {
-      const tokens = /<!--[\s\S]*?-->|<(?:script|style)\b[\s\S]*?<\/(?:script|style)\s*>|<(?:[^"'<>]|"[^"]*"|'[^']*')*>|[^<]+/gi;
-      const result = markup.replace(tokens, token => {
-        if (token.startsWith("<")) return token;
-        const before = decodeHtmlEntities(token);
-        const after = replace(before);
-        return before === after ? token : after.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-      });
-      if (hits) {
-        if (c.richHtml !== undefined) c.richHtml = result;
-        c.html = result;
-        if (c.type !== "html") {
-          const htmlHits = hits;
-          hits = 0;
-          const plain = replace(c.text ?? "");
-          c.text = hits === htmlHits ? plain : stripInlineTags(result);
-          hits = htmlHits;
-        }
-      }
-    } else if (c.text != null) c.text = replace(c.text);
-    if (hits) {
-      matches += hits;
-      updated.push(c.id);
-    }
+    if (!markup && c.text == null) continue;
+    const before = markup ? visibleText(markup) : c.text!;
+    const replace = (text: string) => op.regex ? text.replace(re, op.replace) : text.replace(re, () => op.replace);
+    let hits = 0;
+    for (const _ of before.matchAll(re)) hits++;
+    if (!hits) continue;
+    matches += hits;
+    const after = replace(before);
+    // Prefer independent node edits. If a match crosses inline tags, map the
+    // replacement onto the original runs rather than dropping their styles.
+    let html = markup?.replace(tokens, t => {
+      if (t.startsWith("<")) return t;
+      const original = decodeHtmlEntities(t), result = replace(original);
+      return original === result ? t : escapeText(result);
+    });
+    if (markup && html && visibleText(html) !== after) html = exactRewrite(markup, after);
+    changes.push({ c, before, after, html });
   }
-  return { matches, updated };
+  const ambiguous = !op.all && op.expectedMatches === undefined && op.maxMatches === undefined && changes.length > 1;
+  if (ambiguous || op.expectedMatches !== undefined && matches !== op.expectedMatches || op.maxMatches !== undefined && matches > op.maxMatches) {
+    throw new TargetError(`Found ${matches} matches across ${changes.length} layers. Narrow componentIds, groupId or region, check expectedMatches/maxMatches or pass all:true.`, changes.map(change => change.c), op.find, matches);
+  }
+  for (const { c, before, after, html } of changes) {
+    if (op.preserveFormatting === false && c.type === "text") edit(c, { text: after });
+    else {
+      if (html !== undefined) {
+        if (c.richHtml !== undefined) c.richHtml = html;
+        c.html = html;
+      }
+      if (c.type !== "html" || !html) c.text = html ? visibleText(html) : after;
+    }
+    replacements.push({ id: c.id, before, after: html && c.html ? visibleText(c.html) : after, x: c.x, y: c.y });
+  }
+  return { matches, updated: keys(changes.map(change => change.c)) };
 }
 
 function copies(layers: SlideComponent[], dx = 0, dy = 0) {
@@ -307,9 +481,9 @@ function copies(layers: SlideComponent[], dx = 0, dy = 0) {
   const actions = new Map<string, string>();
   const tabs = new Map<string, string>();
   for (const c of layers) {
-    if (c.groupId) groups.set(c.groupId, uid(c.groupId.startsWith("grp-table") ? "grp-table" : "grp"));
-    if (c.interactionId) actions.set(c.interactionId, uid("action"));
-    if (c.tabPanel) tabs.set(c.tabPanel.tabGroup, uid("tabs"));
+    if (c.groupId && !groups.has(c.groupId)) groups.set(c.groupId, uid(c.groupId.match(/^grp-(table|ctrl|disclosure|tabs?)\b/)?.[0] ?? "grp"));
+    if (c.interactionId && !actions.has(c.interactionId)) actions.set(c.interactionId, uid("action"));
+    if (c.tabPanel && !tabs.has(c.tabPanel.tabGroup)) tabs.set(c.tabPanel.tabGroup, uid("tabs"));
   }
   const remap = (key: string) => ids.get(key) ?? key;
   return layers.map(layer => {
@@ -353,6 +527,7 @@ function newTable(key: string, props: NonNullable<Changes>) {
 function tableInfo(slide: Slide, key: string) {
   const group = slide.components.find(c => c.id === key)?.groupId ?? key;
   const members = slide.components.filter(c => c.groupId === group);
+  if (!members.length) throw new TargetError(`Unknown table '${key}'; use its groupId or a cell id`, [], key);
   const cells = members.filter(c => c.type === "text" || c.type === "input");
   const info = analyzeTableMembers(cells);
   check(info && (group.startsWith("grp-table") || members.some(c => /^Table\b/.test(c.name))
@@ -429,37 +604,316 @@ function updateTable(slide: Slide, op: Op<"update_table">) {
   return { updated: keys([...changed, ...extras.filter(c => !deleted.includes(c))]), created: keys(created), deleted: keys(deleted) };
 }
 
-function shift(deck: Deck, slide: Slide, from: number, dy: number, dx = 0, to = Infinity, exclude: string[] = [], adjust = true) {
-  check(to >= from, "toY cannot precede fromY");
-  requireIds(slide.components, exclude);
-  const layers = slide.components.filter(c => c.y >= from && c.y <= to && !exclude.includes(c.id));
-  for (const c of layers) move(c, dx, dy);
-  if (adjust && deck.mode !== "slide") {
+function shift(deck: Deck, slide: Slide, op: ShiftSpec & { adjustPageHeight?: boolean }) {
+  requireIds(slide.components, op.excludeIds);
+  const updated = shiftRegion(slide, op);
+  if (op.adjustPageHeight !== false && deck.mode !== "slide") {
     const bottom = slide.components.reduce((max, c) => Math.max(max, c.y + c.height), 64);
-    slide.height = Math.max(bottom, slideSize(deck, slide).height + dy);
+    slide.height = Math.max(bottom, slideSize(deck, slide).height + op.dy);
   }
-  return keys(layers);
+  return updated;
 }
 
-function insertBlock(deck: Deck, slide: Slide, op: Op<"insert_html_block">) {
-  const html = withoutScripts(op.html, true).trim();
-  check(html, "Supply a nonempty script-free block");
-  // An absolute wrapper removes the document parser's default page margins and
-  // establishes a local containing block for percentages and positioned children.
-  const parsed = htmlToDeck(`<body style="width:${op.width}px"><div style="position:absolute;left:0;top:0;width:${op.width}px;${op.height ? `height:${op.height}px` : ""}">${html}</div></body>`);
-  check(parsed.slides.length === 1, "Insert one HTML fragment, not multiple slides");
-  const layers = copies(parsed.slides[0].components, op.x, op.y);
-  for (const c of layers) if (c.html) c.html = withoutScripts(c.html);
+type PlaceOptions = {
+  place?: PlaceSpec; x?: number; y?: number; shiftBelow?: boolean; autoShiftBelow?: boolean; gap?: number; xRange?: [number, number];
+  reflowMode?: "auto" | "full_width" | "column"; anchorIds?: string[]; ownerId?: string;
+};
+function placeLayers(deck: Deck, slide: Slide, items: SlideComponent[], origin: Bounds, spec: PlaceOptions) {
+  const { width, height } = origin;
+  const place = spec.place;
+  const auto = spec.autoShiftBelow ?? place?.autoShiftBelow;
+  const reflow = spec.shiftBelow || auto && (!place || ["below", "inside_top", "inside_bottom"].includes(place.position));
+  const existing = new Set(slide.components);
+  const excluded = keys(items.filter(c => existing.has(c)));
+  const size = slideSize(deck, slide);
+  const report = (r: PlacementReport) => {
+    const id = spec.ownerId ?? items[0]?.id ?? "?";
+    scratch().placements.push({ id, ...r });
+    if (r.fallback) scratch().warnings.push(`Placement fallback for ${id}: requested ${r.requested} but landed ${r.actual}. ${r.reason ?? ""}`.trim());
+  };
+  const { x, y } = place ? resolvePlacement({ ...slide, ...size }, { width, height },
+    { ...place, autoShiftBelow: reflow }, excluded, deck.mode === "slide" ? size.height : Infinity, report)
+    : { x: spec.x ?? origin.x, y: spec.y ?? origin.y };
+  const gap = spec.gap ?? place?.gap ?? (spec.shiftBelow ? 24 : 12);
+  const mode = spec.reflowMode ?? "auto";
+  const fullWidth = mode === "full_width" || mode === "auto" && width >= 0.55 * size.width;
+  const anchors = spec.anchorIds ?? (place ? (Array.isArray(place.relativeTo) ? place.relativeTo : [place.relativeTo]) : []);
+  const updated = reflow ? shift(deck, slide, { fromY: place?.position === "below" ? y - (place.gap ?? 12) : y,
+    dy: height + gap, xRange: fullWidth ? undefined : spec.xRange ?? [x, x + width], fullWidth, straddle: true, growFrames: true,
+    anchorIds: anchors, excludeIds: excluded }) : [];
+  for (const id of updated) scratch().incidental.add(id);
+  if (place?.position === "replace" && place.replaceTarget) {
+    const mine = new Set(items);
+    const refs = new Set(slide.components.filter(c => !mine.has(c) && anchors.some(key => c.id === key || c.groupId === key)));
+    for (const unit of peerSets(slide.components)) if (unit.some(c => refs.has(c))) unit.forEach(c => { if (!mine.has(c)) refs.add(c); });
+    slide.components = slide.components.filter(c => !refs.has(c));
+    scratch().deleted.push(...keys([...refs]));
+  }
+  for (const c of items) move(c, x - origin.x, y - origin.y);
+  if (deck.mode !== "slide" && y + height > size.height) slide.height = y + height;
+  if (place && ["right_of", "left_of", "below", "above"].includes(place.position)) {
+    surfaceCheck(slide, items, anchors, spec.ownerId ?? items[0]?.id ?? "?", place.position);
+  }
+  return updated;
+}
+
+const transparentPaint = /^(transparent|none|rgba\([^)]*,\s*0(\.0+)?\)|hsla\([^)]*,\s*0(\.0+)?\))$/i;
+/**
+ * A directional place can be geometrically honoured yet land on a different
+ * painted panel than its anchor (e.g. a button "right of" Start that ends up
+ * on the neighbouring card). Overlap detection ignores backgrounds, so report
+ * it explicitly instead of silently hiding a visual collision.
+ */
+function surfaceCheck(slide: Slide, items: SlideComponent[], anchors: string[], id: string, position: string) {
+  const mine = new Set(items);
+  const refs = slide.components.filter(c => !mine.has(c) && anchors.some(key => c.id === key || c.groupId === key));
+  const shown = items.filter(c => !hiddenByInteraction(c));
+  if (!refs.length || !shown.length) return;
+  const anchorBox = bounds(refs), box = bounds(shown);
+  const area = box.width * box.height;
+  const painted = slide.components.filter(c => !mine.has(c) && !refs.includes(c) && !hiddenByInteraction(c) && c.type === "container"
+    && ((c.background && !transparentPaint.test(c.background.trim())) || c.border || c.borderWidth || c.boxShadow));
+  for (const panel of painted) {
+    const under = overlapArea(panel, box);
+    if (!under || overlapArea(panel, anchorBox) > 0) continue;
+    const how = under >= area - 1 ? "landed on top of" : "straddles the edge of";
+    const reason = `${how} the "${panel.id}" panel (${Math.round(panel.x)},${Math.round(panel.y)} ${Math.round(panel.width)}×${Math.round(panel.height)}), which its anchor is not on`;
+    const entry = [...scratch().placements].reverse().find(p => p.id === id);
+    if (entry) entry.reason = reason;
+    scratch().warnings.push(`Placement surface for ${id}: ${position} was honoured but it ${reason}. Check it with snapshot_canvas, or choose another position, a smaller size or below with autoShiftBelow.`);
+    return;
+  }
+}
+
+function remapAnchors(slide: Slide, layers: SlideComponent[]) {
+  const names = (c: SlideComponent) => [...(c.anchorId ? [c.anchorId] : []), ...(c.anchorAliases ?? [])];
+  const taken = new Set(slide.components.flatMap(names));
+  const local = new Set(layers.flatMap(names));
+  const renamed = new Map<string, string>();
+  for (const name of local) if (taken.has(name)) {
+    let i = 2;
+    while (taken.has(`${name}-${i}`) || local.has(`${name}-${i}`)) i++;
+    renamed.set(name, `${name}-${i}`);
+    taken.add(`${name}-${i}`);
+  }
+  const remap = (name: string) => renamed.get(name) ?? name;
+  const link = (href: string) => href.startsWith("#") ? `#${remap(href.slice(1))}` : href;
+  for (const c of layers) {
+    if (c.anchorId) c.anchorId = remap(c.anchorId);
+    if (c.anchorAliases) c.anchorAliases = c.anchorAliases.map(remap);
+    if (c.href) c.href = link(c.href);
+    if (c.interaction?.kind === "scroll") c.interaction.targetAnchor = remap(c.interaction.targetAnchor);
+    if (c.interaction?.kind === "link") c.interaction.href = link(c.interaction.href);
+    if (c.html) c.html = c.html.replace(/(\bhref\s*=\s*["'])#([^"']+)(["'])/gi, (_, prefix, name, quote) => `${prefix}#${remap(name)}${quote}`);
+  }
+}
+
+type BlockSource = { html?: string; compiledBlock?: CompiledHtmlBlock; width?: number; maxWidth?: number; height?: number; groupId?: string };
+/** Parse (or take the precompiled) block and return its layers, local origin and size. Nothing is placed yet. */
+function buildBlock(deck: Deck, slide: Slide, op: BlockSource) {
+  const compiled = op.compiledBlock;
+  let parsed: Deck | undefined;
+  if (!compiled) {
+    const html = withoutScripts(op.html ?? "", true).trim();
+    check(html, "Supply a nonempty script-free block or compiledBlock");
+    const width = op.width ?? slideSize(deck, slide).width;
+    parsed = htmlToDeck(`<body style="width:${width}px"><div style="position:absolute;left:0;top:0;width:${width}px;${op.height ? `height:${op.height}px` : ""}">${html}</div></body>`);
+    check(parsed.slides.length === 1, "Insert one HTML fragment, not multiple slides");
+  }
+  const layers = copies(compiled?.components ?? parsed!.slides[0].components);
   check(layers.length, "Block has no visible content");
-  if (op.groupId) for (const c of layers) c.groupId = op.groupId;
-  const blockHeight = layers.filter(c => !c.hidden).reduce((max, c) => Math.max(max, c.y + c.height - op.y), op.height ?? 0);
-  const updated = op.shiftBelow ? shift(deck, slide, op.y, blockHeight + (op.gap ?? 24)) : [];
-  if (deck.mode !== "slide") slide.height = Math.max(slideSize(deck, slide).height, op.y + blockHeight);
-  slide.components.push(...layers);
-  if (parsed.fontCss && !deck.fontCss?.includes(parsed.fontCss)) {
+  for (const c of layers) {
+    if (c.html) c.html = withoutScripts(c.html);
+    if (op.groupId && !c.groupId) c.groupId = op.groupId;
+  }
+  remapAnchors(slide, layers);
+  // Browser output includes painted frames and hidden panels in its origin.
+  // Do not rebase it a second time against just the foreground text.
+  const box = compiled ? bounds(layers) : normalizeBlockOrigin(layers);
+  if (compiled) {
+    box.width = compiled.width;
+    box.height = compiled.height;
+  }
+  box.height = Math.max(box.height, op.height ?? 0);
+  box.width = Math.max(box.width, Math.min(op.width ?? 0, op.maxWidth ?? Infinity));
+  for (const c of layers) scratch().measured.add(c.id);
+  return { layers, box, parsed, compiled };
+}
+function commitBlock(deck: Deck, { parsed, compiled }: ReturnType<typeof buildBlock>) {
+  if (parsed?.fontCss && !deck.fontCss?.includes(parsed.fontCss)) {
     deck.fontCss = normalizeFontCssOrder([deck.fontCss, parsed.fontCss].filter(Boolean).join("\n"));
   }
-  return { created: keys(layers), updated, blockHeight };
+  if (compiled?.fontUrls?.length) deck.customFontUrls = [...new Set([...(deck.customFontUrls ?? []), ...compiled.fontUrls])];
+}
+
+function insertBlock(deck: Deck, slide: Slide, op: Omit<Op<"insert_html_block">, "op">, extra: Pick<PlaceOptions, "anchorIds"> = {}) {
+  const built = buildBlock(deck, slide, op);
+  const { layers, box } = built;
+  const updated = placeLayers(deck, slide, layers, box, { ...op, ...extra, ownerId: layers[0].id });
+  slide.components.push(...layers);
+  commitBlock(deck, built);
+  const deleted = takeDeleted();
+  return { created: keys(layers), updated, ...(deleted.length ? { deleted } : {}), blockHeight: box.height };
+}
+
+/** Find the anchor section: a layer id, a group id, or the whole structural unit(s) they belong to. */
+function sectionBounds(slide: Slide, key: string) {
+  const refs = slide.components.filter(c => c.id === key || c.groupId === key);
+  if (!refs.length) throw new TargetError(`Unknown section anchor '${key}'. Use a layer id or groupId on this slide.`, [], key);
+  const units = peerSets(slide.components).filter(g => g.some(c => refs.includes(c)));
+  return bounds(units.flat().filter(c => !hiddenByInteraction(c)).concat(refs.filter(c => !hiddenByInteraction(c))));
+}
+
+function insertSection(deck: Deck, slide: Slide, op: Op<"insert_section">) {
+  check(op.html || op.compiledBlock, "Supply html or compiledBlock");
+  check([op.y, op.below, op.above].filter(v => v !== undefined).length <= 1, "Supply at most one of y, below or above");
+  const size = slideSize(deck, slide);
+  const key = op.below ?? op.above;
+  let y: number;
+  if (op.y !== undefined) y = op.y;
+  else if (key) {
+    const box = sectionBounds(slide, key);
+    y = op.below ? box.y + box.height : box.y;
+  } else y = slide.components.reduce((n, c) => hiddenByInteraction(c) ? n : Math.max(n, c.y + c.height), 0);
+  const { op: _, slideIndex, below, above, ...block } = op;
+  return insertBlock(deck, slide, { ...block, x: 0, y, width: op.width ?? size.width, shiftBelow: true, gap: op.gap ?? 0,
+    reflowMode: "full_width" }, { anchorIds: key ? [key] : [] });
+}
+
+function replaceSection(deck: Deck, slide: Slide, op: Op<"replace_section">) {
+  check(op.html || op.compiledBlock, "Supply html or compiledBlock");
+  const size = slideSize(deck, slide);
+  const live = slide.components;
+  let section: SlideComponent[], top: number, base: number, x: number, width: number, groupId = op.newGroupId ?? op.groupId;
+  const unitsOf = (picked: SlideComponent[]) => peerSets(live).filter(g => g.some(c => picked.includes(c))).flat();
+  if (op.componentIds || op.groupId) {
+    check(!(op.componentIds && op.groupId), "Supply only one of componentIds or groupId");
+    requireIds(live, op.componentIds);
+    const picked = live.filter(c => op.componentIds ? op.componentIds.includes(c.id) : c.groupId === op.groupId);
+    check(picked.length, `Unknown groupId '${op.groupId}'`);
+    section = unitsOf(picked);
+    const box = bounds(section.filter(c => !hiddenByInteraction(c)).concat(picked));
+    ({ y: top, x, width } = box);
+    base = box.y + box.height;
+  } else {
+    check(op.yStart !== undefined && op.yEnd !== undefined && op.yEnd > op.yStart, "Supply componentIds, groupId or yStart < yEnd");
+    section = peerSets(live).filter(g => g.every(c => c.y >= op.yStart! - 1 && c.y + c.height <= op.yEnd! + 1)).flat();
+    check(section.length, `No complete layers between y=${op.yStart} and y=${op.yEnd}`);
+    ({ yStart: top, yEnd: base } = op as { yStart: number; yEnd: number });
+    x = 0; width = size.width;
+  }
+  const index = Math.min(...section.map(c => live.indexOf(c)));
+  const gone = new Set(section);
+  slide.components = live.filter(c => !gone.has(c));
+  const built = buildBlock(deck, slide, { ...op, groupId, width: op.width ?? width });
+  const { layers, box } = built;
+  const delta = box.height - (base - top);
+  const updated = delta === 0 ? [] : shift(deck, slide, { fromY: base - 2, dy: delta, fullWidth: true, growFrames: true });
+  for (const id of updated) scratch().incidental.add(id);
+  for (const c of layers) move(c, x - box.x, top - box.y);
+  if (deck.mode !== "slide" && top + box.height > slideSize(deck, slide).height) slide.height = top + box.height;
+  insert(slide.components, layers, Math.min(index, slide.components.length));
+  commitBlock(deck, built);
+  return { created: keys(layers), deleted: keys(section), updated, blockHeight: box.height, ...(groupId ? { groupId } : {}) };
+}
+
+/** Composite sources (a label on a pill) lend the pill's paint and the label's type. */
+function styleSource(deck: Deck, key: string) {
+  const source = resolveSelector(deck.slides, {}, key);
+  const slide = deck.slides.find(s => s.components.includes(source))!;
+  if (source.background) return { source };
+  const unit = peerSets(slide.components).find(g => g.includes(source)) ?? [source];
+  const cx = source.x + source.width / 2, cy = source.y + source.height / 2;
+  const sourceArea = source.width * source.height;
+  const pill = [...unit, ...slide.components].filter((o, i, all) => all.indexOf(o) === i && o !== source && !hiddenByInteraction(o)
+    && (o.background || o.border || o.borderWidth) && o.x <= cx && o.y <= cy && o.x + o.width >= cx && o.y + o.height >= cy
+    && (unit.includes(o) || (o.type === "container" && o.width * o.height <= 8 * sourceArea)))
+    .sort((a, b) => a.width * a.height - b.width * b.height)[0];
+  return { source, pill };
+}
+const PILL_KEYS = ["background", "border", "borderWidth", "borderStyle", "borderColor", "borderRadius", "borderRadiusCss", "boxShadow"];
+
+function addElement(deck: Deck, slide: Slide, op: Op<"add_element">) {
+  const { op: _, slideIndex, element, index, ...top } = op;
+  const { type, kind, id, style: look, action, matchStyleFrom, place, reflowMode: reflow, ...input } = { ...element, ...top };
+  const tag = kind ?? type;
+  check(tag, "Supply kind or element.type");
+  check(!id || !deck.slides.some(s => s.components.some(c => c.id === id)), `Layer id '${id}' already exists`);
+  const c = tag === "button" ? buttonPreset() : defaultComponent(tag === "box" || tag === "table" ? "container" : tag, 0, 0);
+  if (id) c.id = id;
+  const inherited: NonNullable<Changes> = {};
+  if (matchStyleFrom) {
+    const { source, pill } = styleSource(deck, matchStyleFrom);
+    for (const k of Object.keys(style.unwrap().shape)) {
+      if (tag === "button" && ["textAlign", "verticalAlign", "whiteSpace"].includes(k)) continue;
+      if (Object.hasOwn(source, k) && !(pill && PILL_KEYS.includes(k) && Reflect.get(source, k) == null)) Reflect.set(inherited, k, Reflect.get(source, k));
+      else if (pill && PILL_KEYS.includes(k) && Object.hasOwn(pill, k)) Reflect.set(inherited, k, Reflect.get(pill, k));
+    }
+  }
+  const props = { ...inherited, ...dimensionsOf(input), ...styles(look, action) };
+  const added = tag === "table" ? newTable(c.id, props) : [c];
+  if (tag !== "table") edit(c, props);
+  if (tag === "button") {
+    const font = c.fontSize ?? 20, pad = c.padding ?? 12;
+    c.width = props.width ?? Math.ceil(Math.max(72, Array.from(c.text ?? "").length * font * 0.62 + (c.paddingLeft ?? pad) + (c.paddingRight ?? pad) + 12));
+    c.height = props.height ?? Math.ceil(font * 1.4 + (c.paddingTop ?? pad) + (c.paddingBottom ?? pad));
+    if (props.borderRadius === undefined) c.borderRadius = c.height / 2;
+  }
+  const updated = place ? placeLayers(deck, slide, added, bounds(added), { place, reflowMode: reflow, ownerId: c.id }) : [];
+  insert(slide.components, added, index);
+  const deleted = takeDeleted();
+  return { created: keys(added), groupId: added[0].groupId, ...(updated.length ? { updated } : {}), ...(deleted.length ? { deleted } : {}) };
+}
+
+/** Align and distribute whole structural units (tables, buttons, widgets, groups), never their cells. */
+function arrange(slide: Slide, op: Op<"align_elements" | "distribute_elements">) {
+  requireIds(slide.components, op.ids);
+  const items = slide.components.filter(c => op.ids ? op.ids.includes(c.id) : op.op === "align_elements" && op.groupId && c.groupId === op.groupId);
+  check(items.length >= 2 || (items.length === 1 && peerSets(slide.components).some(g => g.includes(items[0]) && g.length > 1)),
+    "Supply at least two layer ids or a group containing two or more layers");
+  const align = op.op === "align_elements" ? op.alignment : undefined;
+  const horizontal = op.op === "distribute_elements" ? op.axis === "horizontal" : ["left", "right", "center"].includes(op.alignment);
+  const axis = horizontal ? "x" : "y", dimension = horizontal ? "width" : "height";
+  const picked = new Set(items);
+  let units = peerSets(slide.components).filter(g => g.some(c => picked.has(c)));
+  if (units.length === 1) {
+    const [unit] = units;
+    const cells = unit.filter(c => c.type === "text" || c.type === "input");
+    const grid = analyzeTableMembers(cells);
+    const structural = (grid && grid.rows.length >= 2 && grid.cols.length >= 2 && grid.cells.length === cells.length
+      && grid.rows.every(row => row.length === grid.cols.length))
+      || unit.some(c => c.interactionId || c.disclosure || c.tabPanel || c.interaction?.kind === "toggle" || c.interaction?.kind === "tab");
+    if (structural) {
+      scratch().warnings.push(`${op.op}: the selection is a single table, button or widget (${unit.length} layers), so it was left as it is. Select two or more separate items, or move it with move_element.`);
+      return { updated: [] as string[] };
+    }
+    units = items.map(c => [c]);
+  }
+  const live = (g: SlideComponent[]) => bounds(g.filter(c => !hiddenByInteraction(c)).length ? g.filter(c => !hiddenByInteraction(c)) : g);
+  const boxes = units.map(g => ({ g, b: live(g) })).sort((a, b) => a.b[axis] - b.b[axis]);
+  const box = bounds(boxes.map(u => u.b));
+  const gap = op.op === "distribute_elements" ? op.gap ?? (box[dimension] - boxes.reduce((n, u) => n + u.b[dimension], 0)) / (boxes.length - 1) : 0;
+  const factor = align === "center" || align === "middle" ? 0.5 : align === "right" || align === "bottom" ? 1 : 0;
+  let cursor = box[axis];
+  for (const { g, b } of boxes) {
+    const offset = (align ? box[axis] + factor * (box[dimension] - b[dimension]) : cursor) - b[axis];
+    for (const c of g) move(c, horizontal ? offset : 0, horizontal ? 0 : offset);
+    cursor += b[dimension] + gap;
+  }
+  return { updated: keys(units.flat()) };
+}
+
+const isWidgetPart = (c: SlideComponent) => !!(c.disclosure || c.tabPanel || c.interaction?.kind === "toggle" || c.interaction?.kind === "tab");
+/** Add the summary/panels/tab bar and exclusive flow frame that belong to any selected widget layer. */
+function withWidgetParts(layers: SlideComponent[], selection: SlideComponent[]) {
+  const picked = new Set(selection);
+  if (!selection.some(isWidgetPart)) return selection;
+  for (const unit of peerSets(layers)) {
+    if (!unit.some(c => picked.has(c) && isWidgetPart(c))) continue;
+    const frames = new Set(unit.flatMap(c => c.flow?.frameIds ?? []));
+    for (const c of unit) if (isWidgetPart(c) || c.interactionId || frames.has(c.id) || (c.type === "container" && !c.groupId)) picked.add(c);
+  }
+  return layers.filter(c => picked.has(c));
 }
 
 function reorder(slide: Slide, selection: SlideComponent[], op: Op<"reorder_elements">) {
@@ -479,7 +933,55 @@ function reorder(slide: Slide, selection: SlideComponent[], op: Op<"reorder_elem
   }
 }
 
-function applyOne(deck: Deck, op: PatchOp): Omit<PatchSummary, "op"> {
+function singleTarget(deck: Deck, op: Op<"move_element" | "update_element">) {
+  check(op.id || op.selector, "Supply id or selector");
+  check(op.slideIndex == null || op.selector?.slideIndex == null || op.slideIndex === op.selector.slideIndex, "Conflicting slideIndex values");
+  const c = resolveSelector(deck.slides, { ...op.selector, slideIndex: op.slideIndex ?? op.selector?.slideIndex }, op.id);
+  const slide = deck.slides.find(s => s.components.includes(c))!;
+  const peers = op.includeGroup === false ? [c] : peerSets(slide.components).find(group => group.includes(c))!;
+  return { c, slide, peers };
+}
+
+function moveElement(deck: Deck, op: Op<"move_element">) {
+  check(op.place || [op.x, op.y, op.dx, op.dy].some(n => n !== undefined), "Supply x/y, dx/dy or place");
+  let slide: Slide, peers: SlideComponent[], origin: Bounds, singleOwner: string | undefined;
+  if (op.groupId) {
+    check(!op.selector && !op.id, "Supply only one of groupId, selector or id");
+    const pages = deck.slides.filter((s, i) => (op.slideIndex == null || i === op.slideIndex) && s.components.some(c => c.groupId === op.groupId));
+    if (pages.length !== 1) throw new TargetError("Unknown or ambiguous groupId; check slideIndex", [], op.groupId);
+    slide = pages[0];
+    peers = peerSets(slide.components).find(group => group.some(c => c.groupId === op.groupId))!;
+    origin = bounds(peers);
+  } else {
+    const target = singleTarget(deck, op);
+    ({ slide, peers } = target);
+    singleOwner = target.c.id;
+    origin = op.place ? bounds(peers) : target.c;
+  }
+  const dx = (op.x ?? origin.x) - origin.x + (op.dx ?? 0);
+  const dy = (op.y ?? origin.y) - origin.y + (op.dy ?? 0);
+  const owner = op.id ?? (op.groupId ? undefined : singleOwner);
+  const shifted = op.place ? placeLayers(deck, slide, peers, origin, { ...op, ownerId: owner }) : [];
+  if (!op.place) for (const c of peers) move(c, dx, dy);
+  const deleted = takeDeleted();
+  return { updated: [...keys(peers), ...shifted], ...(deleted.length ? { deleted } : {}) };
+}
+
+function updateProps(op: Op<"update_element">, c: Layer) {
+  const { op: _, slideIndex, id, selector, place, includeGroup, dx, dy, delta, style, action, set,
+    replaceText, preserveFormatting, ...aliases } = op;
+  const changes: NonNullable<Changes> = { ...dimensionsOf(set ?? {}), ...dimensionsOf(aliases), ...styles(style, action) };
+  const d = { ...delta, dx: dx ?? delta?.dx, dy: dy ?? delta?.dy };
+  check(place || replaceText || Object.keys(changes).length || Object.values(d).some(n => n !== undefined), "Provide set, delta or an edit");
+  if (preserveFormatting && typeof changes.text === "string" && changes.html === undefined && changes.richHtml === undefined && (c.html || c.richHtml)) {
+    changes.html = exactRewrite(c.html ?? c.richHtml!, changes.text);
+    changes.text = visibleText(changes.html);
+    if (c.richHtml !== undefined) changes.richHtml = changes.html;
+  }
+  return { changes, d };
+}
+
+function applyOne(deck: Deck, op: PatchOp, replacements: Replacement[]): Omit<PatchSummary, "op"> {
   const pageIndex = "slideIndex" in op ? op.slideIndex : undefined;
   const slide = at(deck, pageIndex);
   const layers = slide.components;
@@ -515,35 +1017,37 @@ function applyOne(deck: Deck, op: PatchOp): Omit<PatchSummary, "op"> {
       check(op.order.length === deck.slides.length && new Set(op.order).size === op.order.length, "Supply every slide index exactly once");
       deck.slides = op.order.map(i => at(deck, i));
       return { updated: keys(deck.slides) };
-    case "add_element": {
-      const { type, id, ...props } = op.element;
-      check(!id || !deck.slides.some(s => s.components.some(c => c.id === id)), `Layer id '${id}' already exists`);
-      const c = defaultComponent(type === "box" || type === "table" ? "container" : type, 0, 0);
-      if (id) c.id = id;
-      const added = type === "table" ? newTable(c.id, props) : [c];
-      if (type !== "table") edit(c, props);
-      insert(layers, added, op.index);
-      return { created: keys(added), groupId: added[0].groupId };
-    }
+    case "add_element": return addElement(deck, slide, op);
+    case "move_element": return moveElement(deck, op);
+    case "align_elements":
+    case "distribute_elements": return arrange(slide, op);
     case "insert_html_block": return insertBlock(deck, slide, op);
-    case "shift_region": return { updated: shift(deck, slide, op.fromY, op.dy, op.dx, op.toY, op.excludeIds, op.adjustPageHeight) };
-    case "find_replace": return replaceText(scope(), op);
+    case "insert_section": return insertSection(deck, slide, op);
+    case "replace_section": return replaceSection(deck, slide, op);
+    case "shift_region": return { updated: shift(deck, slide, op) };
+    case "find_replace": return replaceText(scope(), op, replacements);
     case "update_table": return updateTable(slide, op);
     case "update_element":
     case "bulk_update": {
-      check(Object.keys(op.set ?? {}).length || Object.keys(op.delta ?? {}).length, "Provide set or delta");
-      const all = scope();
-      const where = op.op === "bulk_update" ? op.where : { ids: [op.id] };
+      const single = op.op === "update_element" ? singleTarget(deck, op) : undefined;
+      const all = single?.slide.components ?? scope();
+      const where: Filter = op.op === "bulk_update" ? op.where : { ids: [single!.c.id] };
       requireIds(all, where.ids);
       if (where.groupId) check(all.some(c => c.groupId === where.groupId), `Unknown groupId '${where.groupId}'`);
       const chosen = all.filter(c => matchesLayer(c, where));
-      if (op.op === "update_element") check(chosen.length === 1, "Ambiguous id; specify slideIndex");
-      const { table, ...props } = op.set ?? {};
+      const { changes, d } = op.op === "update_element" ? updateProps(op, chosen[0]) : { changes: op.set ?? {}, d: op.delta };
+      if (op.op === "bulk_update") check(Object.keys(changes).length || Object.keys(d ?? {}).length, "Provide set or delta");
+      const { table, ...props } = changes;
       const updated = new Set<string>();
+      let matches: number | undefined;
+      if (op.op === "update_element" && op.replaceText) {
+        matches = replaceText(chosen, { op: "find_replace", ...op.replaceText, visibleOnly: false }, replacements).matches;
+        check(matches, "replaceText found no text on the selected layer");
+      }
       if (table) {
         check(op.op === "update_element", "Use update_table on one table at a time");
         const target = deck.slides.find(s => s.components.includes(chosen[0]))!;
-        const info = tableInfo(target, op.id);
+        const info = tableInfo(target, chosen[0].id);
         check(table.length === info.rows.length && table.every(r => r.length === info.cols.length), "Use update_table for row/column changes");
         table.forEach((row, r) => row.forEach((v, col) => {
           const cell = info.rows[r][col];
@@ -570,10 +1074,20 @@ function applyOne(deck: Deck, op: PatchOp): Omit<PatchSummary, "op"> {
             (interaction?.kind === "tab" && prior?.kind === "tab" && interaction.active && !prior.active)) {
           changePanel(deck.slides.find(s => s.components.includes(c))!, c);
         }
-        edit(c, props, op.delta);
+        const { x, y } = c;
+        edit(c, props, d);
         updated.add(c.id);
+        if (single && (c.x !== x || c.y !== y)) for (const peer of single.peers) if (peer !== c) {
+          move(peer, c.x - x, c.y - y);
+          updated.add(peer.id);
+        }
       }
-      return { updated: [...updated] };
+      if (single && op.op === "update_element" && op.place) {
+        const shifted = placeLayers(deck, single.slide, single.peers, bounds(single.peers), { ...op, ownerId: single.c.id });
+        for (const id of [...shifted, ...keys(single.peers)]) updated.add(id);
+      }
+      const deleted = takeDeleted();
+      return { updated: [...updated], ...(deleted.length ? { deleted } : {}), ...(matches === undefined ? {} : { matches }) };
     }
     case "delete_elements":
     case "duplicate_elements":
@@ -583,8 +1097,10 @@ function applyOne(deck: Deck, op: PatchOp): Omit<PatchSummary, "op"> {
       requireIds(layers, op.ids);
       const filter = op.op === "delete_elements" || op.op === "ungroup_elements" ? op : { ids: op.ids };
       check(op.ids || ("groupId" in op && op.groupId) || ("region" in op && op.region), "Supply ids, groupId or region");
-      const selection = layers.filter(c => matchesLayer(c, filter));
+      let selection = layers.filter(c => matchesLayer(c, filter));
       check(selection.length, "No matching layers on this slide; check ids, groupId or region");
+      // A disclosure or tab bar is one thing: never orphan its panels, or leave an empty frame behind.
+      if (op.op === "delete_elements" || op.op === "duplicate_elements") selection = withWidgetParts(layers, selection);
       if (op.op === "delete_elements") {
         slide.components = layers.filter(c => !selection.includes(c));
         return { deleted: keys(selection) };
@@ -606,21 +1122,91 @@ function applyOne(deck: Deck, op: PatchOp): Omit<PatchSummary, "op"> {
   }
 }
 
-/** Pure transaction: the caller saves once, only after every operation succeeds. */
-export function applyCanvasPatch(deck: Deck, ops: PatchOp[]) {
+export class PatchOperationError extends Error {
+  constructor(message: string, readonly opIndex: number) { super(message); }
+}
+
+const MAX_ELEMENTS = 40;
+const MAX_WARNINGS = 30;
+
+/** Pure transaction: the caller saves once, only after every operation succeeds.
+ * The input deck is never mutated, and `revision` is never touched. */
+export function applyCanvasPatch(deck: Deck, ops: PatchOp[], options: ApplyPatchOptions = {}): PatchResult {
+  const replacements: Replacement[] = [];
   const validated = patchOpsSchema.parse(ops);
   const patched = structuredClone(deck);
-  const hadLayers = deck.slides.some(s => s.components.length);
-  const results: PatchSummary[] = validated.map((op, i) => {
-    try {
-      return { op: op.op, ...applyOne(patched, op) };
-    } catch (e) {
-      throw new Error(`ops[${i}] ${op.op}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  });
-  if (validated.some(op => ("set" in op && op.set?.fontFamily) || (op.op === "add_element" && op.element.fontFamily))) {
+  const outer = context;
+  const run: Context = context = { warnings: [], placements: [], incidental: new Set(), measured: new Set(), deleted: [] };
+  let results: PatchSummary[];
+  try {
+    results = validated.map((op, i) => {
+      try {
+        const summary = applyOne(patched, op, replacements);
+        if (op.op === "find_replace" && !summary.matches) run.warnings.push(`ops[${i}] find_replace matched nothing for ${JSON.stringify(op.find)}; no text was changed.`);
+        return { op: op.op, ...summary };
+      } catch (e) {
+        const msg = `ops[${i}] ${op.op}: ${e instanceof Error ? e.message : String(e)}`;
+        if (e instanceof TargetError) { e.message = msg; e.opIndex = i; throw e; }
+        throw new PatchOperationError(msg, i);
+      }
+    });
+  } finally {
+    context = outer;
+  }
+  const dryRun = options.dryRun === true;
+  const base = { dryRun, revision: deck.revision, placements: run.placements };
+  const slidesBefore = JSON.stringify(deck.slides);
+  const slidesChanged = JSON.stringify(patched.slides) !== slidesBefore;
+  if (!slidesChanged && JSON.stringify(patched) === JSON.stringify(deck)) {
+    return { ...base, deck: patched, results, elements: [], overlaps: [], matches: replacements, warnings: [...run.warnings, "No changes were made."],
+      noOp: true, editedLayerIds: [], deletedLayerIds: [], affectedCount: 0, totalAffectedElements: 0, truncated: false };
+  }
+  if (validated.some(op => ("set" in op && op.set?.fontFamily) || (op.op === "add_element" || op.op === "insert_html_block" || op.op === "insert_section" || op.op === "replace_section" || op.op === "update_element" && op.style?.fontFamily))) {
     ensureDeckFontImports(patched);
   }
-  if (hadLayers || patched.slides.some(s => s.components.length)) delete patched.rawHtml;
-  return { deck: patched, results };
+  // Metadata-only edits (title, mode) keep the richer browser-flattenable source.
+  if (slidesChanged) delete patched.rawHtml;
+  // Describe final positions once, after later operations (including slide
+  // reorder, panel reflow and deletes) have settled.
+  const before = new Map(deck.slides.flatMap(s => s.components.map(c => [c.id, c] as const)));
+  const after = new Set(patched.slides.flatMap(s => s.components.map(c => c.id)));
+  const created = new Set(results.flatMap(r => r.created ?? []).filter(key => after.has(key)));
+  const touched = new Set(results.flatMap(r => [...(r.created ?? []), ...(r.updated ?? [])]).filter(key => after.has(key)));
+  const deletedIds = [...new Set(results.flatMap(r => r.deleted ?? []).filter(key => before.has(key) && !after.has(key)))];
+  const direct = new Set([...touched].filter(key => !run.incidental.has(key) || created.has(key)));
+  const ranked: Array<{ c: SlideComponent; slideIndex: number; rank: number }> = [];
+  const overlaps: OverlapWarning[] = [], warnings = [...run.warnings];
+  const outOfBounds: string[] = [];
+  patched.slides.forEach((slide, slideIndex) => {
+    const moved: string[] = [];
+    const size = slideSize(patched, slide);
+    for (const c of slide.components) {
+      const prior = before.get(c.id);
+      const changed = !prior || c.x !== prior.x || c.y !== prior.y || c.width !== prior.width || c.height !== prior.height;
+      if (changed) moved.push(c.id);
+      if (changed || touched.has(c.id) || c.hidden !== prior?.hidden) {
+        ranked.push({ c, slideIndex, rank: created.has(c.id) || direct.has(c.id) ? 0 : 1 });
+      }
+      if ((changed || touched.has(c.id)) && !hiddenByInteraction(c)) {
+        const side = c.x < -0.5 ? `left edge ${Math.round(c.x)} < 0` : c.x + c.width > size.width + 0.5 ? `right edge ${Math.round(c.x + c.width)} > page width ${size.width}` : "";
+        const vertical = patched.mode === "slide" ? (c.y < -0.5 ? `top edge ${Math.round(c.y)} < 0` : c.y + c.height > size.height + 0.5 ? `bottom edge ${Math.round(c.y + c.height)} > slide height ${size.height}` : "") : "";
+        if (side || vertical) outOfBounds.push(`Out of bounds: "${c.id}" on slide ${slideIndex} — ${[side, vertical].filter(Boolean).join(", ")}.`);
+      }
+      if (direct.has(c.id)) for (const w of textQualityWarnings({ ...slide, ...size }, c)) {
+        if (w.kind === "overflow" && run.measured.has(c.id)) continue;
+        warnings.push(w.message);
+      }
+    }
+    if (moved.length && overlaps.length < 12) overlaps.push(...detectOverlaps({ ...slide, ...size }, moved).slice(0, 12 - overlaps.length));
+  });
+  warnings.push(...outOfBounds.slice(0, 8));
+  if (outOfBounds.length > 8) warnings.push(`…and ${outOfBounds.length - 8} more out-of-bounds layers.`);
+  ranked.sort((a, b) => a.rank - b.rank);
+  const elements = ranked.slice(0, MAX_ELEMENTS).map(({ c, slideIndex }) => ({ ...describeLayer(c), slideIndex }));
+  const editedLayerIds = [...touched];
+  return { ...base, deck: patched, results, elements, overlaps, matches: replacements, ...(replacements.length ? { replacements } : {}),
+    warnings: warnings.slice(0, MAX_WARNINGS), noOp: false, editedLayerIds, deletedLayerIds: deletedIds,
+    affectedCount: editedLayerIds.length + deletedIds.length, totalAffectedElements: ranked.length, truncated: ranked.length > elements.length };
 }
+
+export const applyPatch = applyCanvasPatch;

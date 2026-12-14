@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Release Readiness Checklist &amp; Sign-Off</title>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f8fafc;
+      color: #0f172a;
+      font-family: "DM Sans", system-ui, sans-serif;
+      padding: 28px 36px 48px;
+    }
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+    .header-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      margin-bottom: 20px;
+      gap: 20px;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 26px;
+      font-weight: 700;
+    }
+    .sub {
+      margin: 0;
+      color: #64748b;
+      font-size: 14px;
+    }
+    .progress-box {
+      min-width: 260px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 12px 16px;
+    }
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    progress {
+      width: 100%;
+      height: 10px;
+      accent-color: #2563eb;
+    }
+    .pill-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+    .pill-btn {
+      appearance: none;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #334155;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 999px;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .pill-btn.active {
+      background: #1d4ed8;
+      border-color: #1d4ed8;
+      color: #ffffff;
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 22px 24px;
+    }
+    .card h2 {
+      margin: 0 0 16px;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .check-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid #f1f5f9;
+      font-size: 14px;
+    }
+    .check-item:last-child { border-bottom: none; }
+    .custom-check {
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border: 2px solid #94a3b8;
+      border-radius: 5px;
+      margin-top: 2px;
+      flex: 0 0 auto;
+      background: #ffffff;
+      position: relative;
+    }
+    .custom-check:checked {
+      background: #16a34a;
+      border-color: #16a34a;
+    }
+    .custom-check:checked::after {
+      content: "✓";
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      position: absolute;
+      left: 3px;
+      top: -1px;
+    }
+    .field {
+      margin-bottom: 16px;
+    }
+    .field label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 6px;
+    }
+    .field input[type="text"],
+    .field textarea,
+    .field select {
+      width: 100%;
+      font-family: inherit;
+      font-size: 14px;
+      color: #0f172a;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 9px 12px;
+    }
+    .field select {
+      appearance: none;
+      padding-right: 36px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+      background-size: 16px 16px;
+    }
+    .radio-group {
+      display: flex;
+      gap: 16px;
+      padding-top: 4px;
+    }
+    .radio-opt {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .deco-glyph {
+      color: #94a3b8;
+      font-size: 12px;
+      margin-left: 6px;
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-form">Skip directly to release checklist form</a>
+  <div class="wrap" id="main-form">
+    <div class="header-row">
+      <div>
+        <h1>Release 4.12 Readiness Checklist <span class="deco-glyph" aria-hidden="true">✦</span></h1>
+        <p class="sub">Complete pre-flight verification before promoting build artifacts to production clusters.</p>
+        <span class="sr-only">Screen reader status: four of six checks completed</span>
+      </div>
+      <div class="progress-box">
+        <div class="progress-meta"><span>Readiness Score</span><span>68%</span></div>
+        <progress value="68" max="100">68%</progress>
+      </div>
+    </div>
+
+    <div class="pill-bar" role="tablist">
+      <button class="pill-btn active" type="button">All Checks (6)</button>
+      <button class="pill-btn" type="button">Security &amp; Auth</button>
+      <button class="pill-btn" type="button">Database Migrations</button>
+      <button class="pill-btn" type="button">Observability</button>
+      <button class="pill-btn" type="button">Rollback Plan</button>
+    </div>
+
+    <div class="form-grid">
+      <section class="card">
+        <h2>Pre-Deployment Verification</h2>
+        <label class="check-item">
+          <input type="checkbox" checked />
+          <span><strong>Zero-downtime migration verified</strong> — backward-compatible schema validated on staging snapshot.</span>
+        </label>
+        <label class="check-item">
+          <input type="checkbox" />
+          <span><strong>Synthetic load test green</strong> — 2x peak RPS sustained for 15 minutes with p95 under 150 ms.</span>
+        </label>
+        <label class="check-item">
+          <input class="custom-check" type="checkbox" checked />
+          <span><strong>CSP &amp; dependency audit passed</strong> — no high-severity advisories or blocked resource origins.</span>
+        </label>
+        <label class="check-item">
+          <input class="custom-check" type="checkbox" />
+          <span><strong>On-call escalation schedule confirmed</strong> — primary and secondary responders acknowledged.</span>
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>Deployment Configuration</h2>
+        <div class="field">
+          <label for="release-tag">Release Tag</label>
+          <input id="release-tag" type="text" value="v4.12.0-rc.3" />
+        </div>
+        <div class="field">
+          <label for="ticket-ref">Change Ticket Reference</label>
+          <input id="ticket-ref" type="text" placeholder="e.g. CHG-2026-4812" />
+        </div>
+        <div class="field">
+          <label for="target-region">Target Rollout Ring</label>
+          <select id="target-region">
+            <option value="canary">Ring 0 — Canary (5% EU traffic)</option>
+            <option value="regional" selected>Ring 1 — Regional Staged Rollout</option>
+            <option value="global">Ring 2 — Global Production Fleet</option>
+            <option value="sandbox">Internal Staging Sandbox</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Rollout Strategy</label>
+          <div class="radio-group">
+            <label class="radio-opt"><input type="radio" name="strategy" value="bluegreen" checked /> Blue / Green</label>
+            <label class="radio-opt"><input type="radio" name="strategy" value="rolling" /> Rolling Wave</label>
+            <label class="radio-opt"><input type="radio" name="strategy" value="manual" /> Manual Gate</label>
+          </div>
+        </div>
+        <div class="field">
+          <label for="notes">Release Manager Notes</label>
+          <textarea id="notes" rows="3">Feature flag billing_v3 remains disabled until Ring 1 error budget holds steady for 30 minutes.</textarea>
+        </div>
+      </section>
+    </div>
+  </div>
+</body>
+</html>

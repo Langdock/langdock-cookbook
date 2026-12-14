@@ -2913,7 +2913,7 @@ function extractApproxSlideFromDocument(
       }
     }
     if (!actions.has(node) && (["a", "button", "input", "summary"].includes(node.tag) ||
-        Object.keys(attrs).some(k => /^(?:onclick|role|data-href|data-tab|data-copy|data-clipboard-text|data-toggle|aria-expanded)$/.test(k)))) {
+        Object.keys(attrs).some(k => /^(?:onclick|role|data-href|data-tab|data-tab-target|data-copy|data-clipboard-text|data-toggle|aria-expanded)$/.test(k)))) {
       const copy = attrs["data-clipboard-target"] || attrs["data-copy"];
       const source = copy?.startsWith("#") && localIds.get(copy.slice(1));
       const fields = detectInteraction(node.tag, source ? { ...attrs, "data-copy": stripTags(source.innerHtml) } : attrs,

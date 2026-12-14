@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meridian Cloud — Q3 Executive KPI Dashboard</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f3f5f9;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --green: #059669;
+      --amber: #d97706;
+      --red: #dc2626;
+      --blue: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Inter", system-ui, sans-serif;
+      padding: 28px 32px 44px;
+    }
+    .dash {
+      max-width: 1216px;
+      margin: 0 auto;
+    }
+    .banner {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 52%, #1d4ed8 100%);
+      color: #f8fafc;
+      border-radius: 16px;
+      padding: 26px 30px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
+      margin-bottom: 24px;
+      overflow: hidden;
+    }
+    .banner h1 {
+      margin: 0 0 6px;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .banner p {
+      margin: 0;
+      font-size: 14px;
+      color: #cbd5e1;
+    }
+    .banner-badges {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge-live {
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+      border: 1px solid rgba(110, 231, 183, 0.35);
+    }
+    .badge-live::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #34d399;
+      display: inline-block;
+    }
+    .badge-period {
+      background: rgba(255, 255, 255, 0.14);
+      color: #f1f5f9;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 18px;
+      margin-bottom: 24px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .kpi-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .kpi-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .delta {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .delta.up { background: #ecfdf5; color: var(--green); }
+    .delta.warn { background: #fffbeb; color: var(--amber); }
+    .delta.down { background: #fef2f2; color: var(--red); }
+    .kpi-value {
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.1;
+    }
+    .spark {
+      width: 100%;
+      height: 36px;
+      display: block;
+    }
+    .spark-blue { color: var(--blue); }
+    .spark-green { color: var(--green); }
+    .spark-amber { color: var(--amber); }
+    .spark-red { color: var(--red); }
+    .spark path.line {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .spark path.area {
+      fill: currentColor;
+      opacity: 0.12;
+    }
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 20px;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 22px 24px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    }
+    .panel-dark {
+      background: #0f172a;
+      color: #f8fafc;
+      border-color: #1e293b;
+    }
+    .panel h2 {
+      margin: 0 0 16px;
+      font-size: 16px;
+      font-weight: 700;
+    }
+    .service-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: 14px;
+    }
+    .service-row:last-child { border-bottom: none; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .status-pill::before {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .status-ok { color: var(--green); }
+    .status-ok::before { background: var(--green); }
+    .status-warn { color: var(--amber); }
+    .status-warn::before { background: var(--amber); }
+    .bar-track {
+      width: 140px;
+      height: 8px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb, #38bdf8);
+    }
+    .donut-wrap {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+    .donut-svg {
+      width: 148px;
+      height: 148px;
+      flex: 0 0 auto;
+    }
+    .donut-legend {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 13.5px;
+      color: #cbd5e1;
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      font-variant-numeric: tabular-nums;
+    }
+    .legend-swatch {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      margin-right: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="dash">
+    <header class="banner">
+      <div>
+        <h1>Meridian Cloud — Executive Operations</h1>
+        <p>Real-time revenue velocity, platform reliability, and regional capacity telemetry</p>
+      </div>
+      <div class="banner-badges">
+        <span class="badge badge-live">All Core Regions Healthy</span>
+        <span class="badge badge-period">FY26 · Q3 Snapshot</span>
+      </div>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">Net ARR</span>
+          <span class="delta up">+18.4%</span>
+        </div>
+        <div class="kpi-value">$14.82M</div>
+        <svg class="spark spark-blue" viewBox="0 0 180 36" preserveAspectRatio="none">
+          <path class="area" d="M0 30 L30 26 L60 22 L90 24 L120 15 L150 10 L180 4 L180 36 L0 36 Z" />
+          <path class="line" d="M0 30 L30 26 L60 22 L90 24 L120 15 L150 10 L180 4" />
+        </svg>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">Net Dollar Retention</span>
+          <span class="delta up">+2.1 pts</span>
+        </div>
+        <div class="kpi-value">124.6%</div>
+        <svg class="spark spark-green" viewBox="0 0 180 36" preserveAspectRatio="none">
+          <path class="area" d="M0 24 L30 23 L60 20 L90 18 L120 14 L150 12 L180 8 L180 36 L0 36 Z" />
+          <path class="line" d="M0 24 L30 23 L60 20 L90 18 L120 14 L150 12 L180 8" />
+        </svg>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">P95 API Latency</span>
+          <span class="delta warn">+11 ms</span>
+        </div>
+        <div class="kpi-value">142 ms</div>
+        <svg class="spark spark-amber" viewBox="0 0 180 36" preserveAspectRatio="none">
+          <path class="area" d="M0 18 L30 20 L60 15 L90 22 L120 19 L150 12 L180 14 L180 36 L0 36 Z" />
+          <path class="line" d="M0 18 L30 20 L60 15 L90 22 L120 19 L150 12 L180 14" />
+        </svg>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">Monthly Churn</span>
+          <span class="delta down">-0.3%</span>
+        </div>
+        <div class="kpi-value">1.18%</div>
+        <svg class="spark spark-red" viewBox="0 0 180 36" preserveAspectRatio="none">
+          <path class="area" d="M0 10 L30 14 L60 16 L90 15 L120 20 L150 24 L180 26 L180 36 L0 36 Z" />
+          <path class="line" d="M0 10 L30 14 L60 16 L90 15 L120 20 L150 24 L180 26" />
+        </svg>
+      </div>
+    </section>
+
+    <section class="bottom-grid">
+      <div class="panel">
+        <h2>Regional Cluster Health &amp; Utilization</h2>
+        <div class="service-row">
+          <div><strong>eu-west-1</strong> · Primary Inference</div>
+          <div class="bar-track"><div class="bar-fill" style="width: 72%"></div></div>
+          <span class="status-pill status-ok">Operational · 99.99%</span>
+        </div>
+        <div class="service-row">
+          <div><strong>us-east-2</strong> · Realtime Ingestion</div>
+          <div class="bar-track"><div class="bar-fill" style="width: 86%"></div></div>
+          <span class="status-pill status-warn">High Load · 99.94%</span>
+        </div>
+        <div class="service-row">
+          <div><strong>ap-southeast-1</strong> · Edge Cache</div>
+          <div class="bar-track"><div class="bar-fill" style="width: 54%"></div></div>
+          <span class="status-pill status-ok">Operational · 100.0%</span>
+        </div>
+      </div>
+
+      <div class="panel panel-dark">
+        <h2>Revenue Mix by Segment</h2>
+        <div class="donut-wrap">
+          <svg class="donut-svg" viewBox="0 0 120 120">
+            <style>
+              .ring-bg { fill: none; stroke: #1e293b; stroke-width: 16; }
+              .ring-ent { fill: none; stroke: #38bdf8; stroke-width: 16; stroke-dasharray: 165 252; stroke-dashoffset: 0; }
+              .ring-mid { fill: none; stroke: #818cf8; stroke-width: 16; stroke-dasharray: 56 252; stroke-dashoffset: -165; }
+              .ring-smb { fill: none; stroke: #34d399; stroke-width: 16; stroke-dasharray: 31 252; stroke-dashoffset: -221; }
+              .ring-num { fill: #f8fafc; font-size: 16px; font-weight: 700; text-anchor: middle; }
+              .ring-sub { fill: #94a3b8; font-size: 9px; font-weight: 500; text-anchor: middle; }
+            </style>
+            <circle class="ring-bg" cx="60" cy="60" r="40" />
+            <circle class="ring-ent" cx="60" cy="60" r="40" transform="rotate(-90 60 60)" />
+            <circle class="ring-mid" cx="60" cy="60" r="40" transform="rotate(-90 60 60)" />
+            <circle class="ring-smb" cx="60" cy="60" r="40" transform="rotate(-90 60 60)" />
+            <text class="ring-num" x="60" y="58">$14.8M</text>
+            <text class="ring-sub" x="60" y="72">TOTAL ARR</text>
+          </svg>
+          <div class="donut-legend">
+            <div class="legend-item"><span><span class="legend-swatch" style="background:#38bdf8"></span>Enterprise</span><strong>65%</strong></div>
+            <div class="legend-item"><span><span class="legend-swatch" style="background:#818cf8"></span>Mid-Market</span><strong>22%</strong></div>
+            <div class="legend-item"><span><span class="legend-swatch" style="background:#34d399"></span>Self-Serve</span><strong>13%</strong></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

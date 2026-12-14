@@ -5,7 +5,7 @@ import { htmlToDeck } from "./html.ts";
 import { pptxToDeck } from "./pptx-import.ts";
 import { sampleDeck } from "./sample.ts";
 import type { CanvasMode, Deck, DeckSource } from "./types.ts";
-import { SLIDE_HEIGHT, SLIDE_WIDTH, emptyDeck, emptySlide } from "./types.ts";
+import { SLIDE_HEIGHT, SLIDE_WIDTH, deckHasUnmeasuredLayout, emptyDeck, emptySlide } from "./types.ts";
 
 /**
  * Deck storage keyed by deck id.
@@ -20,13 +20,91 @@ const DECK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SNAPSHOT_TTL_MS = 15 * 60 * 1000;
 const MAX_DECKS = 500;
 const MAX_SNAPSHOTS = 200;
+export const MAX_REVISION_HISTORY = 20;
+
+export type SaveDeckOptions = {
+  source?: DeckSource;
+  expectedRevision?: number;
+  /** Identifies the editor session that wrote this version, so it can recognise its own echo. */
+  clientId?: string;
+  /** Reject the write when the deck already exists and no `expectedRevision` was supplied. */
+  requireRevision?: boolean;
+};
+
+export type DeckChange = { clientId?: string };
+
+export type RevisionHistoryEntry = {
+  revision: number;
+  updatedAt: string;
+  source: DeckSource;
+};
+
+type RevisionSnapshot = RevisionHistoryEntry & {
+  deck: Deck;
+};
+
+export type RollbackOptions = {
+  expectedRevision: number;
+  targetRevision?: number;
+  source?: DeckSource;
+};
+
+export class RevisionConflictError extends Error {
+  readonly code = "revision_conflict" as const;
+  readonly deckId: string;
+  readonly expectedRevision: number;
+  readonly currentRevision: number;
+  readonly deck: Deck;
+
+  constructor(deckId: string, expectedRevision: number, current: Deck) {
+    const currentRevision = current.revision ?? 1;
+    super(`Revision conflict for deck ${deckId}: expected ${expectedRevision}, current is ${currentRevision}`);
+    this.name = "RevisionConflictError";
+    this.deckId = deckId;
+    this.expectedRevision = expectedRevision;
+    this.currentRevision = currentRevision;
+    this.deck = structuredClone(current);
+  }
+}
+
+export class RevisionRequiredError extends Error {
+  readonly code = "revision_required" as const;
+  readonly deckId: string;
+  readonly currentRevision: number;
+
+  constructor(deckId: string, currentRevision: number) {
+    super(`Saving deck ${deckId} needs expectedRevision (current is ${currentRevision}); read the canvas first`);
+    this.name = "RevisionRequiredError";
+    this.deckId = deckId;
+    this.currentRevision = currentRevision;
+  }
+}
+
+export class RollbackUnavailableError extends Error {
+  readonly code = "rollback_unavailable" as const;
+  readonly deckId: string;
+  readonly targetRevision?: number;
+  readonly availableRevisions: number[];
+
+  constructor(deckId: string, targetRevision: number | undefined, availableRevisions: number[], message?: string) {
+    super(
+      message ??
+        `Cannot roll back deck ${deckId} to revision ${targetRevision ?? "previous"} (available: ${availableRevisions.join(", ") || "none"})`,
+    );
+    this.name = "RollbackUnavailableError";
+    this.deckId = deckId;
+    this.targetRevision = targetRevision;
+    this.availableRevisions = availableRevisions;
+  }
+}
 
 type Entry<T> = { value: T; expires: number };
-type DeckListener = (deck: Deck) => void;
+type DeckListener = (deck: Deck, change: DeckChange) => void;
 
 type PdfHtmlSnapshot = { html: string; title: string };
 
 const decks = new Map<string, Entry<Deck>>();
+const revisionHistory = new Map<string, RevisionSnapshot[]>();
 const snapshots = new Map<string, Entry<Deck>>();
 const pdfHtmlSnapshots = new Map<string, Entry<PdfHtmlSnapshot>>();
 const listeners = new Map<string, Set<DeckListener>>();
@@ -83,6 +161,27 @@ function unlink(id: string) {
   }
 }
 
+function recordRevisionSnapshot(deck: Deck) {
+  if (!deck.id) return;
+  const list = revisionHistory.get(deck.id) ?? [];
+  const snapshot: RevisionSnapshot = {
+    revision: deck.revision ?? 1,
+    updatedAt: deck.updatedAt,
+    source: deck.source,
+    deck: structuredClone(deck),
+  };
+  const existingIndex = list.findIndex((entry) => entry.revision === snapshot.revision);
+  if (existingIndex >= 0) {
+    list[existingIndex] = snapshot;
+  } else {
+    list.push(snapshot);
+    while (list.length > MAX_REVISION_HISTORY) {
+      list.shift();
+    }
+  }
+  revisionHistory.set(deck.id, list);
+}
+
 function loadFromDisk() {
   if (!persistEnabled) return;
   let files: string[] = [];
@@ -98,7 +197,9 @@ function loadFromDisk() {
       if (isValidDeckId(entry?.value?.id) && entry.expires > now) {
         entry.value.revision = entry.value.revision ?? 1;
         entry.value.mode = entry.value.mode ?? "free";
+        entry.value.layoutState = deckHasUnmeasuredLayout(entry.value) ? "provisional" : "ready";
         decks.set(entry.value.id, entry);
+        recordRevisionSnapshot(entry.value);
       } else {
         fs.rmSync(path.join(dataDir, file), { force: true });
       }
@@ -115,14 +216,20 @@ function prune<T>(map: Map<string, Entry<T>>, onDisk = false, maxEntries = MAX_D
   for (const [key, entry] of map) {
     if (entry.expires < now) {
       map.delete(key);
-      if (onDisk) unlink(key);
+      if (onDisk) {
+        revisionHistory.delete(key);
+        unlink(key);
+      }
     }
   }
   while (map.size >= maxEntries) {
     const oldestKey = map.keys().next().value;
     if (!oldestKey) break;
     map.delete(oldestKey);
-    if (onDisk) unlink(oldestKey);
+    if (onDisk) {
+      revisionHistory.delete(oldestKey);
+      unlink(oldestKey);
+    }
   }
 }
 
@@ -143,6 +250,10 @@ function normalize(deck: Deck, id: string, source: DeckSource, revision: number)
     mode: deck.mode ?? "free",
     revision,
     source,
+    layoutState:
+      deckHasUnmeasuredLayout(deck) || (source === "user" && deck.layoutState === "provisional")
+        ? "provisional"
+        : "ready",
     updatedAt: new Date().toISOString(),
     slides: deck.slides.map((slide, index) => ({
       ...slide,
@@ -152,31 +263,110 @@ function normalize(deck: Deck, id: string, source: DeckSource, revision: number)
   };
 }
 
-function notify(deck: Deck) {
+function notify(deck: Deck, change: DeckChange = {}) {
   if (!deck.id) return;
   const set = listeners.get(deck.id);
   if (!set?.size) return;
   for (const listener of [...set]) {
     try {
-      listener(deck);
+      listener(deck, change);
     } catch (error) {
       console.error("Deck listener error:", error);
     }
   }
 }
 
-function put(deck: Deck): Deck {
+function put(deck: Deck, change: DeckChange = {}): Deck {
   prune(decks, true);
   const entry = { value: deck, expires: Date.now() + DECK_TTL_MS };
   // Re-insert so Map iteration order always reflects the most recent write.
   decks.delete(deck.id!);
   decks.set(deck.id!, entry);
+  recordRevisionSnapshot(deck);
   persist(entry);
-  notify(deck);
+  notify(deck, change);
   return deck;
 }
 
-export const deckStore = {
+function saveImpl(
+  deckOrId: string | Deck,
+  deckOrSourceOrOptions?: Deck | DeckSource | SaveDeckOptions,
+  maybeOptions?: SaveDeckOptions,
+): Deck {
+  let explicitId: string | undefined;
+  let deck: Deck;
+  let source: DeckSource = "user";
+  let expectedRevision: number | undefined;
+  let clientId: string | undefined;
+  let requireRevision = false;
+
+  if (typeof deckOrId === "string") {
+    explicitId = deckOrId;
+    deck = deckOrSourceOrOptions as Deck;
+    source = maybeOptions?.source ?? "user";
+    expectedRevision = maybeOptions?.expectedRevision;
+    clientId = maybeOptions?.clientId;
+    requireRevision = Boolean(maybeOptions?.requireRevision);
+  } else {
+    deck = deckOrId;
+    if (typeof deckOrSourceOrOptions === "string") {
+      source = deckOrSourceOrOptions;
+      expectedRevision = maybeOptions?.expectedRevision;
+      clientId = maybeOptions?.clientId;
+      requireRevision = Boolean(maybeOptions?.requireRevision);
+    } else if (deckOrSourceOrOptions && typeof deckOrSourceOrOptions === "object") {
+      const opts = deckOrSourceOrOptions as SaveDeckOptions;
+      source = opts.source ?? "user";
+      expectedRevision = opts.expectedRevision;
+      clientId = opts.clientId;
+      requireRevision = Boolean(opts.requireRevision);
+    }
+  }
+
+  const candidateId = explicitId ?? deck.id;
+  const existing = deckStore.get(candidateId);
+  if (existing && expectedRevision === undefined && requireRevision) {
+    throw new RevisionRequiredError(existing.id!, existing.revision ?? 1);
+  }
+  if (expectedRevision !== undefined && existing) {
+    const currentRevision = existing.revision ?? 1;
+    if (currentRevision !== expectedRevision) {
+      throw new RevisionConflictError(existing.id!, expectedRevision, existing);
+    }
+  }
+
+  const id = existing?.id ?? (candidateId && ID_PATTERN.test(candidateId) ? candidateId : newId());
+  const nextRevision = Math.max(existing?.revision ?? 0, deck.revision ?? 0) + 1;
+  const mode = deck.mode ?? existing?.mode ?? "free";
+  return put(normalize({ ...deck, mode, rawHtml: deck.rawHtml }, id, source, nextRevision), { clientId });
+}
+
+export interface DeckStore {
+  get(id: string | undefined): Deck | undefined;
+  latest(): Deck | undefined;
+  create(deck: Deck, source: DeckSource): Deck;
+  createBlank(title?: string, mode?: CanvasMode): Deck;
+  createSample(): Deck;
+  createFromHtml(html: string, source: DeckSource, options?: { title?: string; mode?: CanvasMode }): Deck;
+  createFromPptx(
+    bytes: Uint8Array,
+    source: DeckSource,
+    fallbackTitle?: string,
+    options?: { title?: string; mode?: CanvasMode },
+  ): Promise<Deck>;
+  save(deck: Deck, source?: DeckSource, options?: SaveDeckOptions): Deck;
+  save(deck: Deck, options?: SaveDeckOptions): Deck;
+  save(id: string, deck: Deck, options?: SaveDeckOptions): Deck;
+  getRevisionHistory(id: string | undefined): RevisionHistoryEntry[];
+  rollback(id: string, options: RollbackOptions): Deck;
+  subscribe(deckId: string, listener: DeckListener): () => void;
+  snapshot(deck: Deck): string;
+  readSnapshot(id: string): Deck | undefined;
+  snapshotPdfHtml(html: string, title?: string): string;
+  readPdfHtmlSnapshot(id: string): PdfHtmlSnapshot | undefined;
+}
+
+export const deckStore: DeckStore = {
   /** Look up a deck. Undefined when unknown or expired. */
   get(id: string | undefined): Deck | undefined {
     if (!isValidDeckId(id)) return undefined;
@@ -235,17 +425,46 @@ export const deckStore = {
   },
 
   /**
-   * Overwrite a deck. An unknown id (expired, or lost to a restart before
-   * persistence existed) is kept rather than replaced: the chat holds that
-   * id, and minting a new one would orphan every later tool call. Ids are
-   * unguessable, so writing to an unknown one cannot touch anyone else's.
+   * Overwrite a deck, optionally enforcing `expectedRevision` for optimistic locking.
+   * An unknown id (expired, or lost to a restart before persistence existed) is kept
+   * rather than replaced: the chat holds that id, and minting a new one would orphan
+   * every later tool call. Ids are unguessable, so writing to an unknown one cannot
+   * touch anyone else's.
    */
-  save(deck: Deck, source: DeckSource = "user"): Deck {
-    const existing = this.get(deck.id);
-    const id = existing?.id ?? (deck.id && ID_PATTERN.test(deck.id) ? deck.id : newId());
-    const nextRevision = Math.max(existing?.revision ?? 0, deck.revision ?? 0) + 1;
-    const mode = deck.mode ?? existing?.mode ?? "free";
-    return put(normalize({ ...deck, mode, rawHtml: deck.rawHtml }, id, source, nextRevision));
+  save: saveImpl as DeckStore["save"],
+
+  /** Compact metadata list of bounded in-memory revisions stored for a deck. */
+  getRevisionHistory(id: string | undefined): RevisionHistoryEntry[] {
+    if (!isValidDeckId(id) || !this.get(id)) return [];
+    const list = revisionHistory.get(id) ?? [];
+    return list.map(({ revision, updatedAt, source }) => ({ revision, updatedAt, source }));
+  },
+
+  /**
+   * Atomically restore a prior revision (defaulting to `expectedRevision - 1`).
+   * Always bumps the revision monotonically forward so SSE subscribers and clients
+   * never move backward.
+   */
+  rollback(id: string, options: RollbackOptions): Deck {
+    const existing = this.get(id);
+    if (!existing) {
+      throw new RollbackUnavailableError(id, options.targetRevision, [], `Unknown deck ${id}`);
+    }
+    const currentRevision = existing.revision ?? 1;
+    if (currentRevision !== options.expectedRevision) {
+      throw new RevisionConflictError(id, options.expectedRevision, existing);
+    }
+    const list = revisionHistory.get(id) ?? [];
+    const available = list.map((entry) => entry.revision);
+    const targetRevision = options.targetRevision ?? currentRevision - 1;
+    const match = list.find((entry) => entry.revision === targetRevision);
+    if (!match) {
+      throw new RollbackUnavailableError(id, targetRevision, available);
+    }
+    const restored = structuredClone(match.deck);
+    const nextRevision = currentRevision + 1;
+    const source = options.source ?? "agent";
+    return put(normalize(restored, id, source, nextRevision));
   },
 
   /** Subscribe to live updates for a specific deckId. Returns an unsubscribe function. */

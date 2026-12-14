@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Executive Memo — Q4 Infrastructure Consolidation</title>
+  <link href="https://fonts.googleapis.com/css2?family=Newsreader:wght@400;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    @page {
+      size: 210mm 297mm;
+      margin: 0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #e2e8f0;
+      font-family: "Inter", system-ui, sans-serif;
+      color: #0f172a;
+    }
+    .page {
+      width: 794px;
+      min-height: 1123px;
+      margin: 0 auto;
+      background: #ffffff;
+      padding: 52px 58px 56px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .memo-header {
+      border-bottom: 2px solid #0f172a;
+      padding-bottom: 18px;
+      margin-bottom: 22px;
+    }
+    .memo-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 14px;
+    }
+    .org-mark {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #1d4ed8;
+    }
+    .doc-ref {
+      font-size: 12px;
+      color: #64748b;
+      font-weight: 600;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-family: "Newsreader", Georgia, serif;
+      font-size: 28px;
+      line-height: 1.2;
+      font-weight: 700;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px 24px;
+      font-size: 12.5px;
+      color: #334155;
+    }
+    .meta-grid strong {
+      color: #0f172a;
+    }
+    .callout {
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+      background: #eff6ff;
+      border-left: 4px solid #1d4ed8;
+      border-radius: 0 8px 8px 0;
+      padding: 14px 16px;
+      margin: 0 0 22px;
+    }
+    .callout svg {
+      width: 20px;
+      height: 20px;
+      flex: 0 0 auto;
+      margin-top: 2px;
+    }
+    .callout-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #1e3a8a;
+      margin: 0 0 4px;
+    }
+    .callout p {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: #1e40af;
+    }
+    h2 {
+      font-size: 14.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #0f172a;
+      margin: 20px 0 8px;
+    }
+    p.body-copy {
+      margin: 0 0 12px;
+      font-size: 13px;
+      line-height: 1.6;
+      color: #334155;
+    }
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      margin: 14px 0 18px;
+    }
+    .summary-box {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .summary-box h3 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .summary-box p {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: #475569;
+    }
+    ul, ol {
+      margin: 6px 0 14px;
+      padding-left: 20px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: #334155;
+    }
+    li { margin-bottom: 4px; }
+    ul ul, ol ul {
+      margin: 4px 0 4px;
+      font-size: 12.5px;
+      color: #475569;
+    }
+    .signature-block {
+      margin-top: 28px;
+      padding-top: 18px;
+      border-top: 1px solid #cbd5e1;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+    }
+    .sig-left svg {
+      width: 160px;
+      height: 44px;
+      display: block;
+      margin-bottom: 4px;
+    }
+    .sig-name {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .sig-role {
+      font-size: 12px;
+      color: #64748b;
+    }
+    .sig-approval {
+      text-align: right;
+      font-size: 12px;
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <article class="page">
+    <div>
+      <header class="memo-header">
+        <div class="memo-top">
+          <span class="org-mark">Helios Logistics Group · Executive Memorandum</span>
+          <span class="doc-ref">REF: HLG-2026-Q4-019</span>
+        </div>
+        <h1>Consolidating Regional Warehouse Telemetry Into a Single Managed Cluster</h1>
+        <div class="meta-grid">
+          <div><strong>To:</strong> Executive Operating Committee</div>
+          <div><strong>Date:</strong> November 14, 2026</div>
+          <div><strong>From:</strong> Martin Weber, VP Platform Engineering</div>
+          <div><strong>Classification:</strong> Internal Decision Brief</div>
+        </div>
+      </header>
+
+      <div class="callout">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="12"/>
+          <line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <div>
+          <div class="callout-title">Decision Requested by November 28, 2026</div>
+          <p>Approve $140K in one-time migration budget to retire three self-managed telemetry clusters, unlocking $520K in annual infrastructure and on-call savings starting Q2 2027.</p>
+        </div>
+      </div>
+
+      <h2>Executive Summary</h2>
+      <p class="body-copy">
+        Our European distribution hubs currently maintain separate time-series databases with divergent retention rules and manual patching schedules. Consolidating these workloads onto a single managed multi-zone cluster reduces operational toil while tightening incident recovery times from 45 minutes to under 4 minutes.
+      </p>
+
+      <div class="two-col">
+        <div class="summary-box">
+          <h3>Financial Impact</h3>
+          <p>Payback period is 3.2 months after cutover. Reserved compute commitments and automated cold-tier archival cut monthly storage bills by 41%.</p>
+        </div>
+        <div class="summary-box">
+          <h3>Primary Risk &amp; Mitigation</h3>
+          <p>Dual ingestion runs for 21 days prior to retirement so site supervisors can validate barcode-scanner dashboards side by side before cutover.</p>
+        </div>
+      </div>
+
+      <h2>Migration Milestones</h2>
+      <ol>
+        <li>
+          <strong>Foundation &amp; Security Sign-Off (Weeks 1–3)</strong>
+          <ul>
+            <li>Provision EU-Central managed cluster with private peering to all six hubs.</li>
+            <li>Complete SOC 2 change-control review and encrypted backup restoration drill.</li>
+          </ul>
+        </li>
+        <li>
+          <strong>Dual Ingestion &amp; Parity Verification (Weeks 4–6)</strong>
+          <ul>
+            <li>Mirror live conveyor and cold-chain sensor streams at 100% volume.</li>
+            <li>Confirm p99 query latency remains below 220 ms during morning dispatch peaks.</li>
+          </ul>
+        </li>
+        <li>
+          <strong>Cutover &amp; Legacy Decommissioning (Weeks 7–8)</strong>
+          <ul>
+            <li>Redirect operational dashboards and archive legacy volumes to immutable storage.</li>
+          </ul>
+        </li>
+      </ol>
+
+      <h2>Dependencies &amp; Open Actions</h2>
+      <ul>
+        <li>Procurement to finalize three-year committed-use addendum with cloud provider.</li>
+        <li>Regional IT leads in Rotterdam and Munich to schedule a 30-minute maintenance window.</li>
+      </ul>
+    </div>
+
+    <footer class="signature-block">
+      <div class="sig-left">
+        <svg viewBox="0 0 180 48" fill="none">
+          <path d="M12 34 C24 12, 34 10, 40 30 C46 14, 58 14, 64 31 C76 26, 92 22, 110 28 C126 16, 140 34, 166 24" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div class="sig-name">Martin Weber</div>
+        <div class="sig-role">Vice President, Platform Engineering</div>
+      </div>
+      <div class="sig-approval">
+        <div><strong>Approval Status:</strong> Pending Committee Review</div>
+        <div>Page 1 of 1 · A4 Format</div>
+      </div>
+    </footer>
+  </article>
+</body>
+</html>

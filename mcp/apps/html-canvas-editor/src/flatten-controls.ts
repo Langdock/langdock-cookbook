@@ -538,11 +538,11 @@ export function detectInteraction(
 ): InteractiveFields {
   const handler = attrs.onclick || "";
   const controlled = attrs["aria-controls"] || attrs["data-target"] || "";
-  const tab = attrs["data-tab"] || controlled;
+  const tab = attrs["data-tab-target"] || attrs["data-tab"] || controlled;
   if (
     tab &&
     (attrs.role === "tab" ||
-      "data-tab" in attrs ||
+      "data-tab" in attrs || "data-tab-target" in attrs ||
       attrs["data-toggle"] === "tab" ||
       ("aria-controls" in attrs && "aria-selected" in attrs))
   ) {

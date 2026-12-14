@@ -29,8 +29,8 @@ Designed with approachable, jargon-free controls (no CSS, DOM, or hex/px termino
 ### 3. Bidirectional MCP Sync
 The assistant and user collaborate on the same live deck (`deckId`):
 1. **Open once (`open_slide_canvas`)**: Opens the interactive canvas widget in chat from raw HTML, an attached `.html` or `.pptx` file, or a blank page/slide, returning a `deckId`.
-2. **Read live user edits (`read_canvas`)**: User edits auto-save immediately to the server (`PUT /api/decks/:id` and `ui/update-model-context`). Before making follow-up changes, the assistant calls `read_canvas(deckId)` to inspect the user's latest text and layout changes.
-3. **Push targeted AI updates in place (`update_canvas`)**: The assistant calls `update_canvas(deckId, ...)` to update the existing deck in place. The open canvas widget subscribes to Server-Sent Events (`GET /api/decks/:id/events`) and applies the agent's update live on screen without opening a duplicate widget card.
+2. **Patch directly (`patch_canvas`)**: The editor publishes the active page, revision, selected IDs and landmarks. Send `deckId`, `expectedRevision` and an ordered `ops` array in one call. `read_canvas` is for unlisted targets, complete copy or refreshing stale state.
+3. **Stay in sync**: The editor receives the saved revision via Server-Sent Events (`GET /api/decks/:id/events`). Only new `insert_html_block` fragments need browser layout; the server checks the revision again after compilation. Reserve `update_canvas` for full replacement.
 
 ---
 
@@ -38,7 +38,7 @@ The assistant and user collaborate on the same live deck (`deckId`):
 
 - **Node.js** 20+
 - **pnpm**
-- **Chromium** (optional, required for PDF export; included in the provided `Dockerfile`)
+- **Chromium** (set `CHROMIUM_PATH` for rich block layout, PDF export and browser tests; included in the provided `Dockerfile`)
 
 ---
 
@@ -121,19 +121,27 @@ The server starts on `http://localhost:8788`:
 | Tool | UI | Description |
 |---|---|---|
 | `open_slide_canvas` | Yes (`ui://html-canvas/editor.html`) | **Call first** to open, load, or create an HTML document, report, dashboard, or `.pptx` deck in the visual canvas. Accepts `file` (chat file attachment `.html` or `.pptx`), `html` (raw HTML markup), `deckId`, `title`, and `mode` (`"free"` default for unboxed pages, `"slide"` for 16:9 slides). |
-| `read_canvas` | No | Read the latest state, layer breakdown, and HTML of an already-open canvas (`deckId`), including all inline text and visual edits made by the user in the UI. Always call before `update_canvas`. |
+| `read_canvas` | No | Read the latest state, layer breakdown, and HTML of an already-open canvas (`deckId`), including all inline text and visual edits made by the user in the UI. |
+| `patch_canvas` | No | Apply up to 100 targeted edits atomically and return final bounds, overlaps and replacements. |
 | `update_canvas` | No | Update an already-open canvas (`deckId`) live in place via SSE (`html`, `file`, `title`, or `mode`) without opening a duplicate widget card in chat. |
 | `export_slides_html` | No | Export `deckId` as a self-contained HTML file and return a `resource_link` (`file:///slides/<deckId>.html`) so the MCP host attaches the downloadable `.html` file. |
 | `export_slides_pptx` | No | Export `deckId` as a native, editable `.pptx` PowerPoint file and return a `resource_link` (`file:///slides/<deckId>.pptx`). |
 | `export_slides_pdf` | No | Render `deckId` (or direct `html` / attached `.html`) as a print-ready `.pdf` via headless Chromium and return a `resource_link` (`file:///slides/<deckId>.pdf`). |
 | `save_deck` | App-only | Internal fallback save tool (`_meta.ui.visibility: ["app"]`) used by the canvas UI when direct HTTP `PUT` is unavailable. |
+| `get_canvas_guide` | No | Optional fallback for hosts without resources; request `editing`, `html-authoring` or `interactive-widgets`. |
 
 ### Resources
 
+- `canvas://guide/editing`, `canvas://guide/html-authoring`, `canvas://guide/interactive-widgets` — assistant playbooks, available on demand.
+- `canvas://deck/{deckId}/outline` — compact live revision, page dimensions, sections, landmarks, controls and custom fonts.
 - `ui://html-canvas/editor.html` — The single-file bundled interactive editor UI served to the MCP host.
 - `file:///slides/{deckId}.html` — Downloadable HTML file resource.
 - `file:///slides/{deckId}.pptx` — Downloadable PowerPoint `.pptx` resource.
 - `file:///slides/{deckId}.pdf` — Downloadable PDF file resource.
+
+### Prompts and companion skill
+
+Hosts can request `create_html_page`, `create_slide_deck`, `add_interactive_widget` or `polish_canvas_layout`. The [companion skill](skills/html-canvas-editor/SKILL.md) bundles the same recipes. After editing `src/model-guides.ts`, run `pnpm exec tsx scripts/sync-canvas-guides.ts` and commit both generated references.
 
 ---
 

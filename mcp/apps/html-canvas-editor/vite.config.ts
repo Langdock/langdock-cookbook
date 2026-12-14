@@ -15,6 +15,6 @@ export default defineConfig({
       input: path.join(root, "mcp-app.html"),
     },
     outDir: "dist",
-    emptyOutDir: true,
+    emptyOutDir: process.env.NODE_ENV !== "development", // keep the concurrent compiler watch output
   },
 });

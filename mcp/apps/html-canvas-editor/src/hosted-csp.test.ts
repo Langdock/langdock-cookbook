@@ -126,7 +126,7 @@ test("open_slide_canvas omits oversized inline deck when baseUrl is set to stay 
   const hugeDeck = makeTestDeck("hugedeck12345", "Large Guide");
   hugeDeck.rawHtml = `<section>${"A".repeat(MAX_INLINE_DECK_BYTES + 10_000)}</section>`;
   assert.equal(shouldOmitInlineDeck(hugeDeck, "https://canvas.example.com"), true);
-  assert.equal(shouldOmitInlineDeck(hugeDeck, ""), false);
+  assert.equal(shouldOmitInlineDeck(hugeDeck, ""), true, "compact hydration must not depend on PUBLIC_URL");
 
   const server = createServer("https://canvas.example.com");
   const client = new Client({ name: "offload-test-client", version: "1.0.0" });
@@ -211,7 +211,7 @@ test("HTTP deck endpoints expose wildcard CORS headers for opaque-origin sandbox
     const putRes = await fetch(`${base}/api/decks/${saved.id}`, {
       method: "PUT",
       headers: { Origin: "null", "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, title: "CORS Updated" }),
+      body: JSON.stringify({ ...body, title: "CORS Updated", expectedRevision: body.revision }),
     });
     assert.equal(putRes.status, 200);
     assert.equal(putRes.headers.get("access-control-allow-origin"), "*");

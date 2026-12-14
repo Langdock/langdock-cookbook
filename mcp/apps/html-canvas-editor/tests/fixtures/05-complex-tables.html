@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CloudGuard Enterprise — Pricing &amp; Capability Matrix</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f8fafc;
+      color: #0f172a;
+      font-family: "Inter", system-ui, sans-serif;
+      padding: 32px 36px 48px;
+    }
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+    }
+    .header {
+      margin-bottom: 24px;
+    }
+    .header h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .header p {
+      margin: 0;
+      color: #475569;
+      font-size: 15px;
+    }
+    .table-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    thead th {
+      background: #0f172a;
+      color: #f8fafc;
+      text-align: left;
+      padding: 14px 16px;
+      font-weight: 600;
+      border-bottom: 1px solid #1e293b;
+      vertical-align: bottom;
+    }
+    thead th.num {
+      text-align: right;
+    }
+    thead tr.tier-group th {
+      background: #1e293b;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: #94a3b8;
+      padding: 9px 16px;
+    }
+    tbody td {
+      padding: 13px 16px;
+      border-bottom: 1px solid #e2e8f0;
+      vertical-align: top;
+      color: #1e293b;
+      line-height: 1.45;
+    }
+    tbody tr:nth-child(even) {
+      background: #f8fafc;
+    }
+    tbody td.cat-cell {
+      background: #f1f5f9;
+      font-weight: 700;
+      color: #0f172a;
+      border-right: 1px solid #e2e8f0;
+      width: 150px;
+    }
+    tbody td.num, tfoot td.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+    .desc {
+      display: block;
+      font-size: 12.5px;
+      color: #64748b;
+      margin-top: 3px;
+    }
+    .pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .pill-blue { background: #dbeafe; color: #1d4ed8; }
+    .pill-green { background: #dcfce7; color: #15803d; }
+    .pill-amber { background: #fef3c7; color: #b45309; }
+    .pill-purple { background: #ede9fe; color: #6d28d9; }
+    .icon-cell {
+      text-align: center;
+      vertical-align: middle;
+    }
+    .check-svg {
+      width: 18px;
+      height: 18px;
+      display: inline-block;
+      vertical-align: middle;
+    }
+    tfoot td {
+      background: #f1f5f9;
+      padding: 15px 16px;
+      font-weight: 700;
+      color: #0f172a;
+      border-top: 2px solid #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>CloudGuard Annual Plan &amp; SLA Comparison</h1>
+      <p>Side-by-side breakdown of governance controls, retention limits, and contracted uptime commitments across tiers.</p>
+    </div>
+
+    <div class="table-card">
+      <table>
+        <thead>
+          <tr class="tier-group">
+            <th colspan="2">Capability &amp; Operational Scope</th>
+            <th colspan="2">Self-Managed Plans</th>
+            <th colspan="2">Dedicated Enterprise</th>
+          </tr>
+          <tr>
+            <th>Domain</th>
+            <th>Feature &amp; Implementation Detail</th>
+            <th class="num">Growth</th>
+            <th class="num">Business <span class="pill pill-blue">Popular</span></th>
+            <th class="num">Enterprise</th>
+            <th class="num">Annual Cap</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="cat-cell" rowspan="3">Identity &amp; Governance</td>
+            <td>
+              <strong>SAML 2.0 &amp; SCIM Provisioning</strong>
+              <span class="desc">Automated group sync, just-in-time role assignment, and deprovisioning hooks for Okta and Entra ID.</span>
+            </td>
+            <td class="icon-cell">
+              <svg class="check-svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="#e2e8f0"/><path d="M7 10h6" stroke="#64748b" stroke-width="2" stroke-linecap="round"/></svg>
+            </td>
+            <td class="icon-cell">
+              <svg class="check-svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="#dcfce7"/><path d="M6 10.5l2.5 2.5L14 7.5" fill="none" stroke="#15803d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </td>
+            <td class="icon-cell">
+              <svg class="check-svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="#dcfce7"/><path d="M6 10.5l2.5 2.5L14 7.5" fill="none" stroke="#15803d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </td>
+            <td class="num">Unlimited</td>
+          </tr>
+          <tr>
+            <td>
+              <strong>Customer-Managed Encryption Keys</strong>
+              <span class="desc">Bring your own AWS KMS or Azure Key Vault root key with hourly rotation verification and instant revocation.</span>
+            </td>
+            <td class="num"><span class="pill pill-amber">Add-on</span></td>
+            <td class="num"><span class="pill pill-amber">Add-on</span></td>
+            <td class="num"><span class="pill pill-green">Included</span></td>
+            <td class="num">4 Regions</td>
+          </tr>
+          <tr>
+            <td>
+              <strong>Immutable Audit Log Export</strong>
+              <span class="desc">Streaming SIEM delivery to Splunk, Datadog, or S3 Parquet buckets with cryptographic tamper seals.</span>
+            </td>
+            <td class="num">30 Days</td>
+            <td class="num">365 Days</td>
+            <td class="num">7 Years</td>
+            <td class="num">50 TB/yr</td>
+          </tr>
+          <tr>
+            <td class="cat-cell" rowspan="2">Reliability &amp; Support</td>
+            <td>
+              <strong>Contracted Availability SLA</strong>
+              <span class="desc">Financially backed monthly uptime guarantee measured across active multi-zone ingress endpoints.</span>
+            </td>
+            <td class="num">99.50%</td>
+            <td class="num">99.90%</td>
+            <td class="num">99.99%</td>
+            <td class="num">24/7 Pager</td>
+          </tr>
+          <tr>
+            <td>
+              <strong>Private Link &amp; Regional Residency</strong>
+              <span class="desc">Zero-public-internet ingress over AWS PrivateLink with EU-only processing guarantees. <span class="pill pill-purple">Beta</span></span>
+            </td>
+            <td class="num">—</td>
+            <td class="num">$1,200/mo</td>
+            <td class="num"><span class="pill pill-green">Included</span></td>
+            <td class="num">12 VPCs</td>
+          </tr>
+        </tbody>
+        <tfoot>
+          <tr>
+            <td colspan="2">Estimated Annual Commitment (100 Seats, Billed Annually)</td>
+            <td class="num">$18,000</td>
+            <td class="num">$42,000</td>
+            <td class="num">$96,000</td>
+            <td class="num">Custom</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  </div>
+</body>
+</html>
