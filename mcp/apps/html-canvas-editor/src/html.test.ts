@@ -216,7 +216,7 @@ test("multi-section report and dashboard HTML stays in single-page free mode", (
           </ul>
           <h3>Open questions</h3>
           <ul>
-            <li><span class="badge" style="background:#fef3c7;color:#92400e">VERIFY</span> <strong>Latency target.</strong> The latest benchmark was recorded in Q3.</li>
+            <li><span class="badge" style="background:#fef3c7;color:#92400e">VERIFY</span> <strong>Latency target.</strong> The latest measurement was recorded in Q3.</li>
             <li><span class="badge" style="background:#fef3c7;color:#92400e">VERIFY</span> <strong>Region count.</strong> Confirm active failover regions before launch.</li>
           </ul>
         </section>
@@ -256,13 +256,13 @@ test("preserves inline HTML formatting across export and falls back cleanly when
   const deck = emptyDeck("Inline Formatting");
   const richText = {
     ...defaultComponent("text", 120, 160),
-    text: "Latency target. The latest benchmark was recorded in Q3.",
-    html: "<strong>Latency target.</strong> The latest benchmark was recorded in Q3.",
+    text: "Latency target. The latest measurement was recorded in Q3.",
+    html: "<strong>Latency target.</strong> The latest measurement was recorded in Q3.",
   };
   deck.slides[0]!.components.push(richText);
 
   const exported = deckToHtml(deck);
-  assert.match(exported, /<strong>Latency target\.<\/strong> The latest benchmark was recorded in Q3\./);
+  assert.match(exported, /<strong>Latency target\.<\/strong> The latest measurement was recorded in Q3\./);
 
   const bare = exported.replace(/<script type="application\/json" id="deck-data">[\s\S]*?<\/script>/, "");
   const restored = htmlToDeck(bare);
@@ -273,9 +273,9 @@ test("preserves inline HTML formatting across export and falls back cleanly when
   assert.equal(stripInlineHtmlToText(restoredText.html!), restoredText.text);
 
   // When a user edits the plain text in the canvas, stale inline HTML is ignored on export.
-  restoredText.text = "Updated latency benchmark confirmed for Q4.";
+  restoredText.text = "Updated latency measurement confirmed for Q4.";
   const reExported = deckToHtml(restored);
-  assert.match(reExported, /Updated latency benchmark confirmed for Q4\./);
+  assert.match(reExported, /Updated latency measurement confirmed for Q4\./);
   assert.ok(!reExported.includes("<strong>Latency target.</strong>"));
 });
 

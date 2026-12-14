@@ -1,5 +1,5 @@
 /**
- * Langdock Chat V2 offloads tool results above ~50 KB to disk and hands the
+ * Some MCP hosts offload tool results above ~50 KB to disk and hand the
  * model a truncated `{ excerpt, spilled: true }` envelope. Every model-facing
  * result therefore keeps its text blocks + structuredContent under one budget.
  * Image blocks are separate MCP content and are not counted here.

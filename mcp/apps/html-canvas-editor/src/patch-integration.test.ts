@@ -7,7 +7,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import puppeteer from "puppeteer-core";
 import { createApp } from "../main.ts";
 import { createServer } from "../server.ts";
-import { boltonGuide } from "../tests/fixtures/bolton.ts";
+import { sampleGuide } from "../tests/fixtures/sample-guide.ts";
 import { closeBlockCompiler } from "./block-compiler.ts";
 import { overlapArea } from "./patch-layout.ts";
 import type { PatchOp, PatchResult } from "./patch.ts";
@@ -33,24 +33,24 @@ async function connect(t: TestContext) {
   return { client, patch, call };
 }
 
-test("MCP one-call Bolton edit, precise reads and composite movement never launch Chromium", async t => {
+test("MCP one-call Sample edit, precise reads and composite movement never launch Chromium", async t => {
   const launch = t.mock.method(puppeteer, "launch", () => { throw new Error("Unexpected browser"); });
   const { client, call, patch } = await connect(t);
   const tools = await client.listTools();
   assert.match(tools.tools.find(tool => tool.name === "patch_canvas")!.description!, /directly in one call/);
-  const guide = boltonGuide();
+  const guide = sampleGuide();
   const id = deckStore.create(guide, "user").id!;
   const result = await patch(id, 1, [
-    { op: "update_element", id: "headline", text: "Get more out of\nRobin.", preserveFormatting: true },
-    { op: "add_element", id: "visit", kind: "button", text: "Visit Bolton ↗", matchStyleFrom: "start",
-      href: "https://www.bolton.com/", place: { relativeTo: "start", position: "right_of" } },
+    { op: "update_element", id: "headline", text: "Get more out of\nTeam.", preserveFormatting: true },
+    { op: "add_element", id: "visit", kind: "button", text: "Visit Sample ↗", matchStyleFrom: "start",
+      href: "https://example.com/guide", place: { relativeTo: "start", position: "right_of" } },
   ]);
   const layers = deckStore.get(id)!.slides[0].components;
   const visit = layers.at(-1)!;
-  assert.equal(layers[1].html, "Get more out of<br><strong>Robin.</strong>");
-  assert.equal(layers[5].text, "paste it into Bolton AI Pro.");
+  assert.equal(layers[1].html, "Get more out of<br><strong>Team.</strong>");
+  assert.equal(layers[5].text, "paste it into Sample Workspace Pro.");
   assert.equal(visit.background, layers[2].background);
-  assert.equal(visit.text, "Visit Bolton ↗");
+  assert.equal(visit.text, "Visit Sample ↗");
   assert.ok(visit.x >= 440);
   assert.ok(layers.slice(1, -1).filter(c => c.type !== "container").every(c => !overlapArea(c, visit)));
   assert.deepEqual(result.overlaps, []);
@@ -60,9 +60,9 @@ test("MCP one-call Bolton edit, precise reads and composite movement never launc
   assert.ok((read.structuredContent?.sections as unknown[]).length);
   assert.match(JSON.stringify(read.content), /id=start x=280 y=220 w=160 .*bg=#fa0.*fontSize=18.*radius=/);
   const edit = await patch(id, 2, [{ op: "move_element", id: "visit", x: 40.5, y: 226 },
-    { op: "find_replace", componentIds: ["visit"], find: "Bolton", replace: "Robin", expectedMatches: 1 }]);
+    { op: "find_replace", componentIds: ["visit"], find: "Sample", replace: "Team", expectedMatches: 1 }]);
   assert.equal(edit.elements[0].x, 40.5);
-  assert.equal(edit.replacements![0].after, "Visit Robin ↗");
+  assert.equal(edit.replacements![0].after, "Visit Team ↗");
   assert.deepEqual(edit.matches, edit.replacements);
   const group = emptyDeck();
   group.slides[0].components = (["container", "text", "image"] as const).map((type, i) => ({
@@ -114,7 +114,7 @@ test("MCP rechecks the revision after real asynchronous block compilation", brow
 
 test("warm Chromium → MCP → hosted editor: rich layers, live context and preview state survive SSE", browserOnly, async t => {
   const { patch } = await connect(t);
-  const guide = boltonGuide();
+  const guide = sampleGuide();
   const id = deckStore.create(guide, "user").id!;
   const previous = process.env.EXTRA_FONT_HOSTS;
   process.env.EXTRA_FONT_HOSTS = "127.0.0.1";
@@ -164,7 +164,7 @@ test("warm Chromium → MCP → hosted editor: rich layers, live context and pre
   assert.equal(context.slideCount, 1);
   assert.equal(context.selected[0].id, "headline");
   assert.equal(context.selected[0].bounds.x, 40);
-  assert.match(context.selected[0].text, /Bolton AI Pro/);
+  assert.match(context.selected[0].text, /Sample Workspace Pro/);
   assert.match(context.hint, /expectedRevision=1/);
   assert.equal(context.landmarks[0].id, "headline");
   assert.equal(context.landmarks[0].x, 40);

@@ -12,11 +12,11 @@ On demand: canvas://guide/editing, canvas://guide/html-authoring or live canvas:
 
 // The same examples power the playbook and per-operation validation feedback.
 export const OP_EXAMPLES = [
-  { op: "update_element", id: "title", text: "Get started\nwith Robin", preserveFormatting: true },
+  { op: "update_element", id: "title", text: "Get started\nwith your team", preserveFormatting: true },
   { op: "move_element", id: "cta", dx: 16 },
-  { op: "add_element", kind: "button", text: "Visit Bolton ↗", href: "https://www.bolton.com/", matchStyleFrom: "cta",
+  { op: "add_element", kind: "button", text: "Read the guide ↗", href: "https://example.com/guide", matchStyleFrom: "cta",
     place: { relativeTo: "cta", position: "right_of", align: "center", gap: 12 } },
-  { op: "find_replace", componentIds: ["title"], find: "Bolton", replace: "Robin", expectedMatches: 1 },
+  { op: "find_replace", componentIds: ["title"], find: "Basic", replace: "Plus", expectedMatches: 1 },
   { op: "bulk_update", where: { groupId: "labels", types: ["text"] }, set: { color: "#163b61" } },
   { op: "align_elements", ids: ["a", "b"], alignment: "top" },
   { op: "distribute_elements", ids: ["a", "b", "c"], axis: "horizontal", gap: 20 },

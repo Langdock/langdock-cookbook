@@ -169,13 +169,16 @@ test("deckToPdf exports multi-slide 16:9 presentation with matching slide page d
   });
 });
 
-test("real Chromium flatten + deckToPdf embeds zero Type 3 fonts for inline bold and preserves A4 size and list markers", async () => {
-  const regularTtf = fs
-    .readFileSync("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
-    .toString("base64");
-  const boldTtf = fs
-    .readFileSync("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf")
-    .toString("base64");
+const testFontPair = [
+  ["/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"],
+  ["/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"],
+  ["/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"],
+].find(pair => pair.every(file => fs.existsSync(file)));
+
+test("real Chromium flatten + deckToPdf embeds zero Type 3 fonts for inline bold and preserves A4 size and list markers", {
+  skip: testFontPair ? false : "Install Liberation Sans or Arial regular and bold test fonts",
+}, async () => {
+  const [regularTtf, boldTtf] = testFontPair!.map(file => fs.readFileSync(file).toString("base64"));
 
   const sourceHtml = `<!DOCTYPE html>
 <html>

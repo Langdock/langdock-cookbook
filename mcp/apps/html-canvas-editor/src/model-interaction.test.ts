@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { parse } from "yaml";
 import { createServer } from "../server.ts";
-import { boltonGuide } from "../tests/fixtures/bolton.ts";
+import { sampleGuide } from "../tests/fixtures/sample-guide.ts";
 import { GUIDES, OP_EXAMPLES, SERVER_INSTRUCTIONS, WIDGETS } from "./model-guides.ts";
 import { patchOpsSchema } from "./patch.ts";
 import { deckStore } from "./store.ts";
@@ -70,7 +70,7 @@ test("tools have stable order, official hints, canonical ops schema and app-only
   assert.equal(tools.find(t => t.name === "update_canvas")!.annotations?.destructiveHint, true);
   assert.deepEqual(tools.find(t => t.name === "save_deck")!._meta?.ui,
     { resourceUri: "ui://html-canvas/editor.html", visibility: ["app"] });
-  const deck = deckStore.create(boltonGuide(), "user");
+  const deck = deckStore.create(sampleGuide(), "user");
   assert.equal((await call("save_deck", { deck, expectedRevision: 1 })).structuredContent?.revision, 2);
   const schema = tools.find(t => t.name === "patch_canvas")!.inputSchema;
   assert.ok(schema.required?.includes("ops"));
@@ -98,7 +98,7 @@ test("assistant resources, fallback tool and live outline expose current measure
   }
   const template = (await client.listResourceTemplates()).resourceTemplates.find(r => r.uriTemplate === "canvas://deck/{deckId}/outline");
   assert.equal(template?.mimeType, "application/json");
-  const guide = boltonGuide();
+  const guide = sampleGuide();
   guide.slides[0].components[1].fontFamily = "Brand Face";
   const deck = deckStore.create(guide, "user");
   const read = async () => JSON.parse(await readText(`canvas://deck/${deck.id}/outline`));
@@ -138,7 +138,7 @@ test("the four MCP prompts list, validate and interpolate their arguments", asyn
 
 test("patch failures return retryable revision, typed candidates, match previews and schema examples without saving", async t => {
   const { call } = await connect(t);
-  const deck = deckStore.create(boltonGuide(), "user");
+  const deck = deckStore.create(sampleGuide(), "user");
   const fail = async (op: unknown, expectedRevision = 1) => {
     const response = await call("patch_canvas", { deckId: deck.id, expectedRevision,
       ops: [{ op: "update_deck", title: "Never saved" }, op] });
@@ -155,7 +155,7 @@ test("patch failures return retryable revision, typed candidates, match previews
     { op: "move_element", id: "hedline", dy: 1 },
     { op: "add_element", kind: "button", matchStyleFrom: "headlin" },
     { op: "add_element", kind: "button", place: { relativeTo: "headlin", position: "below" } },
-    { op: "update_element", selector: { text: "Bolton AI" }, text: "new" },
+    { op: "update_element", selector: { text: "Sample Workspace" }, text: "new" },
   ]) {
     const err = await fail(op);
     assert.equal(err.code, "target_error");
@@ -170,11 +170,11 @@ test("patch failures return retryable revision, typed candidates, match previews
     }
   }
   for (const expectedMatches of [1, undefined]) {
-    const mismatch = await fail({ op: "find_replace", find: "Bolton AI Pro", replace: "Robin", expectedMatches });
+    const mismatch = await fail({ op: "find_replace", find: "Sample Workspace Pro", replace: "Team", expectedMatches });
     assert.equal(mismatch.matchCount, 2);
     const matches = mismatch.matches as { id: string; snippet: string; visible: boolean }[];
     assert.deepEqual(matches.map(m => m.id), ["headline", "detail"]);
-    assert.ok(matches.every(m => m.visible && m.snippet.includes("Bolton")));
+    assert.ok(matches.every(m => m.visible && m.snippet.includes("Sample")));
   }
   for (const op of [{ op: "move_element", id: "start", x: "right" }, { op: "add_element" }]) {
     const invalid = await fail(op);
@@ -198,7 +198,7 @@ const hasChromium = (() => { try { return !!findChromiumExecutable(); } catch { 
 test("cookbook fragments compile in patch_canvas including data-tab-target panels", { skip: !hasChromium }, async t => {
   t.after(closeBlockCompiler);
   const { call } = await connect(t);
-  const deck = deckStore.create(boltonGuide(), "user");
+  const deck = deckStore.create(sampleGuide(), "user");
   const html = Object.values(WIDGETS).join("\n");
   const response = await call("patch_canvas", { deckId: deck.id, expectedRevision: 1,
     ops: [{ op: "insert_html_block", html, width: 680, x: 20, y: 380 }] });

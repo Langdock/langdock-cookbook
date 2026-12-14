@@ -11,9 +11,9 @@ export const readDescription = `${directPatch} Inspect a paginated index with ex
 export const patchDescription = [
   directPatch, "Apply 1–100 ordered ops atomically; deckId and expectedRevision are required (expectedRevision is optional only with dryRun:true). Examples of ops:",
   '{"op":"move_element","id":"cta","x":40,"y":200} (peers move together); update_element accepts x,y,w,h directly or under set.',
-  '{"op":"update_element","id":"title","text":"Welcome to Robin","preserveFormatting":true}',
-  '{"op":"add_element","kind":"button","text":"Visit Bolton ↗","href":"https://www.bolton.com/","matchStyleFrom":"cta","place":{"relativeTo":"cta","position":"right_of","gap":12}}',
-  '{"op":"find_replace","componentIds":["title"],"find":"Bolton","replace":"Robin","expectedMatches":1}',
+  '{"op":"update_element","id":"title","text":"Welcome to the team","preserveFormatting":true}',
+  '{"op":"add_element","kind":"button","text":"Read the guide ↗","href":"https://example.com/guide","matchStyleFrom":"cta","place":{"relativeTo":"cta","position":"right_of","gap":12}}',
+  '{"op":"find_replace","componentIds":["title"],"find":"Basic","replace":"Plus","expectedMatches":1}',
   '{"op":"insert_html_block","width":520,"html":"<details><summary>FAQ</summary><p>Answer</p></details>","place":{"relativeTo":"intro","position":"below","autoShiftBelow":true}} (script-free, browser layout).',
   '{"op":"insert_section","below":"hero","html":"<section>…</section>"} / {"op":"replace_section","groupId":"pricing","html":"<section>…</section>"} for full-width page bands.',
   "Set dryRun:true (plus preview:true for a picture) to try complex multi-op refactors without saving. Undo with undo_canvas; inspect the render with snapshot_canvas.",

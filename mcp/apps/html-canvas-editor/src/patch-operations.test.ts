@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boltonGuide } from "../tests/fixtures/bolton.ts";
+import { sampleGuide } from "../tests/fixtures/sample-guide.ts";
 import { htmlToDeck } from "./html.ts";
 import { applyCanvasPatch, applyPatch, type Layer, type PatchOp } from "./patch.ts";
 import { defaultComponent, emptyDeck, type Deck, type SlideComponent } from "./types.ts";
@@ -15,8 +15,8 @@ const deckOf = (...components: SlideComponent[]) => { const d = emptyDeck(); d.s
 const run = (deck: Deck, ...ops: PatchOp[]) => applyCanvasPatch(deck, ops);
 
 // ── 1. Directional place honesty ───────────────────────────────────────────
-test("Bolton right_of lands strictly right of Start on its row and reports honest telemetry", () => {
-  const result = run(boltonGuide(), { op: "add_element", id: "visit", kind: "button", text: "Visit Bolton ↗", matchStyleFrom: "start",
+test("Sample right_of lands strictly right of Start on its row and reports placement results", () => {
+  const result = run(sampleGuide(), { op: "add_element", id: "visit", kind: "button", text: "Visit Sample ↗", matchStyleFrom: "start",
     place: { relativeTo: "start", position: "right_of" } });
   const visit = byId(result.deck, "visit");
   assert.ok(visit.x >= 440, `x=${visit.x}`);
@@ -223,11 +223,11 @@ test("preserveFormatting never leaves orphaned breaks or split words", () => {
 });
 
 test("scoped find_replace across a line break replaces the whole span with no trailing newline", () => {
-  const out = run(rich("<strong>One</strong><br>Two"), { op: "find_replace", find: "One\nTwo", replace: "Robin", componentIds: ["rich"], expectedMatches: 1 });
+  const out = run(rich("<strong>One</strong><br>Two"), { op: "find_replace", find: "One\nTwo", replace: "Team", componentIds: ["rich"], expectedMatches: 1 });
   const c = byId(out.deck, "rich");
-  assert.equal(c.text, "Robin");
-  assert.equal(c.html, "<strong>Robin</strong>");
-  assert.equal(out.replacements![0].after, "Robin");
+  assert.equal(c.text, "Team");
+  assert.equal(c.html, "<strong>Team</strong>");
+  assert.equal(out.replacements![0].after, "Team");
 });
 
 test("white-on-white text and a 200px headline in a 60px box produce contrast and overflow warnings", () => {

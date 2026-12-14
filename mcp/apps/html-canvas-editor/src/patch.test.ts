@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { boltonGuide } from "../tests/fixtures/bolton.ts";
+import { sampleGuide } from "../tests/fixtures/sample-guide.ts";
 import { createServer } from "../server.ts";
 import { applyCanvasPatch, type Layer, type PatchOp } from "./patch.ts";
 import { buttonPreset, defaultComponent, emptyDeck, emptySlide, type Deck } from "./types.ts";
@@ -301,7 +301,7 @@ test("MCP patch_canvas caps a 100-operation response with 25,000 affected layer 
   t.diagnostic(`100 operations: ${bytes(response)} bytes`);
 });
 
-test("MCP reads oversized Unicode component details without truncation or Chat V2 offloading", async t => {
+test("MCP reads oversized Unicode component details without truncation or host offloading", async t => {
   const call = await connect(t);
   const input = fixture(1);
   layers(input)[0].text = '“Résumé”\n"🖼️"'.repeat(5000);
@@ -469,17 +469,17 @@ test("insert_html_block retains safe links, disclosures, tabs, copies and contro
   assert.equal(controls[3]?.value, "Notes");
 });
 
-test("Bolton guide: edit one formatted heading and fit a style-matched Visit Bolton button beside the row, not over the card", () => {
-  const input = boltonGuide();
+test("Sample guide: edit one formatted heading and fit a style-matched Visit Sample button beside the row, not over the card", () => {
+  const input = sampleGuide();
   const result = applyCanvasPatch(input, [
-    { op: "update_element", selector: { role: "heading", text: "Get more out of" }, replaceText: { find: "Bolton AI Pro", replace: "Robin" } },
-    { op: "add_element", id: "visit", kind: "button", text: "Visit Bolton ↗", matchStyleFrom: "start",
+    { op: "update_element", selector: { role: "heading", text: "Get more out of" }, replaceText: { find: "Sample Workspace Pro", replace: "Team" } },
+    { op: "add_element", id: "visit", kind: "button", text: "Visit Sample ↗", matchStyleFrom: "start",
       action: { kind: "link", href: "https://example.org" }, place: { position: "right_of", relativeTo: "start" } },
   ]);
   const list = layers(result.deck), visit = list.at(-1)!;
-  assert.equal(list[1].html, "Get more out of<br><strong>Robin.</strong>");
-  assert.equal(list[5].text, "paste it into Bolton AI Pro.");
-  assert.equal(result.replacements?.[0].after, "Get more out of\nRobin.");
+  assert.equal(list[1].html, "Get more out of<br><strong>Team.</strong>");
+  assert.equal(list[5].text, "paste it into Sample Workspace Pro.");
+  assert.equal(result.replacements?.[0].after, "Get more out of\nTeam.");
   assert.deepEqual([visit.background, visit.fontSize, visit.border, visit.textAlign, visit.href], ["#fa0", 18, "1px solid white", "center", "https://example.org"]);
   // Honest direction: strictly right of Start, on its row, inside the hero and clear of the card's text.
   assert.ok(visit.x >= 440 && visit.x + visit.width <= 1000 && visit.y + visit.height <= 320 && Math.abs(visit.y - 220) < 60);
@@ -492,10 +492,10 @@ test("Bolton guide: edit one formatted heading and fit a style-matched Visit Bol
 });
 
 test("update_element preserves markup on request, including spans, line breaks, emphasis and escaping", () => {
-  const guide = boltonGuide();
-  layers(guide)[1].html = 'Get more out of<br><strong><span style="color:red"><em>Bolton AI Pro.</em></span></strong>';
-  const deck = patch(guide, { op: "update_element", id: "headline", set: { text: "Get more out of\nRobin & Co.", w: 430, h: 105 }, preserveFormatting: true });
-  assert.equal(layers(deck)[1].html, 'Get more out of<br><strong><span style="color:red"><em>Robin &amp; Co.</em></span></strong>');
+  const guide = sampleGuide();
+  layers(guide)[1].html = 'Get more out of<br><strong><span style="color:red"><em>Sample Workspace Pro.</em></span></strong>';
+  const deck = patch(guide, { op: "update_element", id: "headline", set: { text: "Get more out of\nTeam & Co.", w: 430, h: 105 }, preserveFormatting: true });
+  assert.equal(layers(deck)[1].html, 'Get more out of<br><strong><span style="color:red"><em>Team &amp; Co.</em></span></strong>');
   assert.deepEqual([layers(deck)[1].width, layers(deck)[1].height], [430, 105]);
 });
 
@@ -515,10 +515,10 @@ test("move and update translate the entire composite through both group and acti
 });
 
 test("find_replace defaults to visible, strictly checks occurrence counts and returns actionable candidates atomically", () => {
-  const guide = boltonGuide();
+  const guide = sampleGuide();
   layers(guide).push({ ...layers(guide)[1], id: "closed", groupId: "extra", hidden: true });
   const before = structuredClone(guide);
-  const find = { op: "find_replace" as const, find: "Bolton", replace: "Robin" };
+  const find = { op: "find_replace" as const, find: "Sample", replace: "Team" };
   for (const op of [find, { ...find, expectedMatches: 1 }, { ...find, maxMatches: 1 }]) {
     assert.throws(() => patch(guide, { op: "move_element", id: "headline", dy: 5 }, op), /ops\[1\].*2 matches.*headline.*detail/);
     assert.deepEqual(guide, before);
@@ -527,13 +527,13 @@ test("find_replace defaults to visible, strictly checks occurrence counts and re
     { ...find, region: { x: 520, y: 160, width: 100, height: 40 }, maxMatches: 1 },
     { ...find, groupId: "extra", visibleOnly: false, expectedMatches: 1 }]);
   assert.deepEqual(result.matches.map(c => [c.id, c.x, c.y]), [["headline", 40, 30], ["detail", 515, 150], ["closed", 40, 30]]);
-  assert.equal(layers(result.deck)[1].html, "Get more out of<br><strong>Robin AI Pro.</strong>");
-  assert.equal(layers(result.deck).at(-1)?.text, "Get more out of\nRobin AI Pro.");
+  assert.equal(layers(result.deck)[1].html, "Get more out of<br><strong>Team Workspace Pro.</strong>");
+  assert.equal(layers(result.deck).at(-1)?.text, "Get more out of\nTeam Workspace Pro.");
 });
 
 test("insert_html_block normalizes absolute authored coordinates before applying the requested origin", () => {
   const result = applyCanvasPatch(emptyDeck(), [{ op: "insert_html_block", x: 340, y: 232, width: 600,
-    html: '<div style="position:absolute;left:340px;top:232px">Visit Bolton ↗</div>' }]);
+    html: '<div style="position:absolute;left:340px;top:232px">Visit Sample ↗</div>' }]);
   assert.deepEqual(result.elements.map(c => [c.x, c.y]), [[340, 232]]);
 });
 

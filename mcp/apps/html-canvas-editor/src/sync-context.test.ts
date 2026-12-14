@@ -58,7 +58,7 @@ function twoCompDeck(): Deck {
 }
 
 function buildSevenChapterDeck(): Deck {
-  const deck = emptyDeck("Bolton 7-Chapter Guide");
+  const deck = emptyDeck("Sample 7-Chapter Guide");
   deck.mode = "free";
   deck.width = 1280;
   deck.height = 6000;
@@ -175,7 +175,7 @@ function buildSevenChapterDeck(): Deck {
           color: "#ffffff",
           background: "#b45309",
           interaction: { kind: "button" },
-          href: `https://visitbolton.example/ch-${idx + 1}`,
+          href: `https://guide.example/ch-${idx + 1}`,
         });
       } else if (j % 4 === 0) {
         comps.push({
@@ -193,7 +193,7 @@ function buildSevenChapterDeck(): Deck {
         });
       } else {
         comps.push(
-          makeText(`ch-${idx + 1}-body-${j}`, `Detail note ${idx + 1}.${j} covering Bolton highlights`, x, y, {
+          makeText(`ch-${idx + 1}-body-${j}`, `Detail note ${idx + 1}.${j} covering Sample highlights`, x, y, {
             name: `Paragraph ${idx + 1}.${j}`,
             fontSize: 15,
             fontFamily: "Inter, sans-serif",
@@ -474,7 +474,7 @@ test("gracefulShutdown terminates active SSE streams immediately and honors boun
 
 test("7-chapter / 236-layer outline covers Ch. 7, filters nav noise, prioritizes viewport, includes tokens & gaps, and fits token budget", () => {
   const deck = buildSevenChapterDeck();
-  deck.id = "bolton_7ch";
+  deck.id = "sample_7ch";
   deck.revision = 5;
   assert.equal(deck.slides[0]!.components.length, 236);
 
@@ -524,7 +524,7 @@ test("7-chapter / 236-layer outline covers Ch. 7, filters nav noise, prioritizes
   // Full live context + lean text parity + token budget (< 2,200 estimated tokens)
   const ctx = liveCanvasContext(deck, 0, ["ch-7-heading"], { viewport: ch7Viewport, layoutState: "ready" });
   const text = formatCanvasContextText(ctx);
-  assert.match(text, /deckId=bolton_7ch/);
+  assert.match(text, /deckId=sample_7ch/);
   assert.match(text, /revision=5/);
   assert.match(text, /layoutState=ready/);
   assert.match(text, /Viewport Y: 5000\.\.5850/);
@@ -666,7 +666,7 @@ test("Chromium hosted E2E: SSE assistant patch during 800ms debounce preserves u
 
 test("Chromium hosted E2E: raw HTML import transitions provisional -> ready with zero dead pre-flatten IDs", browserOnly, async (t) => {
   const html = `<!doctype html><html><body style="margin:0;padding:40px;font-family:sans-serif;background:#ffffff;">
-    <h1 style="font-size:36px;color:#111827;">Bolton Provisional Test</h1>
+    <h1 style="font-size:36px;color:#111827;">Sample Provisional Test</h1>
     <p style="font-size:16px;color:#374151;">Measured layout should replace server parser IDs cleanly.</p>
     <a href="https://example.com" style="display:inline-block;padding:10px 18px;background:#2563eb;color:#fff;border-radius:8px;">Visit Site</a>
   </body></html>`;

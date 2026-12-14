@@ -16,7 +16,12 @@ import { SLIDE_HEIGHT, SLIDE_WIDTH, deckHasUnmeasuredLayout, emptyDeck, emptySli
  * there is deliberately no "current deck".
  */
 
-const DECK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_DECK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const configuredDeckTtl = Number(process.env.DECK_TTL_MS);
+const DECK_TTL_MS =
+  Number.isSafeInteger(configuredDeckTtl) && configuredDeckTtl > 0 && configuredDeckTtl <= Number.MAX_SAFE_INTEGER - Date.now()
+  ? configuredDeckTtl
+  : DEFAULT_DECK_TTL_MS;
 const SNAPSHOT_TTL_MS = 15 * 60 * 1000;
 const MAX_DECKS = 500;
 const MAX_SNAPSHOTS = 200;

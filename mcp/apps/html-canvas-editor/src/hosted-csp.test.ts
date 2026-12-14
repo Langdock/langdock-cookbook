@@ -38,13 +38,14 @@ test("publicBaseUrl supports PUBLIC_BASE_URL, PUBLIC_URL, and reverse-proxy forw
         protocol: "http",
         headers: {
           "x-forwarded-proto": "https, http",
-          "x-forwarded-host": "canvas.politecliff.azurecontainerapps.io, proxy.internal",
+          "x-forwarded-host": "canvas.example.com, proxy.example.com",
           host: "127.0.0.1:8080",
         },
       }),
-      "https://canvas.politecliff.azurecontainerapps.io",
+      "https://canvas.example.com",
     );
 
+    process.env.PUBLIC_BASE_URL = "";
     process.env.PUBLIC_URL = "https://public-url.example.com/";
     assert.equal(
       publicBaseUrl({ protocol: "http", headers: { host: "localhost:8080" } }),
@@ -148,15 +149,15 @@ test("open_slide_canvas omits oversized inline deck when baseUrl is set to stay 
     const smallText = (smallRes.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
     assert.ok(smallText.startsWith(`deckId: ${smallStructured.deckId}\n`));
 
-    // Large (>50 KB) HTML omits inline deck from structuredContent so Chat V2 never spills it
+    // Large (>50 KB) HTML omits inline deck from structuredContent so the host does not need to spill it
     const repeatedParagraphs = Array.from(
       { length: 400 },
-      (_, i) => `<p>Section ${i + 1}: Bolton AI Pro Guide comprehensive walkthrough content for non-technical users.</p>`,
+      (_, i) => `<p>Section ${i + 1}: Sample Workspace Pro Guide comprehensive walkthrough content for non-technical users.</p>`,
     ).join("\n");
-    const largeHtml = `<!doctype html><html><body><main><h1>Bolton Guide</h1>${repeatedParagraphs}</main></body></html>`;
+    const largeHtml = `<!doctype html><html><body><main><h1>Sample Guide</h1>${repeatedParagraphs}</main></body></html>`;
     const largeRes = await client.callTool({
       name: "open_slide_canvas",
-      arguments: { html: largeHtml, title: "Bolton Guide" },
+      arguments: { html: largeHtml, title: "Sample Guide" },
     });
     const largeStructured = largeRes.structuredContent as Record<string, unknown>;
     assert.ok(typeof largeStructured.deckId === "string");
@@ -165,7 +166,7 @@ test("open_slide_canvas omits oversized inline deck when baseUrl is set to stay 
       largeStructured.deckUrl,
       `https://canvas.example.com/api/decks/${largeStructured.deckId}`,
     );
-    assert.equal(largeStructured.title, "Bolton Guide");
+    assert.equal(largeStructured.title, "Sample Guide");
     const totalResultBytes = Buffer.byteLength(JSON.stringify(largeRes), "utf8");
     assert.ok(
       totalResultBytes < 10_000,
@@ -315,7 +316,7 @@ test("resolveHostedDeckFromToolResult loads structuredContent.deck or recovers b
   };
   assert.equal(deckIdFromToolResult(textOnlyResult), "abcd1234efgh5678");
 
-  // Chat V2 spilled/truncated tool result envelope
+  // Tool result replaced by a truncated host envelope
   const spilledEnvelope = {
     content: [
       {

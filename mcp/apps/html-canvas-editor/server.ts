@@ -287,7 +287,7 @@ async function applyDeckUpdate(
 
 /**
  * Maximum serialized deck byte size to inline inside MCP `structuredContent`.
- * Hosts such as Langdock Chat V2 offload tool results above ~50 KB to disk and
+ * Some MCP hosts offload tool results above ~50 KB to disk and
  * replace them with a truncated `{ excerpt, spilled: true }` envelope, breaking
  * iframe hydration. Staying well below that limit ensures `structuredContent`
  * always arrives intact with `deckId` + `deckUrl`, and the iframe fetches the

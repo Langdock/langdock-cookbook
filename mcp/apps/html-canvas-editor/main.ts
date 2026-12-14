@@ -59,7 +59,7 @@ async function sendCanvas(req: Request, res: Response) {
 }
 
 export function publicBaseUrl(req: Pick<Request, "headers" | "protocol">): string {
-  const configured = (process.env.PUBLIC_BASE_URL ?? process.env.PUBLIC_URL)?.trim();
+  const configured = process.env.PUBLIC_BASE_URL?.trim() || process.env.PUBLIC_URL?.trim();
   if (configured) return configured.replace(/\/+$/, "");
   const proto = String(req.headers["x-forwarded-proto"] ?? req.protocol ?? "http").split(",")[0]!.trim();
   const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? `localhost:${port}`)

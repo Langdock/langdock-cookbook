@@ -139,7 +139,7 @@ test("isVisuallyHiddenOrOffscreen filters skip links, sr-only boxes, and clipped
 test("findEnclosedHigherZLayers returns interior higher-z children and atomic group siblings", () => {
   const bgBanner: SlideComponent = { id: "bg", name: "Banner", opacity: 1, type: "container", x: 0, y: 0, width: 1280, height: 600 };
   const heroCard: SlideComponent = { id: "hero", name: "Hero", opacity: 1, type: "container", x: 80, y: 100, width: 800, height: 340 };
-  const heroTitle: SlideComponent = { id: "title", name: "Title", opacity: 1, type: "text", x: 120, y: 140, width: 600, height: 60, text: "Bolton" };
+  const heroTitle: SlideComponent = { id: "title", name: "Title", opacity: 1, type: "text", x: 120, y: 140, width: 600, height: 60, text: "Sample" };
   const btnBg: SlideComponent = {
     id: "btn-bg",
     name: "Button box",

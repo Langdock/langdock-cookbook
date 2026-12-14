@@ -1,17 +1,17 @@
 # Edit an existing canvas
 Use live IDs, not these placeholders. Send related edits in one patch_canvas request. Example:
 ```json
-{"deckId":"deck-12345","expectedRevision":4,"ops":[{"op":"update_element","id":"title","text":"Get started\nwith Robin","preserveFormatting":true},{"op":"add_element","kind":"button","text":"Visit Bolton ↗","href":"https://www.bolton.com/","matchStyleFrom":"cta","place":{"relativeTo":"cta","position":"right_of","align":"center","gap":12}}]}
+{"deckId":"deck-12345","expectedRevision":4,"ops":[{"op":"update_element","id":"title","text":"Get started\nwith your team","preserveFormatting":true},{"op":"add_element","kind":"button","text":"Read the guide ↗","href":"https://example.com/guide","matchStyleFrom":"cta","place":{"relativeTo":"cta","position":"right_of","align":"center","gap":12}}]}
 ```
 
 For missing targets use read_canvas with deckId and query, role, nearComponentId or componentIds (full copy). Follow nextOffset. Prefer the active slideIndex; indices start at zero. Without slideIndex text searches can span pages.
 
 ## Independent operations — copy only the lines you need into ops
 ```jsonl
-{"op":"update_element","id":"title","text":"Get started\nwith Robin","preserveFormatting":true}
+{"op":"update_element","id":"title","text":"Get started\nwith your team","preserveFormatting":true}
 {"op":"move_element","id":"cta","dx":16}
-{"op":"add_element","kind":"button","text":"Visit Bolton ↗","href":"https://www.bolton.com/","matchStyleFrom":"cta","place":{"relativeTo":"cta","position":"right_of","align":"center","gap":12}}
-{"op":"find_replace","componentIds":["title"],"find":"Bolton","replace":"Robin","expectedMatches":1}
+{"op":"add_element","kind":"button","text":"Read the guide ↗","href":"https://example.com/guide","matchStyleFrom":"cta","place":{"relativeTo":"cta","position":"right_of","align":"center","gap":12}}
+{"op":"find_replace","componentIds":["title"],"find":"Basic","replace":"Plus","expectedMatches":1}
 {"op":"bulk_update","where":{"groupId":"labels","types":["text"]},"set":{"color":"#163b61"}}
 {"op":"align_elements","ids":["a","b"],"alignment":"top"}
 {"op":"distribute_elements","ids":["a","b","c"],"axis":"horizontal","gap":20}

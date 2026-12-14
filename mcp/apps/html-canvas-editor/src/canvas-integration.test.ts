@@ -7,7 +7,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { build } from "vite";
 import { createServer } from "../server.ts";
 import { noisePng } from "../tests/fixtures/noise-png.ts";
-import { boltonGuide } from "../tests/fixtures/bolton.ts";
+import { sampleGuide } from "../tests/fixtures/sample-guide.ts";
 import { closeBlockCompiler } from "./block-compiler.ts";
 import { fitResult, resultBytes, RESULT_BUDGET_BYTES } from "./mcp-budget.ts";
 import { applyCanvasPatch, patchOpsSchema, type PatchOp } from "./patch.ts";
@@ -39,7 +39,7 @@ async function connect(t: TestContext) {
   return { client, call };
 }
 const sc = (result: { structuredContent?: Record<string, unknown> }) => result.structuredContent as Record<string, any>;
-const bolton = () => deckStore.create(boltonGuide(), "user");
+const sampleCanvas = () => deckStore.create(sampleGuide(), "user");
 
 test("patch normalizes both region shapes for replacement, deletion and bulk selectors", () => {
   const rect = { x: -5, y: 30, width: 25, height: 40 };
@@ -149,7 +149,7 @@ test("patch_canvas publishes a compact, portable schema without internal fields"
 
 test("unknown top-level parameters are rejected with a named field; aliases self-heal", async t => {
   const { call } = await connect(t);
-  const deck = bolton();
+  const deck = sampleCanvas();
   const typo = await call("patch_canvas", { deckId: deck.id, expectedRevision: 1, dryRunn: true, ops: [{ op: "move_element", id: "start", dx: 1 }] });
   assert.equal(typo.isError, true);
   assert.equal(sc(typo).code, "invalid_input");
@@ -169,7 +169,7 @@ test("unknown top-level parameters are rejected with a named field; aliases self
 
 test("invalid ops name the exact field with a valid example", async t => {
   const { call } = await connect(t);
-  const deck = bolton();
+  const deck = sampleCanvas();
   const position = await call("patch_canvas", { deckId: deck.id, expectedRevision: 1,
     ops: [{ op: "add_element", kind: "button", text: "Go", place: { relativeTo: "start", position: "rightof" } }] });
   assert.equal(sc(position).code, "invalid_operation");
@@ -186,7 +186,7 @@ test("invalid ops name the exact field with a valid example", async t => {
 
 test("target errors suggest candidates from the target page first", async t => {
   const { call } = await connect(t);
-  const input = boltonGuide();
+  const input = sampleGuide();
   input.slides.push({ ...emptySlide("Two"), components: [{ ...defaultComponent("text", 10, 10), id: "headline-two", text: "Second headline" }] });
   const deck = deckStore.create(input, "user");
   const result = await call("patch_canvas", { deckId: deck.id, expectedRevision: 1, ops: [{ op: "move_element", slideIndex: 1, id: "headlin", dx: 4 }] });
@@ -200,7 +200,7 @@ test("target errors suggest candidates from the target page first", async t => {
 // ── Step 3: strict targeting and optimistic locking ─────────────────────────
 test("every existing-canvas tool requires an explicit deckId and never leaks the latest canvas", async t => {
   const { call } = await connect(t);
-  const other = deckStore.create(boltonGuide(), "user"); // someone else's most recent canvas
+  const other = deckStore.create(sampleGuide(), "user"); // someone else's most recent canvas
   const calls: Array<[string, Record<string, unknown>]> = [
     ["read_canvas", {}],
     ["patch_canvas", { expectedRevision: 1, ops: [{ op: "move_element", id: "start", dx: 1 }] }],
@@ -222,7 +222,7 @@ test("every existing-canvas tool requires an explicit deckId and never leaks the
 
 test("mutating calls require and enforce expectedRevision; dryRun never mutates", async t => {
   const { call } = await connect(t);
-  const deck = bolton();
+  const deck = sampleCanvas();
   const events: Deck[] = [];
   t.after(deckStore.subscribe(deck.id!, d => events.push(d)));
   const ops = [{ op: "move_element", id: "start", dx: 10 }];
@@ -265,7 +265,7 @@ test("mutating calls require and enforce expectedRevision; dryRun never mutates"
 
 test("dryRun with preview returns a picture of the simulated result", browserOnly, async t => {
   const { call } = await connect(t);
-  const deck = bolton();
+  const deck = sampleCanvas();
   const result = await call("patch_canvas", { deckId: deck.id, dryRun: true, preview: true,
     ops: [{ op: "update_element", id: "next", text: "Preview me" }] });
   assert.ok(!result.isError, JSON.stringify(result.content).slice(0, 400));
@@ -334,7 +334,7 @@ test("snapshot_canvas on a tall photo-heavy multi-section page stays under 300 K
 
 test("undo_canvas rolls back monotonically and notifies the live editor", async t => {
   const { call } = await connect(t);
-  const deck = bolton();
+  const deck = sampleCanvas();
   const events: Deck[] = [];
   t.after(deckStore.subscribe(deck.id!, d => events.push(d)));
   await call("patch_canvas", { deckId: deck.id, expectedRevision: 1, ops: [{ op: "update_element", id: "next", text: "Two" }] });
@@ -360,7 +360,7 @@ test("undo_canvas rolls back monotonically and notifies the live editor", async 
 });
 
 function themedDeck() {
-  const input = boltonGuide();
+  const input = sampleGuide();
   input.fontCss = ":root{--brand:#c0ffee;--ink:#14213d}";
   input.slides[0].components.push({ ...defaultComponent("container", 0, 330), id: "feat-bg", width: 1000, height: 200, groupId: "features", background: "#f5f5f5" },
     { ...defaultComponent("text", 40, 360), id: "feat-title", text: "Features", groupId: "features" });
@@ -400,7 +400,7 @@ test("insert_section and replace_section compile in Chromium with inherited them
 
 test("a user edit during HTML compilation is never overwritten", browserOnly, async t => {
   const { client } = await connect(t);
-  const deck = bolton();
+  const deck = sampleCanvas();
   const pending = client.callTool({ name: "patch_canvas", arguments: { deckId: deck.id, expectedRevision: 1,
     ops: [{ op: "insert_html_block", html: "<p>Late</p>", width: 300, x: 20, y: 400 }] } });
   await new Promise(resolve => setTimeout(resolve, 5));
@@ -412,7 +412,7 @@ test("a user edit during HTML compilation is never overwritten", browserOnly, as
 });
 
 test("compiler fallback is surfaced, never silent", async () => {
-  const deck = bolton();
+  const deck = sampleCanvas();
   const ops = patchOpsSchema.parse([{ op: "insert_html_block", html: "<p>Hi</p>", width: 200, x: 20, y: 400 }]) as PatchOp[];
   const reports = await prepareBlocks(deck, ops, async options => ({
     compiler: "fallback", warnings: ["Browser layout was unavailable. Spacing is approximate."], width: options.width ?? 200, height: 30, elapsedMs: 3,
@@ -425,7 +425,7 @@ test("compiler fallback is surfaced, never silent", async () => {
   assert.equal(result.structuredContent.compiler![0].warnings![0], "Browser layout was unavailable. Spacing is approximate.");
 });
 
-test("unified 48 KB budget keeps text plus structuredContent under the Chat V2 limit", async t => {
+test("unified 48 KB budget keeps text plus structuredContent under the host payload limit", async t => {
   const huge: { content: Array<{ type: string; text: string }>; structuredContent: Record<string, unknown> } = { content: [{ type: "text", text: "x".repeat(30_000) }],
     structuredContent: { deckId: "d", elements: Array.from({ length: 2000 }, (_, i) => ({ id: `layer-${i}`, x: i })), deck: { big: "y".repeat(80_000) } } };
   const fitted = fitResult(huge, RESULT_BUDGET_BYTES, ["deck"]);

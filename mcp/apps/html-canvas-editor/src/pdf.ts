@@ -10,7 +10,6 @@ export const PDF_MIME = "application/pdf";
 
 const CHROMIUM_CANDIDATES = [
   "/usr/bin/chromium",
-  "/opt/langdock-browser/chrome-linux64/chrome",
   "/usr/bin/chromium-browser",
   "/usr/bin/google-chrome",
   "/usr/bin/google-chrome-stable",
