@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Langdock PDF editor</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Dancing+Script:wght@500&family=Caveat:wght@500&family=Great+Vibes&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <strong id="deck-title">Langdock PDF</strong>
+          <span id="status">Loading…</span>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn ghost" id="fit-btn" type="button">Fit</button>
+          <button class="btn ghost" id="reset-btn" type="button" title="Remove every edit, keep the pages">Revert</button>
+          <span class="sep"></span>
+          <button class="btn icon" id="find-btn" type="button" title="Find in PDF (Cmd/Ctrl+F)" aria-label="Find in PDF (Cmd/Ctrl+F)" aria-pressed="false" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
+          </button>
+          <button class="btn ghost" id="doc-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="doc-menu">
+            <span>Document</span>
+            <svg class="doc-menu-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </button>
+          <span class="sep"></span>
+          <button class="btn" id="download-btn" type="button">Download PDF</button>
+          <button class="btn primary" id="save-btn" type="button">Save</button>
+          <button class="btn icon" id="theme-btn" type="button" title="Switch to light mode" aria-label="Switch to light mode">
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" /></svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></svg>
+          </button>
+          <button class="btn icon props-toggle" id="props-toggle" type="button" title="Open Page 1 inspector" aria-label="Open Page 1 inspector" aria-expanded="false" data-selected="0">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M15 5v14" /></svg>
+            <span class="props-toggle-label" id="props-toggle-label">Page 1</span>
+            <span class="props-toggle-dot" aria-hidden="true"></span>
+          </button>
+          <!-- Inline mode: toggle the tool/layer/props panels. -->
+          <button class="btn icon" id="panels-btn" type="button" title="Edit" aria-label="Edit" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M9 5v14M15 5v14" /></svg>
+            <span class="panels-label">Edit</span>
+          </button>
+        </div>
+      </header>
+      <div class="doc-menu" id="doc-menu" role="menu" hidden>
+        <button class="ctx-item" id="doc-menu-watermark" type="button" role="menuitem"><span class="ctx-label">Watermark…</span></button>
+        <button class="ctx-item" id="doc-menu-hf" type="button" role="menuitem"><span class="ctx-label">Header, Footer &amp; Page Numbers…</span></button>
+        <button class="ctx-item" id="doc-menu-forms" type="button" role="menuitem"><span class="ctx-label">Form Fields…</span></button>
+        <button class="ctx-item" id="doc-menu-metadata" type="button" role="menuitem"><span class="ctx-label">PDF Metadata…</span></button>
+        <button class="ctx-item" id="doc-menu-crop" type="button" role="menuitem"><span class="ctx-label">Crop Margins…</span></button>
+        <div class="ctx-sep" role="separator"></div>
+        <button class="ctx-item" id="doc-menu-ocr" type="button" role="menuitem"><span class="ctx-label">Make Searchable (OCR)…</span></button>
+        <button class="ctx-item" id="doc-menu-redact" type="button" role="menuitem"><span class="ctx-label">Download Redacted / Flattened PDF</span></button>
+      </div>
+      <div class="workspace">
+        <aside class="rail" id="rail">
+          <button class="rail-toggle" id="rail-toggle" type="button" title="Expand tools menu" aria-label="Expand tools menu" aria-expanded="false" data-tip="Expand tools">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+            <span class="rail-toggle-label">Tools</span>
+          </button>
+          <h2>Tools</h2>
+          <div class="tool-list">
+            <button class="tool active" data-tool="select" type="button" title="Select (V)" data-tip="Select · V">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M4 4l8 16 2-7 7-2z" /></svg>
+              <span>Select</span>
+              <kbd>V</kbd>
+            </button>
+            <button class="tool" data-tool="edittext" type="button" title="Edit text — click a line of the original PDF to rewrite it (E)" data-tip="Edit text · E">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16v4z" /><path d="M13 7l4 4" /></svg>
+              <span>Edit text</span>
+              <kbd>E</kbd>
+            </button>
+            <button class="tool" data-tool="text" type="button" title="Text (T)" data-tip="Text · T">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 6h14M12 6v14" /></svg>
+              <span>Text</span>
+              <kbd>T</kbd>
+            </button>
+            <button class="tool" data-tool="image" type="button" title="Image (I)" data-tip="Image · I">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2" /><path d="M8 13l3-3 6 6" /><circle cx="9" cy="9" r="1.2" fill="currentColor" /></svg>
+              <span>Image</span>
+              <kbd>I</kbd>
+            </button>
+            <button class="tool" data-tool="rect" type="button" title="Rectangle (R)" data-tip="Rectangle · R">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
+              <span>Rectangle</span>
+              <kbd>R</kbd>
+            </button>
+            <button class="tool" data-tool="highlight" type="button" title="Highlight (H)" data-tip="Highlight · H">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l-4 4h6l1-1" /><path d="M14 4l6 6-8 8-6-6z" /></svg>
+              <span>Highlight</span>
+              <kbd>H</kbd>
+            </button>
+            <button class="tool" data-tool="whiteout" type="button" title="Whiteout — cover part of the page (W)" data-tip="Whiteout · W">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l9-9 4 4-9 9H4z" /><path d="M13 7l3-3 4 4-3 3" /><path d="M4 20h16" /></svg>
+              <span>Whiteout</span>
+              <kbd>W</kbd>
+            </button>
+            <button class="tool" data-tool="sign" type="button" title="Sign — draw or type your signature (S)" data-tip="Sign · S">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c2.5 0 3.5-6 5.5-6s1.5 5 3.5 5 2.5-7 4-7 1 4 3 4" /><path d="M3 21h18" /></svg>
+              <span>Sign</span>
+              <kbd>S</kbd>
+            </button>
+            <button class="tool" data-tool="arrow" type="button" title="Arrow (A)" data-tip="Arrow · A">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19L19 5M11 5h8v8" /></svg>
+              <span>Arrow</span>
+              <kbd>A</kbd>
+            </button>
+            <button class="tool" data-tool="pen" type="button" title="Pen (P)" data-tip="Pen · P">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z" /><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" /><path d="M2 2l7.586 7.586" /></svg>
+              <span>Pen</span>
+              <kbd>P</kbd>
+            </button>
+            <button class="tool" data-tool="stamp" type="button" title="Stamp (M)" data-tip="Stamp · M">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20h14" /><path d="M7 16h10a2 2 0 0 0 2-2v-1a2 2 0 0 0-2-2h-2.5l1-4.5a3.5 3.5 0 1 0-7 0l1 4.5H7a2 2 0 0 0-2 2v1a2 2 0 0 0 2 2Z" /></svg>
+              <span>Stamp</span>
+              <kbd>M</kbd>
+            </button>
+            <button class="tool" data-tool="barcode" type="button" title="QR / Barcode (B)" data-tip="QR / Barcode · B">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><path d="M14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z" /></svg>
+              <span>QR / Code</span>
+              <kbd>B</kbd>
+            </button>
+          </div>
+          <div class="rail-head">
+            <h2>Edits</h2>
+            <div class="layer-actions">
+              <button id="front-btn" type="button" title="Bring forward" aria-label="Bring forward">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+              </button>
+              <button id="back-btn" type="button" title="Send back" aria-label="Send back">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
+              </button>
+              <button id="delete-btn" type="button" title="Delete" aria-label="Delete">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M9 7V5h6v2M8 7l1 12h6l1-12" /></svg>
+              </button>
+            </div>
+          </div>
+          <div class="layers" id="layers"></div>
+        </aside>
+        <div class="stamp-picker" id="stamp-picker" role="menu" hidden>
+          <button class="stamp-chip" data-stamp="APPROVED" type="button" role="menuitem">APPROVED</button>
+          <button class="stamp-chip" data-stamp="CONFIDENTIAL" type="button" role="menuitem">CONFIDENTIAL</button>
+          <button class="stamp-chip" data-stamp="DRAFT" type="button" role="menuitem">DRAFT</button>
+          <button class="stamp-chip" data-stamp="CHECK" type="button" role="menuitem">✓ Approved</button>
+          <button class="stamp-chip" data-stamp="CROSS" type="button" role="menuitem">✕ Rejected</button>
+          <button class="stamp-chip" data-stamp="DATE" type="button" role="menuitem">Today's date</button>
+        </div>
+        <div class="viewport-wrap">
+          <div class="ocr-banner" id="ocr-banner" role="status" hidden>
+            <span id="ocr-banner-text">Scanned pages detected.</span>
+            <button class="btn primary" id="ocr-banner-run" type="button">Make searchable (OCR)</button>
+            <button class="btn icon" id="ocr-banner-dismiss" type="button" aria-label="Dismiss OCR suggestion">✕</button>
+          </div>
+          <div id="viewport">
+            <div id="stage">
+              <div id="pages"></div>
+            </div>
+          </div>
+          <div class="find-bar" id="find-bar" role="search" aria-label="Find in PDF" hidden>
+            <svg class="find-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
+            <input id="find-input" type="search" placeholder="Find in PDF..." aria-label="Find in PDF" />
+            <span id="find-count" data-empty="0">0 / 0</span>
+            <button class="btn icon find-nav" id="find-prev" type="button" title="Previous match" aria-label="Previous match" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6" /></svg>
+            </button>
+            <button class="btn icon find-nav" id="find-next" type="button" title="Next match" aria-label="Next match" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+            </button>
+            <button class="btn icon find-nav" id="find-close" type="button" title="Close find" aria-label="Close find">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </div>
+          <div class="watermark-panel" id="watermark-panel" role="dialog" aria-label="Watermark settings" hidden>
+            <div class="watermark-head">
+              <span>Watermark</span>
+            </div>
+            <div class="watermark-field">
+              <label for="watermark-text">Text</label>
+              <input id="watermark-text" type="text" placeholder="CONFIDENTIAL" aria-label="Watermark text" />
+            </div>
+            <div class="watermark-grid">
+              <div class="watermark-field">
+                <label for="watermark-size">Size</label>
+                <input id="watermark-size" type="number" min="12" max="200" value="48" aria-label="Watermark font size" />
+              </div>
+              <div class="watermark-field">
+                <label for="watermark-angle">Angle</label>
+                <input id="watermark-angle" type="number" min="-90" max="90" value="-35" aria-label="Watermark angle" />
+              </div>
+              <div class="watermark-field">
+                <label for="watermark-color">Color</label>
+                <div id="watermark-color-slot"></div>
+              </div>
+            </div>
+            <div class="watermark-field">
+              <label for="watermark-opacity">Opacity</label>
+              <input id="watermark-opacity" type="range" min="0.05" max="0.8" step="0.05" value="0.2" aria-label="Watermark opacity" />
+            </div>
+            <div class="watermark-actions">
+              <button class="btn ghost" id="watermark-clear" type="button">Clear</button>
+              <button class="btn primary" id="watermark-apply" type="button">Apply</button>
+            </div>
+          </div>
+          <div class="props-backdrop" id="props-backdrop" aria-hidden="true"></div>
+        </div>
+        <aside class="props-wrap" id="props-wrap">
+          <div class="props-drawer-head">
+            <span id="props-drawer-title">Page 1</span>
+            <button class="btn icon" id="props-collapse" type="button" title="Close inspector" aria-label="Close inspector">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </div>
+          <div class="props" id="props"></div>
+        </aside>
+      </div>
+      <div class="filmstrip">
+        <div class="thumbs" id="thumbs"></div>
+        <button class="btn ghost extract-selected-btn" id="extract-selected-btn" type="button" hidden>Extract (0)</button>
+        <button class="add-page" id="add-page" type="button" title="Add blank page" aria-label="Add blank page">+</button>
+      </div>
+      <input id="file" type="file" accept="image/*" hidden />
+      <input id="pdf-file" type="file" accept="application/pdf,.pdf" hidden />
+    </div>
+    <!-- Design mode: pdfme Designer on the blocks of an asset (src/asset-editor.ts). Shown instead of #app. -->
+    <div id="design-app" hidden>
+      <header class="topbar">
+        <div class="brand">
+          <strong id="design-title">Asset</strong>
+          <span id="design-status">Loading…</span>
+        </div>
+        <div class="topbar-actions">
+          <div class="design-group" role="group" aria-label="Insert blocks">
+            <button class="btn ghost" id="design-add-text" type="button" title="Add a text block">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 6h14M12 6v14" /></svg>
+              <span class="label">Add text</span>
+              <span class="label-short">Text</span>
+            </button>
+            <button class="btn ghost" id="design-add-image" type="button" title="Add an image">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2" /><path d="M8 13l3-3 6 6" /><circle cx="9" cy="9" r="1.2" fill="currentColor" /></svg>
+              <span class="label">Add image</span>
+              <span class="label-short">Image</span>
+            </button>
+            <button class="btn ghost" id="design-add-barcode" type="button" title="Add QR code or barcode">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><path d="M14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z" /></svg>
+              <span class="label">QR / Barcode</span>
+              <span class="label-short">QR</span>
+            </button>
+            <button class="btn ghost design-insert-btn" id="design-insert-btn" type="button" title="Insert element" aria-haspopup="menu" aria-expanded="false" aria-controls="design-insert-menu">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+              <span class="label">Insert</span>
+              <span class="label-short">Insert</span>
+              <svg class="caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4" /></svg>
+            </button>
+          </div>
+          <span class="sep"></span>
+          <div class="design-group" role="group" aria-label="History">
+            <button class="btn icon" id="design-undo" type="button" title="Undo" aria-label="Undo" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" /></svg>
+            </button>
+            <button class="btn icon" id="design-redo" type="button" title="Redo" aria-label="Redo" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5" /><path d="M20 9H10a6 6 0 0 0 0 12h3" /></svg>
+            </button>
+          </div>
+          <span class="sep"></span>
+          <div class="design-group design-page-controls" role="group" aria-label="Pages">
+            <button class="btn icon" id="design-page-prev" type="button" title="Previous page" aria-label="Previous page">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6" /></svg>
+            </button>
+            <span class="design-page-indicator" id="design-page-indicator" aria-live="polite">Page 1 / 1</span>
+            <button class="btn icon" id="design-page-next" type="button" title="Next page" aria-label="Next page">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></svg>
+            </button>
+            <button class="btn ghost design-page-add" id="design-page-add" type="button" title="Add page" aria-label="Add page">+ Page</button>
+            <button class="btn icon" id="design-page-dup" type="button" title="Duplicate page" aria-label="Duplicate page">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+            </button>
+            <button class="btn icon" id="design-page-del" type="button" title="Delete page" aria-label="Delete page">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M9 7V5h6v2M8 7l1 12h6l1-12" /></svg>
+            </button>
+            <button class="btn icon" id="design-page-up" type="button" title="Move page up" aria-label="Move page up">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+            </button>
+            <button class="btn icon" id="design-page-down" type="button" title="Move page down" aria-label="Move page down">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6" /></svg>
+            </button>
+          </div>
+          <span class="sep"></span>
+          <div class="design-group" role="group" aria-label="Grid">
+            <button class="btn ghost design-snap-grid" id="design-snap-grid" type="button" aria-pressed="false" title="Snap to 1 mm grid" aria-label="Snap to 1 mm grid">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 9h16M4 15h16M9 4v16M15 4v16" /></svg>
+              <span>Grid</span>
+            </button>
+          </div>
+          <span class="sep"></span>
+          <div class="design-group design-zoom-controls" role="group" aria-label="Zoom">
+            <button class="btn icon" id="design-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 12h14" /></svg>
+            </button>
+            <button class="btn ghost design-zoom-reset" id="design-zoom-reset" type="button" title="Reset zoom to 100%" aria-label="Reset zoom to 100%">100%</button>
+            <button class="btn icon" id="design-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+            </button>
+            <button class="btn ghost design-zoom-fit" id="design-zoom-fit" type="button" title="Fit width" aria-label="Fit width">Fit</button>
+          </div>
+          <span class="sep"></span>
+          <div class="design-group" role="group" aria-label="Export and view">
+            <button class="btn" id="design-download" type="button" title="Download PDF (editable)"><span class="label">Download PDF</span><span class="label-short">Download</span></button>
+            <button class="btn ghost" id="design-download-clean" type="button" title="Download clean shareable PDF (without embedded source)"><span class="label">Share PDF</span><span class="label-short">Share</span></button>
+            <button class="btn icon" id="design-theme-btn" type="button" title="Switch to light mode" aria-label="Switch to light mode">
+              <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" /></svg>
+              <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+      <div id="design-stage"></div>
+      <div id="design-insert-menu" hidden role="menu" aria-labelledby="design-insert-btn">
+        <div class="design-insert-section">
+          <div class="design-insert-heading">Content</div>
+          <div class="design-insert-grid">
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="text">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 6h14M12 6v14" /></svg>
+              <span>Text</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="image">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="2" /><path d="M8 13l3-3 6 6" /><circle cx="9" cy="9" r="1.2" fill="currentColor" /></svg>
+              <span>Image…</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="table">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 10h18M9 5v14M15 5v14" /></svg>
+              <span>Table</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="svg">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13 6l-2 12" /></svg>
+              <span>SVG Graphic…</span>
+            </button>
+          </div>
+        </div>
+        <div class="design-insert-section">
+          <div class="design-insert-heading">Shapes</div>
+          <div class="design-insert-grid">
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="rectangle">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="4" y="5" width="16" height="14" rx="2" /></svg>
+              <span>Rectangle</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="ellipse">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><ellipse cx="12" cy="12" rx="8" ry="6" /></svg>
+              <span>Ellipse</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="line">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 19 19 5" /></svg>
+              <span>Line</span>
+            </button>
+          </div>
+        </div>
+        <div class="design-insert-section">
+          <div class="design-insert-heading">Forms &amp; Fields</div>
+          <div class="design-insert-grid">
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="checkbox">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3" /><path d="m8.5 12.5 2.5 2.5 4.5-5" /></svg>
+              <span>Checkbox</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="radioGroup">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" fill="currentColor" /></svg>
+              <span>Radio Button</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="date">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="4" y="5" width="16" height="15" rx="2" /><path d="M8 3v4M16 3v4M4 10h16" /></svg>
+              <span>Date</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="time">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg>
+              <span>Time</span>
+            </button>
+          </div>
+        </div>
+        <div class="design-insert-section">
+          <div class="design-insert-heading">Barcodes</div>
+          <div class="design-insert-grid">
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="qrcode">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><path d="M14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z" /></svg>
+              <span>QR Code</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="code128">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 6v12M7 6v12M11 6v12M14 6v12M18 6v12M20 6v12" /></svg>
+              <span>Code 128</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="ean13">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 6v12M8 6v10M11 6v10M15 6v10M19 6v12" /></svg>
+              <span>EAN-13</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="code39">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 6v12M7 6v12M10 6v12M15 6v12M19 6v12" /></svg>
+              <span>Code 39</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="upca">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M5 6v12M9 6v10M13 6v10M16 6v10M19 6v12" /></svg>
+              <span>UPC-A</span>
+            </button>
+            <button class="design-insert-item" type="button" role="menuitem" data-insert="pdf417">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 7h16M4 11h16M4 15h16M4 19h16" /></svg>
+              <span>PDF417</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="design-modal-backdrop" id="design-svg-modal" hidden role="dialog" aria-modal="true" aria-labelledby="design-svg-modal-title">
+        <div class="design-modal">
+          <div class="design-modal-head">
+            <h2 id="design-svg-modal-title">Insert SVG Graphic</h2>
+            <button class="btn icon" id="design-svg-close" type="button" title="Close" aria-label="Close">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
+            </button>
+          </div>
+          <div class="design-modal-body">
+            <div class="design-modal-row">
+              <span class="design-modal-hint">Paste SVG markup or choose an <code>.svg</code> file.</span>
+              <button class="btn ghost" id="design-svg-upload" type="button">Choose .svg file…</button>
+              <input id="design-svg-file" type="file" accept=".svg,image/svg+xml" hidden />
+            </div>
+            <textarea id="design-svg-input" spellcheck="false" placeholder="&lt;svg viewBox=&quot;0 0 100 100&quot; xmlns=&quot;http://www.w3.org/2000/svg&quot;&gt;&#10;  &lt;circle cx=&quot;50&quot; cy=&quot;50&quot; r=&quot;40&quot; fill=&quot;#3b82f6&quot; /&gt;&#10;&lt;/svg&gt;"></textarea>
+            <p class="design-modal-error" id="design-svg-error" hidden></p>
+          </div>
+          <div class="design-modal-foot">
+            <button class="btn ghost" id="design-svg-cancel" type="button">Cancel</button>
+            <button class="btn primary" id="design-svg-submit" type="button">Insert SVG</button>
+          </div>
+        </div>
+      </div>
+      <div class="design-modal-backdrop" id="design-link-modal" hidden role="dialog" aria-modal="true" aria-labelledby="design-link-modal-title">
+        <div class="design-modal">
+          <div class="design-modal-head">
+            <h2 id="design-link-modal-title">Block Link</h2>
+            <button class="btn icon" id="design-link-close" type="button" title="Close" aria-label="Close">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
+            </button>
+          </div>
+          <div class="design-modal-body">
+            <input id="design-link-input" type="url" placeholder="https://example.com or mailto:name@example.com" />
+            <p class="design-modal-hint">Supports <code>http:</code>, <code>https:</code>, and <code>mailto:</code> URLs. Leave empty to remove link.</p>
+            <p class="design-modal-error" id="design-link-error" hidden></p>
+          </div>
+          <div class="design-modal-foot">
+            <button class="btn ghost" id="design-link-clear" type="button">Remove link</button>
+            <button class="btn ghost" id="design-link-cancel" type="button">Cancel</button>
+            <button class="btn primary" id="design-link-submit" type="button">Save link</button>
+          </div>
+        </div>
+      </div>
+      <input id="design-image-file" type="file" accept="image/png,image/jpeg" hidden />
+    </div>
+    <!-- Replaced by the MCP server with its public URL when served as an app resource. -->
+    <script>window.__CANVAS_BASE__="";</script>
+    <script type="module" src="/src/mcp-app.ts"></script>
+  </body>
+</html>

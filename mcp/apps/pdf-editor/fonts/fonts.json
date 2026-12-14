@@ -1,0 +1,689 @@
+{
+  "fonts": [
+    {
+      "key": "NotoSans-Regular",
+      "file": "NotoSans-Regular.ttf",
+      "fallback": true
+    },
+    {
+      "key": "NotoSans-Bold",
+      "file": "NotoSans-Bold.ttf"
+    },
+    {
+      "key": "NotoSans-Italic",
+      "file": "NotoSans-Italic.ttf"
+    },
+    {
+      "key": "NotoSans-BoldItalic",
+      "file": "NotoSans-BoldItalic.ttf"
+    },
+    {
+      "key": "Inter-Regular",
+      "file": "Inter-Regular.ttf"
+    },
+    {
+      "key": "Inter-Bold",
+      "file": "Inter-Bold.ttf"
+    },
+    {
+      "key": "Inter-Italic",
+      "file": "Inter-Italic.ttf"
+    },
+    {
+      "key": "Roboto-Regular",
+      "file": "Roboto-Regular.ttf"
+    },
+    {
+      "key": "Roboto-Bold",
+      "file": "Roboto-Bold.ttf"
+    },
+    {
+      "key": "Roboto-Italic",
+      "file": "Roboto-Italic.ttf"
+    },
+    {
+      "key": "OpenSans-Regular",
+      "file": "OpenSans-Regular.ttf"
+    },
+    {
+      "key": "OpenSans-Bold",
+      "file": "OpenSans-Bold.ttf"
+    },
+    {
+      "key": "OpenSans-Italic",
+      "file": "OpenSans-Italic.ttf"
+    },
+    {
+      "key": "Lato-Regular",
+      "file": "Lato-Regular.ttf"
+    },
+    {
+      "key": "Lato-Bold",
+      "file": "Lato-Bold.ttf"
+    },
+    {
+      "key": "Lato-Italic",
+      "file": "Lato-Italic.ttf"
+    },
+    {
+      "key": "Montserrat-Regular",
+      "file": "Montserrat-Regular.ttf"
+    },
+    {
+      "key": "Montserrat-Bold",
+      "file": "Montserrat-Bold.ttf"
+    },
+    {
+      "key": "Poppins-Regular",
+      "file": "Poppins-Regular.ttf"
+    },
+    {
+      "key": "Poppins-Bold",
+      "file": "Poppins-Bold.ttf"
+    },
+    {
+      "key": "SourceSans3-Regular",
+      "file": "SourceSans3-Regular.ttf"
+    },
+    {
+      "key": "SourceSans3-Bold",
+      "file": "SourceSans3-Bold.ttf"
+    },
+    {
+      "key": "IBMPlexSans-Regular",
+      "file": "IBMPlexSans-Regular.ttf"
+    },
+    {
+      "key": "IBMPlexSans-Bold",
+      "file": "IBMPlexSans-Bold.ttf"
+    },
+    {
+      "key": "DMSans-Regular",
+      "file": "DMSans-Regular.ttf"
+    },
+    {
+      "key": "DMSans-Bold",
+      "file": "DMSans-Bold.ttf"
+    },
+    {
+      "key": "FiraSans-Regular",
+      "file": "FiraSans-Regular.ttf"
+    },
+    {
+      "key": "FiraSans-Bold",
+      "file": "FiraSans-Bold.ttf"
+    },
+    {
+      "key": "WorkSans-Regular",
+      "file": "WorkSans-Regular.ttf"
+    },
+    {
+      "key": "WorkSans-Bold",
+      "file": "WorkSans-Bold.ttf"
+    },
+    {
+      "key": "Carlito-Regular",
+      "file": "Carlito-Regular.ttf"
+    },
+    {
+      "key": "Carlito-Bold",
+      "file": "Carlito-Bold.ttf"
+    },
+    {
+      "key": "Carlito-Italic",
+      "file": "Carlito-Italic.ttf"
+    },
+    {
+      "key": "NotoSerif-Regular",
+      "file": "NotoSerif-Regular.ttf"
+    },
+    {
+      "key": "NotoSerif-Bold",
+      "file": "NotoSerif-Bold.ttf"
+    },
+    {
+      "key": "NotoSerif-Italic",
+      "file": "NotoSerif-Italic.ttf"
+    },
+    {
+      "key": "LiberationSerif-Regular",
+      "file": "LiberationSerif-Regular.ttf"
+    },
+    {
+      "key": "LiberationSerif-Bold",
+      "file": "LiberationSerif-Bold.ttf"
+    },
+    {
+      "key": "LiberationSerif-Italic",
+      "file": "LiberationSerif-Italic.ttf"
+    },
+    {
+      "key": "Merriweather-Regular",
+      "file": "Merriweather-Regular.ttf"
+    },
+    {
+      "key": "Merriweather-Bold",
+      "file": "Merriweather-Bold.ttf"
+    },
+    {
+      "key": "PlayfairDisplay-Regular",
+      "file": "PlayfairDisplay-Regular.ttf"
+    },
+    {
+      "key": "PlayfairDisplay-Bold",
+      "file": "PlayfairDisplay-Bold.ttf"
+    },
+    {
+      "key": "LiberationMono-Regular",
+      "file": "LiberationMono-Regular.ttf"
+    },
+    {
+      "key": "LiberationMono-Bold",
+      "file": "LiberationMono-Bold.ttf"
+    },
+    {
+      "key": "JetBrainsMono-Regular",
+      "file": "JetBrainsMono-Regular.ttf"
+    },
+    {
+      "key": "JetBrainsMono-Bold",
+      "file": "JetBrainsMono-Bold.ttf"
+    }
+  ],
+  "rules": [
+    {
+      "match": "Helvetica",
+      "fontKey": "NotoSans-Regular",
+      "exact": false
+    },
+    {
+      "match": "Arial",
+      "fontKey": "NotoSans-Regular",
+      "exact": false
+    },
+    {
+      "match": "ArialMT",
+      "fontKey": "NotoSans-Regular",
+      "exact": false
+    },
+    {
+      "match": "Helvetica-Bold",
+      "fontKey": "NotoSans-Bold",
+      "exact": false
+    },
+    {
+      "match": "Arial-BoldMT",
+      "fontKey": "NotoSans-Bold",
+      "exact": false
+    },
+    {
+      "match": "Arial,Bold",
+      "fontKey": "NotoSans-Bold",
+      "exact": false
+    },
+    {
+      "match": "Helvetica-Oblique",
+      "fontKey": "NotoSans-Italic",
+      "exact": false
+    },
+    {
+      "match": "Arial-ItalicMT",
+      "fontKey": "NotoSans-Italic",
+      "exact": false
+    },
+    {
+      "match": "Arial,Italic",
+      "fontKey": "NotoSans-Italic",
+      "exact": false
+    },
+    {
+      "match": "Helvetica-BoldOblique",
+      "fontKey": "NotoSans-BoldItalic",
+      "exact": false
+    },
+    {
+      "match": "Arial-BoldItalicMT",
+      "fontKey": "NotoSans-BoldItalic",
+      "exact": false
+    },
+    {
+      "match": "Arial,BoldItalic",
+      "fontKey": "NotoSans-BoldItalic",
+      "exact": false
+    },
+    {
+      "match": "Calibri",
+      "fontKey": "Carlito-Regular",
+      "exact": false
+    },
+    {
+      "match": "Calibri-Bold",
+      "fontKey": "Carlito-Bold",
+      "exact": false
+    },
+    {
+      "match": "Calibri,Bold",
+      "fontKey": "Carlito-Bold",
+      "exact": false
+    },
+    {
+      "match": "Calibri-Italic",
+      "fontKey": "Carlito-Italic",
+      "exact": false
+    },
+    {
+      "match": "Calibri,Italic",
+      "fontKey": "Carlito-Italic",
+      "exact": false
+    },
+    {
+      "match": "Times-Roman",
+      "fontKey": "LiberationSerif-Regular",
+      "exact": false
+    },
+    {
+      "match": "TimesNewRoman",
+      "fontKey": "LiberationSerif-Regular",
+      "exact": false
+    },
+    {
+      "match": "TimesNewRomanPSMT",
+      "fontKey": "LiberationSerif-Regular",
+      "exact": false
+    },
+    {
+      "match": "Times-Bold",
+      "fontKey": "LiberationSerif-Bold",
+      "exact": false
+    },
+    {
+      "match": "TimesNewRoman-Bold",
+      "fontKey": "LiberationSerif-Bold",
+      "exact": false
+    },
+    {
+      "match": "TimesNewRomanPS-BoldMT",
+      "fontKey": "LiberationSerif-Bold",
+      "exact": false
+    },
+    {
+      "match": "TimesNewRoman,Bold",
+      "fontKey": "LiberationSerif-Bold",
+      "exact": false
+    },
+    {
+      "match": "Times-Italic",
+      "fontKey": "LiberationSerif-Italic",
+      "exact": false
+    },
+    {
+      "match": "TimesNewRoman-Italic",
+      "fontKey": "LiberationSerif-Italic",
+      "exact": false
+    },
+    {
+      "match": "TimesNewRomanPS-ItalicMT",
+      "fontKey": "LiberationSerif-Italic",
+      "exact": false
+    },
+    {
+      "match": "TimesNewRoman,Italic",
+      "fontKey": "LiberationSerif-Italic",
+      "exact": false
+    },
+    {
+      "match": "Courier",
+      "fontKey": "LiberationMono-Regular",
+      "exact": false
+    },
+    {
+      "match": "CourierNew",
+      "fontKey": "LiberationMono-Regular",
+      "exact": false
+    },
+    {
+      "match": "CourierNewPSMT",
+      "fontKey": "LiberationMono-Regular",
+      "exact": false
+    },
+    {
+      "match": "Courier-Bold",
+      "fontKey": "LiberationMono-Bold",
+      "exact": false
+    },
+    {
+      "match": "CourierNew-Bold",
+      "fontKey": "LiberationMono-Bold",
+      "exact": false
+    },
+    {
+      "match": "CourierNewPS-BoldMT",
+      "fontKey": "LiberationMono-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Noto\\s*Sans[-_ ,]*(bold|black|heavy|semibold|extrabold).*?(italic|oblique)|^Noto\\s*Sans[-_ ,]*(italic|oblique).*?(bold|black|heavy|semibold|extrabold)",
+      "flags": "i",
+      "fontKey": "NotoSans-BoldItalic",
+      "exact": false
+    },
+    {
+      "pattern": "^Noto\\s*Sans[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "NotoSans-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Noto\\s*Sans[-_ ,]*(italic|oblique)",
+      "flags": "i",
+      "fontKey": "NotoSans-Italic",
+      "exact": false
+    },
+    {
+      "pattern": "^Noto\\s*Sans($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "NotoSans-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Inter[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "Inter-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Inter[-_ ,]*(italic|oblique)",
+      "flags": "i",
+      "fontKey": "Inter-Italic",
+      "exact": false
+    },
+    {
+      "pattern": "^Inter($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "Inter-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Roboto[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "Roboto-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Roboto[-_ ,]*(italic|oblique)",
+      "flags": "i",
+      "fontKey": "Roboto-Italic",
+      "exact": false
+    },
+    {
+      "pattern": "^Roboto($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "Roboto-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Open\\s*Sans[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "OpenSans-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Open\\s*Sans[-_ ,]*(italic|oblique)",
+      "flags": "i",
+      "fontKey": "OpenSans-Italic",
+      "exact": false
+    },
+    {
+      "pattern": "^Open\\s*Sans($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "OpenSans-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Lato[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "Lato-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Lato[-_ ,]*(italic|oblique)",
+      "flags": "i",
+      "fontKey": "Lato-Italic",
+      "exact": false
+    },
+    {
+      "pattern": "^Lato($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "Lato-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Montserrat[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "Montserrat-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Montserrat($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "Montserrat-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Poppins[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "Poppins-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Poppins($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "Poppins-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Source\\s*Sans\\s*(?:3|Pro)[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "SourceSans3-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Source\\s*Sans\\s*(?:3|Pro)($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "SourceSans3-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^IBM\\s*Plex\\s*Sans[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "IBMPlexSans-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^IBM\\s*Plex\\s*Sans($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "IBMPlexSans-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^DM\\s*Sans[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "DMSans-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^DM\\s*Sans($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "DMSans-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Fira\\s*Sans[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "FiraSans-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Fira\\s*Sans($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "FiraSans-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Work\\s*Sans[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "WorkSans-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Work\\s*Sans($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "WorkSans-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Carlito|Calibri)[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "Carlito-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Carlito|Calibri)[-_ ,]*(italic|oblique)",
+      "flags": "i",
+      "fontKey": "Carlito-Italic",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Carlito|Calibri)($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "Carlito-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Noto\\s*Serif[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "NotoSerif-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Noto\\s*Serif[-_ ,]*(italic|oblique)",
+      "flags": "i",
+      "fontKey": "NotoSerif-Italic",
+      "exact": false
+    },
+    {
+      "pattern": "^Noto\\s*Serif($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "NotoSerif-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Liberation\\s*Serif|Times(?:\\s*New\\s*Roman)?(?:PS)?)[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "LiberationSerif-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Liberation\\s*Serif|Times(?:\\s*New\\s*Roman)?(?:PS)?)[-_ ,]*(italic|oblique)",
+      "flags": "i",
+      "fontKey": "LiberationSerif-Italic",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Liberation\\s*Serif|Times(?:\\s*New\\s*Roman)?(?:PS)?)($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "LiberationSerif-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Merriweather[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "Merriweather-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Merriweather($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "Merriweather-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^Playfair\\s*Display[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "PlayfairDisplay-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^Playfair\\s*Display($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "PlayfairDisplay-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Liberation\\s*Mono|Courier(?:\\s*New)?(?:PS)?)[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "LiberationMono-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Liberation\\s*Mono|Courier(?:\\s*New)?(?:PS)?)($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "LiberationMono-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^JetBrains\\s*Mono[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "JetBrainsMono-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^JetBrains\\s*Mono($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "JetBrainsMono-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Helvetica|Arial(?:MT)?)[-_ ,]*(bold|black|heavy|semibold|extrabold).*?(italic|oblique)|^(?:Helvetica|Arial(?:MT)?)[-_ ,]*(italic|oblique).*?(bold|black|heavy|semibold|extrabold)",
+      "flags": "i",
+      "fontKey": "NotoSans-BoldItalic",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Helvetica|Arial(?:MT)?)[-_ ,]*(bold|black|heavy|semibold|extrabold|demi)",
+      "flags": "i",
+      "fontKey": "NotoSans-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Helvetica|Arial(?:MT)?)[-_ ,]*(italic|oblique)",
+      "flags": "i",
+      "fontKey": "NotoSans-Italic",
+      "exact": false
+    },
+    {
+      "pattern": "^(?:Helvetica|Arial(?:MT)?)($|[-_ ,])",
+      "flags": "i",
+      "fontKey": "NotoSans-Regular",
+      "exact": false
+    },
+    {
+      "pattern": "bold.*(italic|oblique)|(italic|oblique).*bold",
+      "flags": "i",
+      "fontKey": "NotoSans-BoldItalic",
+      "exact": false
+    },
+    {
+      "pattern": "bold|black|heavy|semibold",
+      "flags": "i",
+      "fontKey": "NotoSans-Bold",
+      "exact": false
+    },
+    {
+      "pattern": "italic|oblique",
+      "flags": "i",
+      "fontKey": "NotoSans-Italic",
+      "exact": false
+    }
+  ]
+}
