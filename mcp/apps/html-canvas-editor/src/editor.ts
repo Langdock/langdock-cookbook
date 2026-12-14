@@ -3594,7 +3594,7 @@ export class SlideEditor {
     if (a?.kind === "link")
       input = `
       <label>Link<input id="action-link" placeholder="https://…" value="${escape(a.href)}"></label>
-      <label><input id="action-new" type="checkbox" ${a.target === "_self" ? "" : "checked"}> Open in new tab</label>`;
+      <label class="checkbox-row"><input id="action-new" type="checkbox" ${a.target === "_self" ? "" : "checked"}><span>Open in a new tab</span></label>`;
     if (a?.kind === "copy")
       input = `<label>Text to copy<textarea id="action-copy">${escape(a.text)}</textarea></label>`;
     if (a?.kind === "scroll")
@@ -3650,7 +3650,7 @@ export class SlideEditor {
       if (kind === "link") {
         const box = field("action-options");
         box.innerHTML =
-          '<label>Link<input id="action-link" placeholder="https://…"></label><label><input type="checkbox" id="action-new" checked> Open in new tab</label>';
+          '<label>Link<input id="action-link" placeholder="https://…"></label><label class="checkbox-row"><input type="checkbox" id="action-new" checked><span>Open in a new tab</span></label>';
         bindLink();
         field("action-link").focus();
       } else if (kind === "button") update({ kind });
