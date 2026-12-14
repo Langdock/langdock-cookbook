@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "baseUrl": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/",
+  "files": [
+    {
+      "key": "det",
+      "name": "PP-OCRv6_det_small.onnx",
+      "url": "onnx/PP-OCRv6/det/PP-OCRv6_det_small.onnx",
+      "sha256": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+      "bytes": 9929594,
+      "license": "Apache-2.0",
+      "source": "PaddlePaddle/PP-OCRv6_small_det, converted to ONNX by RapidAI/RapidOCR"
+    },
+    {
+      "key": "rec",
+      "name": "PP-OCRv6_rec_small.onnx",
+      "url": "onnx/PP-OCRv6/rec/PP-OCRv6_rec_small.onnx",
+      "sha256": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
+      "bytes": 21234383,
+      "license": "Apache-2.0",
+      "source": "PaddlePaddle/PP-OCRv6_small_rec, converted to ONNX by RapidAI/RapidOCR"
+    },
+    {
+      "key": "cls",
+      "name": "ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx",
+      "url": "onnx/PP-OCRv5/cls/ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx",
+      "sha256": "54379ae5174d026780215fc748a7f31910dee36818e63d49e17dc598ecc82df7",
+      "bytes": 1018508,
+      "license": "Apache-2.0",
+      "source": "PaddlePaddle/PP-LCNet_x0_25_textline_ori, converted to ONNX by RapidAI/RapidOCR"
+    }
+  ]
+}
