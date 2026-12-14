@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>HTML Canvas Editor</title>
+    <title>Canvas Editor</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -89,9 +89,9 @@
             <svg class="icon-stop" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /></svg>
             <span>Play</span>
           </button>
-          <button class="btn" id="present-btn" type="button" title="Present full screen" aria-label="Present">
+          <button class="btn" id="present-btn" type="button" title="Preview" aria-label="Preview">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18M5 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4M12 15v5M8 20h8" /></svg>
-            <span>Present</span>
+            <span>Preview</span>
           </button>
 
           <details class="export-menu" id="export-menu">
@@ -102,19 +102,19 @@
             <div class="export-popover" role="menu">
               <button class="menu-item download" id="download-btn" type="button" role="menuitem">
                 <svg class="dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 19h16" /></svg>
-                <span>Download HTML</span>
+                <span>Download web page</span>
               </button>
               <button class="menu-item download" id="pptx-btn" type="button" role="menuitem">
                 <svg class="dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 19h16" /></svg>
-                <span>Download PowerPoint (.pptx)</span>
+                <span>Download PowerPoint</span>
               </button>
               <button class="menu-item download" id="pdf-btn" type="button" role="menuitem">
                 <svg class="dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 19h16" /></svg>
-                <span>Download PDF (.pdf)</span>
+                <span>Download PDF</span>
               </button>
               <button class="menu-item" id="copy-btn" type="button" role="menuitem">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
-                <span>Copy HTML</span>
+                <span>Copy web page</span>
               </button>
               <button class="menu-item" id="import-btn" type="button" role="menuitem">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M7 9l5-5 5 5M4 19h16" /></svg>

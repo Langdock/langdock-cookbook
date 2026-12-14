@@ -1,3 +1,5 @@
+import { linkFields, type InteractiveFields, type ControlMeta } from "./types.ts";
+
 /**
  * Standalone form-control, disclosure (`<details>`), and hanging list-marker
  * helpers for the HTML canvas flattener.
@@ -524,4 +526,104 @@ export function computeHangingListMarker(
     textAlign: "right",
     text,
   };
+}
+
+/** Inspect literals only. Handler source never enters the deck or a live event attribute. */
+export function detectInteraction(
+  tag: string,
+  attrs: Record<string, string>,
+  label: string,
+  nearbyCode = "",
+  group = "tabs",
+): InteractiveFields {
+  const handler = attrs.onclick || "";
+  const controlled = attrs["aria-controls"] || attrs["data-target"] || "";
+  const tab = attrs["data-tab"] || controlled;
+  if (
+    tab &&
+    (attrs.role === "tab" ||
+      "data-tab" in attrs ||
+      attrs["data-toggle"] === "tab" ||
+      ("aria-controls" in attrs && "aria-selected" in attrs))
+  ) {
+    return {
+      interaction: {
+        kind: "tab",
+        tabGroup: attrs["data-tab-group"] || group,
+        tabId: tab.replace(/^#/, ""),
+        active: attrs["aria-selected"] === "true" || /\b(?:is-)?active\b/.test(attrs.class || ""),
+        panelIds: [(controlled || tab).replace(/^#/, "")],
+      },
+    };
+  }
+  if (tag === "summary" || "aria-expanded" in attrs || "data-toggle" in attrs) {
+    const targets = (controlled || attrs["data-toggle"] || "").trim().split(/\s+/).filter(Boolean);
+    return {
+      interaction: {
+        kind: "toggle",
+        open: attrs["aria-expanded"] === "true",
+        targetIds: targets.map((id) => id.replace(/^#/, "")),
+      },
+    };
+  }
+  const explicit = attrs["data-clipboard-text"] ?? attrs["data-copy"];
+  const literal = handler.match(/(?:clipboard\.writeText|\bcopy\w*)\s*\(\s*(["'`])([\s\S]*?)\1\s*\)/i)?.[2];
+  if (
+    explicit != null ||
+    /clipboard\.writeText|\bcopy\w*\s*\(/i.test(handler) ||
+    (/^copy\b/i.test(label) && nearbyCode)
+  ) {
+    const text = explicit || literal?.replace(/\\n/g, "\n") || nearbyCode;
+    if (text) return { interaction: { kind: "copy", text } };
+  }
+  const hash =
+    handler.match(/location\.hash\s*=\s*["']#?([^"']+)["']/)?.[1] ||
+    handler.match(/(?:getElementById|querySelector)\(\s*["']#?([^"']+)["']\s*\)\s*\.scrollIntoView/)?.[1];
+  const href =
+    attrs["data-href"] ||
+    attrs.formaction ||
+    attrs.href ||
+    handler.match(/(?:window\.open\s*\(|location(?:\.href)?\s*=)\s*["']([^"']+)["']/)?.[1] ||
+    (hash ? "#" + hash : attrs["data-target"]);
+  const link = linkFields(href, attrs.target || attrs.formtarget);
+  if (link.href) return link;
+  if (
+    tag === "button" ||
+    attrs.role === "button" ||
+    handler ||
+    (tag === "input" && BUTTON_INPUT_TYPES.has(attrs.type))
+  ) {
+    return { interaction: { kind: "button", actionLabel: attrs["aria-label"] || label || "Button" } };
+  }
+  return {};
+}
+
+export function nativeControl(el: Element): ControlMeta | undefined {
+  if (!el.matches("input,textarea,select")) return;
+  const input = el as HTMLInputElement;
+  const common = {
+    name: input.name,
+    disabled: input.disabled,
+    readOnly: input.readOnly,
+    placeholder: input.placeholder,
+  };
+  if (el.matches("select")) {
+    const options = [...(el as HTMLSelectElement).options];
+    return {
+      ...common,
+      controlKind: "select",
+      value: input.value,
+      options: options.map((o) => o.label),
+      optionValues: options.map((o) => o.value),
+    };
+  }
+  if (el.matches("textarea")) return { ...common, controlKind: "textarea", value: input.value };
+  if (BUTTON_INPUT_TYPES.has(input.type) || ["file", "hidden", "image"].includes(input.type)) return;
+  const kind = input.type;
+  if (kind === "password") return { ...common, controlKind: kind };
+  if (kind === "checkbox" || kind === "radio")
+    return { ...common, controlKind: kind, checked: input.checked, value: input.value };
+  if (kind === "range" || kind === "color")
+    return { ...common, controlKind: kind, value: input.value, min: input.min, max: input.max, step: input.step };
+  return { ...common, controlKind: "text", value: input.value };
 }

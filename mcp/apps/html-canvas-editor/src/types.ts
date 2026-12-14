@@ -12,7 +12,83 @@ export type ArrowStyle = "straight" | "curved" | "elbow";
 export type ArrowHeads = "end" | "both" | "none";
 export type ArrowDash = "solid" | "dashed" | "dotted";
 
-export type SlideComponent = {
+export type LinkTarget = "_blank" | "_self";
+export type ComponentInteraction =
+  | { kind: "link"; href: string; target?: LinkTarget }
+  | { kind: "scroll"; targetAnchor: string }
+  | { kind: "slide"; slideIndex: number }
+  | { kind: "copy"; text: string; feedback?: string }
+  | { kind: "toggle"; targetIds: string[]; open?: boolean; labelOpen?: string; labelClosed?: string }
+  | { kind: "tab"; tabGroup: string; tabId: string; active?: boolean; panelIds?: string[] }
+  | { kind: "button"; actionLabel?: string };
+
+export type ControlMeta = {
+  controlKind: "text" | "password" | "checkbox" | "radio" | "select" | "textarea" | "range" | "color";
+  options?: string[];
+  optionValues?: string[];
+  value?: string;
+  placeholder?: string;
+  checked?: boolean;
+  name?: string;
+  disabled?: boolean;
+  readOnly?: boolean;
+  min?: string;
+  max?: string;
+  step?: string;
+};
+
+export type InteractiveFields = {
+  anchorId?: string;
+  anchorAliases?: string[];
+  href?: string;
+  linkTarget?: LinkTarget;
+  interaction?: ComponentInteraction;
+  /** Shared by the painted pieces of one clickable element. */
+  interactionId?: string;
+  disclosure?: { toggleId: string; hiddenWhenClosed?: boolean };
+  tabPanel?: { tabGroup: string; tabId: string; active?: boolean };
+  hidden?: boolean;
+  /** Measured vertical space added to the document when opening a disclosure. */
+  flow?: { height: number; top: number; frameIds?: string[] };
+  controlMeta?: ControlMeta;
+  controlDecoration?: boolean;
+};
+
+/** A single allowlist for imports, the editor and both export formats. */
+export function safeHref(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return;
+  const href = raw.trim();
+  if (/[\x00-\x1f\x7f]/.test(href)) return;
+  if (/^#[^#]+$/.test(href)) return href;
+  if (!/^(?:https?:\/\/|mailto:|tel:)\S/i.test(href)) return;
+  try {
+    new URL(href);
+    return href;
+  } catch {
+    return;
+  }
+}
+
+export function linkFields(raw: unknown, target?: string | null): InteractiveFields {
+  const href = safeHref(raw);
+  if (!href) return {};
+  const linkTarget = target === "_self" ? "_self" : "_blank";
+  return {
+    href,
+    linkTarget,
+    interaction: href.startsWith("#")
+      ? { kind: "scroll", targetAnchor: href.slice(1) }
+      : { kind: "link", href, target: linkTarget },
+  };
+}
+
+export function componentAction(layer: InteractiveFields): ComponentInteraction | undefined {
+  const action = layer.interaction;
+  if (action?.kind === "link") return linkFields(action.href, action.target ?? layer.linkTarget).interaction;
+  return action ?? linkFields(layer.href, layer.linkTarget).interaction;
+}
+
+export type SlideComponent = InteractiveFields & {
   id: string;
   type: ComponentType;
   name: string;
@@ -301,7 +377,7 @@ export function defaultComponent(
       height: SLIDE_HEIGHT,
       x: 0,
       y: 0,
-      html: "<div>Imported HTML</div>",
+      html: "<div>Imported content</div>",
     };
   }
 

@@ -28,7 +28,7 @@ const serverBase = (window.__CANVAS_BASE__ || (standalone ? location.origin : ""
 // autoResize measures the document at max-content, which for a 100%-height
 // grid is meaningless; the app reports its own size per display mode below.
 const app = new App(
-  { name: "HTML Canvas Editor", version: "1.0.0" },
+  { name: "Canvas Editor", version: "1.0.0" },
   { availableDisplayModes: ["inline", "pip", "fullscreen"] },
   { autoResize: false },
 );
@@ -208,7 +208,7 @@ async function syncModelContext(deck: Deck) {
     const summaryText = [
       `Active Canvas State (deckId: ${deck.id})`,
       `Title: ${deck.title} | Mode: ${deck.mode ?? "free"} | Revision: ${deck.revision ?? 1} | Source: ${deck.source}`,
-      `Use read_canvas(deckId: "${deck.id}") to inspect full state and update_canvas(deckId: "${deck.id}", ...) to update this canvas in place without opening a duplicate card.`,
+      `Use read_canvas(deckId: "${deck.id}") to inspect layers and patch_canvas(deckId: "${deck.id}", expectedRevision: ${deck.revision ?? 1}, ops: [...]) to update this canvas in place without opening a duplicate card.`,
       ...slideLines,
       includeFullHtml ? `\nCurrent HTML:\n${html}` : "",
     ]
@@ -292,7 +292,7 @@ async function fetchAndApplyIfNewer(deckId: string) {
   if (!serverBase || !deckId) return;
   try {
     const remote = await fetchDeckById(deckId);
-    if (!remote) return;
+    if (!remote || deckId !== activeStreamId) return;
     const remoteRev = remote.revision ?? 1;
     const isNewer =
       remoteRev > lastSyncedRevision ||
@@ -474,7 +474,7 @@ function putDeck(deck: Deck): Promise<Deck> {
       if (!queued && pendingRemoteDeck) {
         const nextRemote = pendingRemoteDeck;
         pendingRemoteDeck = null;
-        applyRemoteDeck(nextRemote);
+        if (nextRemote.id === activeStreamId && (nextRemote.revision ?? 1) > lastSyncedRevision) applyRemoteDeck(nextRemote);
       }
     }
   })();
@@ -768,6 +768,7 @@ function applyLoadedHostedDeck(deck: Deck, statusLabel = "Ready") {
   window.clearTimeout(hostedWaitTimer);
   hostedWaitTimer = undefined;
   hideHostedOverlay();
+  if (deck.id && deck.id === activeStreamId && (deck.revision ?? 1) <= lastSyncedRevision) return;
   editor.setDeck(deck, statusLabel);
   watchDeck(deck);
   void syncModelContext(deck);
@@ -792,7 +793,7 @@ async function retryRecoverDeck(deckId: string, deckUrl?: string) {
     fallbackDeckId: deckId,
     fetchDeckById,
     callReadCanvasTool: (id) =>
-      app.callServerTool({ name: "read_canvas", arguments: { deckId: id } }) as Promise<ToolResultLike>,
+      app.callServerTool({ name: "read_canvas", arguments: { deckId: id, includeDeck: true } }) as Promise<ToolResultLike>,
   });
   if (outcome.status === "loaded") {
     applyLoadedHostedDeck(outcome.deck, "Ready");
@@ -844,7 +845,7 @@ async function handleToolResult(result: ToolResultLike) {
     fallbackDeckId: pendingToolDeckId ?? lastRecoverableDeckId,
     fetchDeckById,
     callReadCanvasTool: (deckId) =>
-      app.callServerTool({ name: "read_canvas", arguments: { deckId } }) as Promise<ToolResultLike>,
+      app.callServerTool({ name: "read_canvas", arguments: { deckId, includeDeck: true } }) as Promise<ToolResultLike>,
   });
   if (outcome.status === "loaded") {
     applyLoadedHostedDeck(outcome.deck, "Ready");

@@ -5,7 +5,7 @@ import JSZip from "jszip";
 import { resolveComponentBorder } from "./color.ts";
 import { canExportInlineHtml, decodeHtmlEntities } from "./html.ts";
 import type { Deck, LayerAnimation, Slide, SlideComponent } from "./types.ts";
-import { SLIDE_HEIGHT, SLIDE_WIDTH, renderArrowSvgMarkup, slideSize, syncArrowBounds } from "./types.ts";
+import { componentAction, safeHref, SLIDE_HEIGHT, SLIDE_WIDTH, renderArrowSvgMarkup, slideSize, syncArrowBounds } from "./types.ts";
 
 /**
  * Deck → .pptx, written as Office Open XML directly.
@@ -84,7 +84,7 @@ export async function deckToPptx(deck: Deck, options: Options = {}): Promise<Uin
 
   const slideXml: string[] = [];
   for (const [index, slide] of deck.slides.entries()) {
-    slideXml.push(await renderSlide(slide, index, media, zip, metrics));
+    slideXml.push(await renderSlide(slide, index, media, zip, metrics, deck.slides));
   }
 
   const slideRels = deck.slides.map((_, i) => `<Relationship Id="rId${i + 2}" Type="${REL}/slide" Target="slides/slide${i + 1}.xml"/>`);
@@ -195,6 +195,7 @@ async function renderSlide(
   media: MediaStore,
   zip: JSZip,
   metrics: SlideMetrics,
+  slides: Slide[],
 ): Promise<string> {
   const rels: string[] = [`<Relationship Id="rId1" Type="${REL}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`];
   let nextRel = 2;
@@ -202,7 +203,26 @@ async function renderSlide(
   const rendered: RenderedShape[] = [];
   const refs: ShapeRef[] = [];
 
+  const hyperlink = (href?: string, page?: number): string => {
+    const url = safeHref(href);
+    if (url?.startsWith("#")) {
+      page = slides.findIndex(s => s.components.some(c => c.anchorId === url.slice(1) || c.anchorAliases?.includes(url.slice(1))));
+    }
+    if (page != null && (!Number.isInteger(page) || !slides[page])) return "";
+    if (!url && page == null) return "";
+    const id = `rId${nextRel++}`;
+    rels.push(page == null
+      ? `<Relationship Id="${id}" Type="${REL}/hyperlink" Target="${esc(url!)}" TargetMode="External"/>`
+      : `<Relationship Id="${id}" Type="${REL}/slide" Target="slide${page + 1}.xml"/>`);
+    return `<a:hlinkClick r:id="${id}"${page == null ? "" : ' action="ppaction://hlinksldjump"'}/>`;
+  };
+
   for (const component of slide.components) {
+    if (component.hidden) continue;
+    const action = componentAction(component);
+    const click = action?.kind === "link" ? hyperlink(action.href) :
+      action?.kind === "scroll" ? hyperlink("#" + action.targetAnchor) :
+      action?.kind === "slide" ? hyperlink(undefined, action.slideIndex) : "";
     const spid = nextId++;
     if (component.type === "arrow") {
       const synced = syncArrowBounds(component);
@@ -227,7 +247,7 @@ async function renderSlide(
             spid,
             rid,
             image,
-            metrics,
+            metrics, click,
           ),
           groupId: component.groupId,
           bounds: { x: synced.x, y: synced.y, width: synced.width, height: synced.height },
@@ -273,7 +293,7 @@ async function renderSlide(
         };
         const labelSpid = nextId++;
         rendered.push({
-          xml: shape(labelComp, labelSpid, metrics),
+          xml: shape(labelComp, labelSpid, metrics, click, hyperlink),
           groupId: component.groupId,
           bounds: { x: labelX, y: labelY, width: labelW, height: labelH },
         });
@@ -287,7 +307,7 @@ async function renderSlide(
       const rid = `rId${nextRel++}`;
       rels.push(`<Relationship Id="${rid}" Type="${REL}/image" Target="../media/${image.name}"/>`);
       rendered.push({
-        xml: picture(component, spid, rid, image, metrics),
+        xml: picture(component, spid, rid, image, metrics, click),
         groupId: component.groupId,
         bounds: { x: component.x, y: component.y, width: component.width, height: component.height },
       });
@@ -296,7 +316,7 @@ async function renderSlide(
     }
     if (component.type === "html") continue; // never survives flattening; nothing to draw
     rendered.push({
-      xml: shape(component, spid, metrics),
+      xml: shape(component, spid, metrics, click, hyperlink),
       groupId: component.groupId,
       bounds: { x: component.x, y: component.y, width: component.width, height: component.height },
     });
@@ -383,7 +403,7 @@ function geometry(c: SlideComponent): string {
   return `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${adj}"/></a:avLst></a:prstGeom>`;
 }
 
-function shape(c: SlideComponent, spid: number, metrics: SlideMetrics): string {
+function shape(c: SlideComponent, spid: number, metrics: SlideMetrics, click: string, hyperlink: (href: string) => string): string {
   const fill = c.background ? fillXml(c.background, c.opacity) : null;
   const resolvedBorder = resolveComponentBorder(c);
   const line = resolvedBorder ? lineXml(resolvedBorder, c.opacity, metrics) : null;
@@ -391,9 +411,9 @@ function shape(c: SlideComponent, spid: number, metrics: SlideMetrics): string {
   const isText = c.type === "text" || c.type === "input";
   const frame = c.type === "text" ? textFrame(c) : { x: c.x, y: c.y, width: c.width, height: c.height, wrap: true };
   return `<p:sp>
-<p:nvSpPr><p:cNvPr id="${spid}" name="${esc(c.name || c.type)}"/><p:cNvSpPr txBox="${isText ? 1 : 0}"/><p:nvPr/></p:nvSpPr>
+<p:nvSpPr><p:cNvPr id="${spid}" name="${esc(c.name || c.type)}">${click}</p:cNvPr><p:cNvSpPr txBox="${isText ? 1 : 0}"/><p:nvPr/></p:nvSpPr>
 <p:spPr>${xfrm({ ...frame, rotation: c.rotation }, metrics)}${geometry(c)}${fill ?? "<a:noFill/>"}${line ?? "<a:ln><a:noFill/></a:ln>"}</p:spPr>
-${isText ? textBody(c, frame.wrap, metrics) : `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody>`}
+${isText ? textBody(c, frame.wrap, metrics, hyperlink) : `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody>`}
 </p:sp>`;
 }
 
@@ -422,6 +442,7 @@ function textFrame(c: SlideComponent): { x: number; y: number; width: number; he
 }
 
 type RunStyle = {
+  href?: string;
   bold: boolean;
   italic: boolean;
   underline: boolean;
@@ -519,6 +540,10 @@ export function parseInlineRuns(html: string, base: RunStyle, preserveNewlines =
         paragraphs.push([]);
       }
       let nextStyle: RunStyle = { ...currentStyle() };
+      if (tag === "a") {
+        const href = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+        nextStyle.href = safeHref(decodeHtmlEntities(href?.[1] ?? href?.[2] ?? href?.[3] ?? ""));
+      }
       if (tag === "strong" || tag === "b") nextStyle.bold = true;
       else if (tag === "em" || tag === "i") nextStyle.italic = true;
       else if (tag === "u") nextStyle.underline = true;
@@ -558,7 +583,7 @@ export function parseInlineRuns(html: string, base: RunStyle, preserveNewlines =
   return paragraphs;
 }
 
-function formatRunXml(text: string, style: RunStyle, opacity: number, spacingAttr: string, metrics: SlideMetrics): string {
+function formatRunXml(text: string, style: RunStyle, opacity: number, spacingAttr: string, metrics: SlideMetrics, click = ""): string {
   const sz = Math.max(1, Math.round(style.fontSizePx * metrics.ptPerPx * 100));
   const b = style.bold ? ` b="1"` : "";
   const i = style.italic ? ` i="1"` : "";
@@ -567,11 +592,11 @@ function formatRunXml(text: string, style: RunStyle, opacity: number, spacingAtt
   const highlight = style.highlight
     ? `<a:highlight><a:srgbClr val="${style.highlight.hex}"/></a:highlight>`
     : "";
-  const rPr = `<a:rPr lang="en-US" sz="${sz}"${b}${i}${u}${strike}${spacingAttr} dirty="0">${solidFill(style.color, opacity)}${highlight}<a:latin typeface="${esc(style.fontFamily)}"/><a:cs typeface="${esc(style.fontFamily)}"/></a:rPr>`;
+  const rPr = `<a:rPr lang="en-US" sz="${sz}"${b}${i}${u}${strike}${spacingAttr} dirty="0">${solidFill(style.color, opacity)}${highlight}<a:latin typeface="${esc(style.fontFamily)}"/><a:cs typeface="${esc(style.fontFamily)}"/>${click}</a:rPr>`;
   return `<a:r>${rPr}<a:t>${esc(text)}</a:t></a:r>`;
 }
 
-function textBody(c: SlideComponent, wrap: boolean, metrics: SlideMetrics): string {
+function textBody(c: SlideComponent, wrap: boolean, metrics: SlideMetrics, hyperlink: (href: string) => string): string {
   const lIns = emu(c.paddingLeft ?? c.padding ?? 0, metrics);
   const tIns = emu(c.paddingTop ?? c.padding ?? 0, metrics);
   const rIns = emu(c.paddingRight ?? c.padding ?? 0, metrics);
@@ -604,7 +629,7 @@ function textBody(c: SlideComponent, wrap: boolean, metrics: SlideMetrics): stri
     );
     paragraphs = parsedParagraphs
       .map((runs) => {
-        const runsXml = runs.map((run) => formatRunXml(run.text, run.style, c.opacity, spacing, metrics)).join("");
+        const runsXml = runs.map((run) => formatRunXml(run.text, run.style, c.opacity, spacing, metrics, run.style.href ? hyperlink(run.style.href) : "")).join("");
         return `<a:p><a:pPr${align}>${lineSpacing}</a:pPr>${runsXml}<a:endParaRPr lang="en-US" sz="${size}"/></a:p>`;
       })
       .join("");
@@ -628,7 +653,7 @@ function alignXml(align: string | undefined): string {
   return "";
 }
 
-function picture(c: SlideComponent, spid: number, rid: string, image: Media, metrics: SlideMetrics): string {
+function picture(c: SlideComponent, spid: number, rid: string, image: Media, metrics: SlideMetrics, click: string): string {
   // contain: shrink the frame to the letterboxed image. cover: crop the source.
   const fit = c.objectFit ?? "cover";
   let frame = { x: c.x, y: c.y, width: c.width, height: c.height };
@@ -651,7 +676,7 @@ function picture(c: SlideComponent, spid: number, rid: string, image: Media, met
   const resolvedBorder = resolveComponentBorder(c);
   const line = resolvedBorder ? lineXml(resolvedBorder, c.opacity, metrics) : `<a:ln><a:noFill/></a:ln>`;
   return `<p:pic>
-<p:nvPicPr><p:cNvPr id="${spid}" name="${esc(c.name || "Image")}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
+<p:nvPicPr><p:cNvPr id="${spid}" name="${esc(c.name || "Image")}">${click}</p:cNvPr><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
 <p:blipFill><a:blip r:embed="${rid}">${alpha}</a:blip>${srcRect}<a:stretch><a:fillRect/></a:stretch></p:blipFill>
 <p:spPr>${xfrm({ ...frame, rotation: c.rotation }, metrics)}${geometry({ ...c, ...frame })}${line ?? `<a:ln><a:noFill/></a:ln>`}</p:spPr>
 </p:pic>`;

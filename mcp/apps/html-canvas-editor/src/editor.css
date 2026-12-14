@@ -131,7 +131,7 @@ textarea:focus-visible {
   border-bottom: 1px solid var(--line);
   background: var(--bg);
   position: relative;
-  z-index: 20;
+  z-index: 40; /* Keep Export above the pinned Style panel. */
 }
 
 .topbar-left {
@@ -950,9 +950,6 @@ button.btn.play:disabled {
   width: 13px;
   height: 13px;
   flex-shrink: 0;
-}
-#app[data-canvas-mode="free"] #present-btn {
-  display: none;
 }
 
 #app[data-narrow="1"] #present-btn,
@@ -2606,4 +2603,25 @@ button.btn:disabled {
 }
 .hosted-loading-action[hidden] {
   display: none;
+}
+
+.action-badge {
+  position: absolute; right: 6px; top: -21px; z-index: 2;
+  border: none; border-radius: 6px; background: #4469fc; color: white;
+  padding: 0; width: 20px; height: 20px; text-align: center;
+  font: 600 14px/20px system-ui; pointer-events: none;
+}
+button.action-badge { pointer-events: auto; cursor: pointer; }
+.action-fields label { display: block; margin: 6px 0; }
+.action-fields input:not([type=checkbox]), .action-fields select, .action-fields textarea { width: 100%; margin-top: 4px; }
+.action-fields input[type=checkbox] { width: auto; }
+.el[hidden] { display: none !important; }
+.preview-viewport { position: absolute; inset: 0 0 54px; overflow: auto; display: flex; }
+.interactive-preview .presenter-slide {
+  position: relative; left: auto; top: auto; flex: none; margin: auto;
+}
+.interactive-preview [data-click] { cursor: pointer; }
+.interactive-preview [aria-selected=true] { outline: 2px solid #4469fc; outline-offset: 1px; }
+@media (prefers-reduced-motion:no-preference) {
+  .interactive-preview .el { transition: top .18s, height .18s; }
 }

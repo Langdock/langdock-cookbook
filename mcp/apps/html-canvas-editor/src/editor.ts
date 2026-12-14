@@ -22,11 +22,11 @@ import {
   reconcileInlineHtmlStyle,
   selectTemplateTableRow,
 } from "./editor-helpers.ts";
-import { STEP_GAP_MS, animationValue, deckToHtml } from "./html.ts";
+import { htmlToDeck, changePanel, STEP_GAP_MS, animationValue, deckToHtml } from "./html.ts";
 import { isPptx, pptxToDeck } from "./pptx-import.ts";
 import { Presenter } from "./presenter.ts";
 import type { FieldEdit } from "./presenter.ts";
-import { componentNode, ensureAnimationKeyframes, sanitizeInlineHtmlFragment, stripInlineHtmlToText } from "./render.ts";
+import { InteractivePreview, componentNode, ensureAnimationKeyframes, sanitizeInlineHtmlFragment, stripInlineHtmlToText } from "./render.ts";
 import type {
   AnimationEffect,
   ArrowDash,
@@ -39,6 +39,7 @@ import type {
 } from "./types.ts";
 import type { Deck, Slide, SlideComponent } from "./types.ts";
 import {
+  componentAction, safeHref, type ComponentInteraction,
   ANIMATION_EFFECTS,
   SLIDE_HEIGHT,
   SLIDE_WIDTH,
@@ -85,7 +86,13 @@ function snapshot(deck: Deck): Deck {
     ...deck,
     slides: deck.slides.map((slide) => ({
       ...slide,
-      components: slide.components.map((component) => ({ ...component, animation: component.animation && { ...component.animation } })),
+      components: slide.components.map(c => ({
+        ...c, animation: c.animation && { ...c.animation },
+        interaction: c.interaction && { ...c.interaction },
+        tabPanel: c.tabPanel && { ...c.tabPanel },
+        controlMeta: c.controlMeta && { ...c.controlMeta },
+        flow: c.flow && { ...c.flow },
+      })),
     })),
   };
 }
@@ -148,7 +155,7 @@ export class SlideEditor {
   private lastClick: { id: string; at: number } | null = null;
   private playTimer: number | null = null;
   private thumbCache = new WeakMap<Slide, { background: string; components: SlideComponent[]; node: HTMLElement }>();
-  private presenter: Presenter | null = null;
+  private presenter: Presenter | InteractivePreview | null = null;
   /** Filmstrip drag: reordering a slide by dragging its thumbnail. */
   private thumbDrag: { from: number; startX: number; pointerId: number; to: number; active: boolean } | null = null;
   /** A drag ends with a click on the thumbnail; that one must not select. */
@@ -204,19 +211,29 @@ export class SlideEditor {
   }
 
   setDeck(deck: Deck, status = "Loaded") {
-    // A different deck arrived (host tool result): stop presenting the old one.
-    this.presenter?.close();
+    const live = !!deck.id && deck.id === this.deck.id && deck.mode === this.deck.mode && !needsFlatten(deck);
+    const previous = this.deck;
+    const page = live ? deck.slides.findIndex(s => s.id === this.current().id) : -1;
+    const preview = live && this.presenter instanceof InteractivePreview ? this.presenter : null;
+    if (!preview) this.presenter?.close();
     this.finishTextEdit();
     this.deck = snapshot(deck);
     prepareDeckFonts(this.deck);
     ensureFontStyles(this.deck.fontCss);
     this.committed = snapshot(this.deck);
-    this.slideIndex = 0;
-    this.selectedId = null;
+    this.slideIndex = Math.max(0, page);
+    const visible = new Set(page < 0 ? [] : this.current().components.filter(c => !c.hidden).map(c => c.id));
+    this.selectedIds = this.selectedIds.filter(id => visible.has(id));
+    if (this.hoveredId && !visible.has(this.hoveredId)) this.hoveredId = null;
+    // Rebuild handlers bound to the old layer objects even if a Style field has focus.
+    const focused = this.el("props").contains(document.activeElement) ? document.activeElement?.id : undefined;
+    this.el("props").replaceChildren();
     this.history = [];
     this.future = [];
     this.status = status;
     this.render();
+    if (focused && live) document.getElementById(focused)?.focus({ preventScroll: true });
+    preview?.refresh(snapshot(this.deck), previous);
     void this.flattenImported();
   }
 
@@ -661,22 +678,21 @@ export class SlideEditor {
 
   /** All layers containing (x, y), ordered from top-most to bottom-most. */
   private hitsAt(x: number, y: number): SlideComponent[] {
-    const hits = [...this.current().components]
-      .reverse()
-      .filter((component) => {
-        if (
-          x < component.x ||
-          y < component.y ||
-          x > component.x + component.width ||
-          y > component.y + component.height
-        ) {
-          return false;
-        }
-        if (component.type === "arrow") {
-          return hitTestArrow(component, x, y);
-        }
-        return true;
-      });
+    const hits = [...this.current().components].reverse().filter((component) => {
+      if (
+        component.hidden ||
+        x < component.x ||
+        y < component.y ||
+        x > component.x + component.width ||
+        y > component.y + component.height
+      ) {
+        return false;
+      }
+      if (component.type === "arrow") {
+        return hitTestArrow(component, x, y);
+      }
+      return true;
+    });
     const topHit = hits[0];
     const gid = topHit?.groupId;
     if (hits.length > 1 && topHit && gid && !isTextual(topHit)) {
@@ -774,6 +790,12 @@ export class SlideEditor {
       !additive && !!hit && !!this.lastClick && this.lastClick.id === hit.id && now - this.lastClick.at < 450;
     this.lastClick = hit ? { id: hit.id, at: now } : null;
 
+    if (hit && isDouble && (hit.interaction?.kind === "toggle" || hit.interaction?.kind === "tab")) {
+      this.lastClick = null;
+      event.preventDefault();
+      this.switchPanel(hit);
+      return;
+    }
     if (hit && isDouble && isTextual(hit)) {
       this.selectedId = hit.id;
       this.lastClick = null;
@@ -893,7 +915,7 @@ export class SlideEditor {
       if (rect.width > DRAG_THRESHOLD || rect.height > DRAG_THRESHOLD) this.drag.moved = true;
       const keep = this.drag.keep ?? [];
       const inside = this.current()
-        .components.filter((c) => intersects(rect, c) && !keep.includes(c.id))
+        .components.filter((c) => !c.hidden && intersects(rect, c) && !keep.includes(c.id))
         .map((c) => c.id);
       this.selectedIds = [...keep, ...inside];
       this.renderOverlay();
@@ -1802,7 +1824,14 @@ export class SlideEditor {
     this.stopAnimations();
     const deck = this.getDeck();
     this.onPresentStart?.();
-    this.presenter = new Presenter({
+    const Viewer =
+      deck.mode !== "slide" ||
+      deck.slides.some((s) =>
+        s.components.some((c) => c.controlMeta || componentAction(c) || /<a\s/i.test(c.html || "")),
+      )
+        ? InteractivePreview
+        : Presenter;
+    this.presenter = new Viewer({
       deck,
       index: this.slideIndex,
       onFill: (edits) => this.fillFields(edits),
@@ -1960,10 +1989,15 @@ export class SlideEditor {
   private duplicate() {
     const selected = this.selectedAll();
     if (!selected.length) return;
+    const newActions = new Map<string, string>();
+    for (const c of selected) if (c.interactionId) newActions.set(c.interactionId, uid("action"));
     const copies = selected.map((component) =>
       clampComponent(
         {
           ...structuredClone(component),
+          anchorId: undefined,
+          anchorAliases: undefined,
+          interactionId: component.interactionId && newActions.get(component.interactionId),
           id: uid(component.type),
           ...translateComponentPatch(component, 24, 24),
           name: `${component.name} copy`,
@@ -1977,7 +2011,9 @@ export class SlideEditor {
   }
 
   private selectAll() {
-    this.selectedIds = this.current().components.map((component) => component.id);
+    this.selectedIds = this.current()
+      .components.filter((c) => !c.hidden)
+      .map((component) => component.id);
     this.status = `${this.selectedIds.length} layers selected`;
     this.renderOverlay();
     this.renderLayers();
@@ -2205,7 +2241,8 @@ export class SlideEditor {
         return;
       }
       const htmlText = new TextDecoder().decode(bytes);
-      const flattened = await flattenHtmlDocument(htmlText);
+      const saved = htmlText.includes('id="deck-data"') ? htmlToDeck(htmlText) : undefined;
+      const flattened = saved && !needsFlatten(saved) ? saved : await flattenHtmlDocument(htmlText);
       flattened.id = this.deck.id;
       flattened.title = file.name.replace(/\.(html?|htm)$/i, "") || flattened.title;
       this.setDeck(flattened, "Imported file");
@@ -2630,6 +2667,8 @@ export class SlideEditor {
     } else {
       props.scrollTop = 0;
     }
+    const selected = this.selected();
+    if (selected) this.actionControls(props, selected);
     this.bindRailShortcuts();
     this.updatePropsRailHeight();
   }
@@ -2722,6 +2761,10 @@ export class SlideEditor {
     const prevFilmstrip = this.root.dataset.filmstrip;
     this.root.dataset.filmstrip = String(showFilmstrip);
     this.root.dataset.canvasMode = this.deck.mode ?? "free";
+    const preview = this.el("present-btn");
+    preview.title = this.deck.mode === "slide" ? "Present" : "Preview";
+    preview.setAttribute("aria-label", preview.title);
+    preview.querySelector("span")!.textContent = preview.title;
     if (prevFilmstrip !== undefined && prevFilmstrip !== String(showFilmstrip)) {
       this.refit();
     }
@@ -2774,7 +2817,7 @@ export class SlideEditor {
     const slide = this.current();
     const node = this.el("slide");
     node.style.background = slide.background;
-    node.replaceChildren(...slide.components.map((component) => componentNode(component)));
+    node.replaceChildren(...slide.components.filter((c) => !c.hidden).map((component) => componentNode(component)));
   }
 
   private renderOverlay() {
@@ -2795,6 +2838,7 @@ export class SlideEditor {
         label.className = "hover-label";
         label.textContent = hovered.name || TYPE_LABELS[hovered.type] || "Item";
         hoverBox.append(label);
+        this.actionBadge(hoverBox, hovered);
         overlay.append(hoverBox);
       }
     }
@@ -2808,6 +2852,7 @@ export class SlideEditor {
       box.style.top = `${component.y}px`;
       box.style.width = `${component.width}px`;
       box.style.height = `${component.height}px`;
+      if (component.id === this.selectedId) this.actionBadge(box, component);
       if (single && component.type === "arrow") {
         box.style.borderStyle = "dashed";
         box.style.borderColor = "rgba(68, 105, 252, 0.38)";
@@ -2896,6 +2941,7 @@ export class SlideEditor {
     const layers = this.el("layers");
     layers.replaceChildren();
     for (const component of [...this.current().components].reverse()) {
+      if (component.hidden) continue;
       const row = document.createElement("div");
       row.className = "layer";
       row.setAttribute("role", "button");
@@ -3350,6 +3396,179 @@ export class SlideEditor {
           else this.openSections.delete(sec);
         });
       });
+  }
+
+  private actionBadge(box: HTMLElement, layer: SlideComponent) {
+    const action = componentAction(layer);
+    if (!action && !layer.controlMeta && !/<a\s/i.test(layer.html || "")) return;
+    const panel = action?.kind === "toggle" || action?.kind === "tab";
+    const badge = document.createElement(panel ? "button" : "span");
+    badge.className = "action-badge";
+    badge.textContent =
+      action?.kind === "toggle"
+        ? action.open
+          ? "−"
+          : "+"
+        : action?.kind === "copy"
+          ? "⧉"
+          : action?.kind === "tab"
+            ? "▤"
+            : "↗";
+    badge.title = panel ? "Show or hide content" : "Link & action";
+    if (panel) {
+      badge.addEventListener("pointerdown", (e) => e.stopPropagation());
+      badge.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.switchPanel(layer);
+      });
+    }
+    box.append(badge);
+  }
+
+  private switchPanel(layer: SlideComponent) {
+    changePanel(this.current(), layer);
+    this.thumbCache.delete(this.current());
+    this.selectedId = layer.id;
+    this.hoveredId = null;
+    this.commit("Updated content");
+  }
+
+  private actionControls(props: HTMLElement, selected: SlideComponent) {
+    const a = componentAction(selected);
+    const options = (values: [string, string][], current?: string) =>
+      values
+        .map(
+          ([v, label]) => `<option value="${escape(v)}"${current === v ? " selected" : ""}>${escape(label)}</option>`,
+        )
+        .join("");
+    const anchors = this.current()
+      .components.flatMap((c) => [c.anchorId, ...(c.anchorAliases || [])])
+      .filter((id): id is string => !!id);
+    const available = this.current().components.filter((c) => !this.isSelected(c.id));
+    const actions: [string, string][] = [
+      ["", "Nothing"],
+      ["link", "Open a link"],
+      ["scroll", "Jump to a section"],
+      ["slide", "Go to a page"],
+      ["copy", "Copy text"],
+      ["toggle", "Show / hide content"],
+    ];
+    if (a?.kind === "tab") actions.push(["tab", "Switch tab"]);
+    if (a?.kind === "button") actions.push(["button", "Button"]);
+    let input = "";
+    if (a?.kind === "link")
+      input = `
+      <label>Link<input id="action-link" placeholder="https://…" value="${escape(a.href)}"></label>
+      <label><input id="action-new" type="checkbox" ${a.target === "_self" ? "" : "checked"}> Open in new tab</label>`;
+    if (a?.kind === "copy")
+      input = `<label>Text to copy<textarea id="action-copy">${escape(a.text)}</textarea></label>`;
+    if (a?.kind === "scroll")
+      input = `<label>Section<select id="action-section">${options(
+        anchors.map((id) => [id, id]),
+        a.targetAnchor,
+      )}</select></label>
+      ${anchors.length ? "" : "<p class='hint'>Name a section first.</p>"}`;
+    if (a?.kind === "slide")
+      input = `<label>Page<select id="action-page">${options(
+        this.deck.slides.map((s, i) => [String(i), `${i + 1}. ${s.name}`]),
+        String(a.slideIndex),
+      )}</select></label>`;
+    if (a?.kind === "toggle")
+      input = `${
+        selected.flow
+          ? ""
+          : `<label>Content<select id="action-content">${options(
+              available.map((c) => [c.id, c.name]),
+              a.targetIds[0],
+            )}</select></label>`
+      }
+      <button type="button" id="switch-panel">${a.open ? "Hide content" : "Show content"}</button>`;
+    if (a?.kind === "tab") input = '<button type="button" id="switch-panel">Show this tab</button>';
+    const body = `<div class="field action-fields">
+      <label>Click action<select id="click-action">${options(actions, a?.kind)}</select></label>
+      <div id="action-options">${input}</div>
+      <label>Section name<input id="section-name" value="${escape(selected.anchorId || "")}"></label>
+    </div>`;
+    props
+      .querySelector(".props-selected-card")
+      ?.insertAdjacentHTML("afterend", this.accordionHtml("action", "Link &amp; action", SECTION_ICONS.sparkle, body));
+    const field = (id: string) => props.querySelector<HTMLInputElement>("#" + id)!;
+    const update = (action?: ComponentInteraction) => {
+      const id = selected.interactionId ?? uid("action");
+      const members = selected.interactionId
+        ? this.current().components.filter((c) => c.interactionId === id)
+        : this.selectedAll();
+      for (const layer of members) {
+        layer.interaction = action;
+        layer.interactionId = action ? id : undefined;
+        layer.href =
+          action?.kind === "link" ? action.href : action?.kind === "scroll" ? "#" + action.targetAnchor : undefined;
+        layer.linkTarget = action?.kind === "link" ? action.target : undefined;
+        if (action?.kind !== "toggle") delete layer.flow;
+      }
+      this.openSections.add("action");
+      (document.activeElement as HTMLElement)?.blur();
+      this.commit("Updated click action");
+    };
+    field("click-action").onchange = (e) => {
+      const kind = (e.target as HTMLSelectElement).value;
+      if (kind === "link") {
+        const box = field("action-options");
+        box.innerHTML =
+          '<label>Link<input id="action-link" placeholder="https://…"></label><label><input type="checkbox" id="action-new" checked> Open in new tab</label>';
+        bindLink();
+        field("action-link").focus();
+      } else if (kind === "copy") update({ kind, text: "" });
+      else if (kind === "scroll") update({ kind, targetAnchor: anchors[0] ?? "" });
+      else if (kind === "slide") update({ kind, slideIndex: 0 });
+      else if (kind === "toggle") update({ kind, targetIds: available.slice(0, 1).map((c) => c.id), open: true });
+      else update();
+    };
+    const bindLink = () => {
+      const link = field("action-link");
+      const save = () => {
+        const href = safeHref(link.value);
+        if (!href) {
+          link.setCustomValidity("Enter a web address, email link or phone link.");
+          link.reportValidity();
+          return;
+        }
+        update({ kind: "link", href, target: field("action-new").checked ? "_blank" : "_self" });
+      };
+      link.oninput = () => link.setCustomValidity("");
+      link.onchange = field("action-new").onchange = save;
+    };
+    if (field("action-link")) bindLink();
+    field("action-copy")?.addEventListener("change", () => update({ kind: "copy", text: field("action-copy").value }));
+    field("action-section")?.addEventListener("change", () =>
+      update({ kind: "scroll", targetAnchor: field("action-section").value }),
+    );
+    field("action-page")?.addEventListener("change", () =>
+      update({ kind: "slide", slideIndex: Number(field("action-page").value) }),
+    );
+    field("action-content")?.addEventListener("change", () =>
+      update({ kind: "toggle", targetIds: [field("action-content").value], open: true }),
+    );
+    field("switch-panel")?.addEventListener("click", () => this.switchPanel(selected));
+    field("section-name").oninput = () => field("section-name").setCustomValidity("");
+    field("section-name").onchange = () => {
+      const name = field("section-name").value.trim();
+      if (name && name !== selected.anchorId && anchors.includes(name)) {
+        field("section-name").setCustomValidity("Choose a different section name.");
+        field("section-name").reportValidity();
+        return;
+      }
+      if (name && selected.anchorId) {
+        for (const c of this.current().components) {
+          if (c.interaction?.kind === "scroll" && c.interaction.targetAnchor === selected.anchorId) {
+            c.interaction = { kind: "scroll", targetAnchor: name };
+            c.href = "#" + name;
+          }
+        }
+      }
+      selected.anchorId = name || undefined;
+      this.commit("Updated section name");
+    };
   }
 
   private renderProps() {

@@ -769,7 +769,8 @@ test("htmlToDeck resolves nested var(), calc()/clamp(), filters hidden nodes, fl
   </body></html>`;
   const deck = htmlToDeck(doc);
   const comps = deck.slides[0]!.components;
-  const allText = comps.map((c) => c.text ?? "").join(" | ");
+  const allText = comps.filter(c => !c.hidden).map((c) => c.text ?? "").join(" | ");
+  assert.ok(comps.some(c => c.hidden && c.disclosure && c.text === "Closed secret body"));
 
   assert.ok(!allText.includes("Skip to content"), "skip-link excluded");
   assert.ok(!allText.includes("Screen reader only"), "sr-only excluded");

@@ -75,7 +75,7 @@ test("bidirectional MCP workflow: open_slide_canvas -> user edit -> read_canvas 
       // 3. Agent calls read_canvas to inspect the user's visual edits
       const readRes = await client.callTool({
         name: "read_canvas",
-        arguments: { deckId },
+        arguments: { deckId, includeHtml: true },
       });
       assert.ok(!readRes.isError);
       const readStructured = readRes.structuredContent as {

@@ -8,7 +8,7 @@ import {
   normalizeFontCssOrder,
 } from "./fonts.ts";
 import { detectDeclaredPageSize } from "./html.ts";
-import { computeHangingListMarker, describeFormControl, isInsideClosedDetails } from "./flatten-controls.ts";
+import { detectInteraction, nativeControl, computeHangingListMarker, describeFormControl, isInsideClosedDetails } from "./flatten-controls.ts";
 import { captureCanvasOrVideoPoster, serializeSvgElement, splitBackgroundImageLayers } from "./flatten-media.ts";
 
 export { isInsideClosedDetails };
@@ -16,6 +16,7 @@ import type { AnimationEffect, ArrowDash, ArrowHeads, ArrowStyle, BorderStyle, D
 import {
   SLIDE_HEIGHT,
   SLIDE_WIDTH,
+  safeHref, type InteractiveFields,
   clampComponent,
   emptyDeck,
   emptySlide,
@@ -273,7 +274,7 @@ function isInlineFormattingElement(child: Element): boolean {
   if (isInsideClosedDetails(child)) return false;
   const tag = child.tagName.toUpperCase();
   if (tag === "BR" || tag === "WBR") return true;
-  if (!INLINE_FORMATTING_TAGS.has(tag)) return false;
+  if (!INLINE_FORMATTING_TAGS.has(tag) || child.matches("[role=tab],[data-tab],[role=button],[data-toggle],[data-href],[data-copy],[onclick]") || inertHandlers.has(child)) return false;
   if (child.getAttribute("data-slot") || child.getAttribute("data-component")) return false;
   const style = computedStyleOf(child);
   const disp = style.display;
@@ -528,11 +529,9 @@ function serializeInlineNodes(
     if (needsWrapper) {
       hasRichMarkup = true;
       const styleAttr = inlineStyles.length ? ` style="${escapeInlineHtmlText(inlineStyles.join(";"))}"` : "";
-      const href = outTag === "a" ? node.getAttribute("href") ?? "" : "";
-      const hrefAttr =
-        outTag === "a" && /^(https?:|mailto:|tel:|#|\/)/i.test(href.trim())
-          ? ` href="${escapeInlineHtmlText(href.trim())}"`
-          : "";
+      const href = outTag === "a" ? safeHref(node.getAttribute("href")) : undefined;
+      const target = node.getAttribute("target") === "_self" ? "_self" : "_blank";
+      const hrefAttr = href ? ` href="${escapeInlineHtmlText(href)}" target="${target}" rel="noopener noreferrer"` : "";
       htmlParts.push(`<${outTag}${hrefAttr}${styleAttr}>`);
       node.childNodes.forEach((child) => walk(child, transform));
       htmlParts.push(`</${outTag}>`);
@@ -1170,6 +1169,91 @@ function resolvePseudoContent(
   return out === "" ? { kind: "empty" } : { kind: "text", text: out };
 }
 
+const inertHandlers = new WeakMap<Element, string>();
+
+/** Index relationships before measuring. Keep IDs as opaque strings, not selectors. */
+function inspectActions(root: Element) {
+  const actions = new Map<Element, InteractiveFields>();
+  const panels = new Map<Element, Element>();
+  const ids = new Map([...root.querySelectorAll("[id]")].map((el) => [el.id, el]));
+  const groups = new Map<Element, string>();
+  const tabs = new Map<string, Element[]>();
+  for (const el of root.querySelectorAll("*")) {
+    if (
+      !inertHandlers.has(el) &&
+      !el.matches(
+        "a[href],button,summary,[role=button],[role=tab],[data-tab]," +
+          "[data-copy],[data-clipboard-text],[data-href],[data-toggle],[aria-controls],[aria-expanded],[data-target],[onclick],input",
+      )
+    )
+      continue;
+    const attrs = Object.fromEntries([...el.attributes].map((a) => [a.name, a.value]));
+    attrs.onclick = inertHandlers.get(el) ?? attrs.onclick ?? "";
+    const parent = el.closest("[role=tablist],[data-tab-group]") ?? el.parentElement!;
+    if (!groups.has(parent)) groups.set(parent, parent.getAttribute("data-tab-group") || parent.id || uid("tabs"));
+    const copyTarget = attrs["data-clipboard-target"] || attrs["data-copy"];
+    const explicitCode = copyTarget?.startsWith("#") ? ids.get(copyTarget.slice(1)) : undefined;
+    if (explicitCode) attrs["data-copy"] = explicitCode.textContent || "";
+    const code =
+      [el.previousElementSibling, el.nextElementSibling].find((e) => e?.matches("pre,code")) ??
+      (el.parentElement?.children.length === 2 ? el.parentElement.querySelector("pre,code") : null);
+    const fields = detectInteraction(
+      el.localName,
+      attrs,
+      el.textContent?.trim() || attrs.value || "",
+      code?.textContent?.trim(),
+      groups.get(parent),
+    );
+    const action = fields.interaction;
+    if (!action) continue;
+    fields.interactionId = uid("action");
+    actions.set(el, fields);
+    if (action.kind === "toggle") {
+      if (el.localName === "summary" && el.parentElement?.localName === "details") {
+        action.open = el.parentElement.hasAttribute("open");
+        panels.set(el.parentElement, el);
+      } else {
+        for (const id of action.targetIds) {
+          const panel = ids.get(id);
+          if (!panel || panel.contains(el)) continue;
+          if (!el.hasAttribute("aria-expanded")) action.open = computedStyleOf(panel).display !== "none";
+          panels.set(panel, el);
+        }
+      }
+      action.targetIds = [];
+    } else if (action.kind === "tab") {
+      const panel =
+        ids.get(action.panelIds![0]) ??
+        ids.get("panel-" + action.tabId) ??
+        [...root.querySelectorAll("[data-tab-panel],[data-panel],[role=tabpanel]")].find(
+          (p) =>
+            p.getAttribute("data-tab-panel") === action.tabId ||
+            p.getAttribute("data-panel") === action.tabId ||
+            (el.id && p.getAttribute("aria-labelledby") === el.id),
+        );
+      action.panelIds = [];
+      if (panel && !panel.contains(el)) panels.set(panel, el);
+      const members = tabs.get(action.tabGroup) ?? [];
+      members.push(el);
+      tabs.set(action.tabGroup, members);
+    }
+  }
+  for (const members of tabs.values()) {
+    const selected =
+      members.find((el) => {
+        const a = actions.get(el)?.interaction;
+        return a?.kind === "tab" && a.active;
+      }) ??
+      [...panels].find(([panel, el]) => members.includes(el) && computedStyleOf(panel).display !== "none")?.[1] ??
+      members[0];
+    for (const member of members) {
+      const a = actions.get(member)?.interaction;
+      if (a?.kind === "tab") a.active = member === selected;
+    }
+  }
+  return { actions, panels };
+}
+
 function flattenSlideEl(
   root: Element,
   index: number,
@@ -1213,6 +1297,14 @@ function flattenSlideEl(
     if (behind) slide.background = `linear-gradient(${rootBackground}, ${rootBackground}) ${behind}`;
   }
 
+  const { actions, panels } = inspectActions(root);
+  const layers = new Map<Element, SlideComponent[]>();
+  const rememberAnchor = (items: SlideComponent[], id: string) => {
+    const first = items.reduce<SlideComponent | undefined>((a, b) => !a || b.y < a.y ? b : a, undefined);
+    if (!first) return;
+    if (!first.anchorId) first.anchorId = id;
+    else if (first.anchorId !== id) (first.anchorAliases ??= []).push(id);
+  };
   const steps = collectSteps(root);
   // Every layer made from the element being visited carries its entrance and group.
   let animation: LayerAnimation | undefined;
@@ -1785,6 +1877,7 @@ function flattenSlideEl(
       }
     };
 
+    const start = slide.components.length;
     try {
     const ownGroupId =
       el.getAttribute("data-group") ||
@@ -2171,7 +2264,7 @@ function flattenSlideEl(
     }
 
     const emitPaintedBox = (forceTransparent = false) => {
-      if (!hasPaintedBox && !forceTransparent) return;
+      if (!hasPaintedBox && !forceTransparent && !actions.has(el) && !el.matches("select,input,textarea")) return;
       const bWidth = hasBorder ? round(bt * scale) : undefined;
       const bStyle = hasBorder ? ((style.borderTopStyle as BorderStyle) || "solid") : undefined;
       const bColor = hasBorder ? cssColorValue(style.borderTopColor) : undefined;
@@ -2816,6 +2909,22 @@ function flattenSlideEl(
     emitPseudoElement(el, "::after", rect, style, opacity, false, nextInheritedBg);
     } finally {
       restoreCounters();
+      const fields = actions.get(el);
+      const control = nativeControl(el);
+      if (fields || control || el.id || panels.has(el) || el.localName === "summary") {
+        const items = slide.components.slice(start);
+        layers.set(el, items);
+        if (fields) {
+          for (const c of items) {
+            if (!c.interaction || (fields.href && c.interaction.kind === "button")) Object.assign(c, fields);
+          }
+        }
+        if (control && items.length) {
+          items[0].controlMeta = control;
+          for (const decoration of items.slice(1)) decoration.controlDecoration = true;
+        }
+        if (el.id && items.length) rememberAnchor(items, el.id);
+      }
     }
   };
 
@@ -2839,6 +2948,81 @@ function flattenSlideEl(
     })
     .sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.idx - b.idx);
   for (const item of rootChildren) visit(item.child, initialOpacity, undefined, slide.background);
+
+  // Freeze the original layout first. Only revisit the concealed subtree, so
+  // opening it during measurement cannot move any already captured siblings.
+  for (const [panel, trigger] of panels) {
+    const fields = actions.get(trigger)!;
+    const action = fields.interaction!;
+    if (action.kind !== "toggle" && action.kind !== "tab") continue;
+    const details = panel.localName === "details";
+    const open = action.kind === "toggle" ? action.open : action.active;
+    const original = layers.get(panel) ?? [];
+    const summary = layers.get(trigger) ?? [];
+    const rect = panel.getBoundingClientRect();
+    const frames = details ? original.filter(c => c.type === "container" && !summary.includes(c) &&
+      Math.abs(c.y - (rect.top - rootRect.top) * scaleY) < 1 && Math.abs(c.height - rect.height * scaleY) < 1) : [];
+    let body = original.filter(c => !summary.includes(c) && !frames.includes(c));
+    let measuredRect = rect;
+    let height = rect.height;
+    if (details) {
+      const wasOpen = panel.hasAttribute("open");
+      const name = panel.getAttribute("name");
+      panel.removeAttribute("name");
+      panel.toggleAttribute("open", !wasOpen);
+      height = Math.abs(panel.getBoundingClientRect().height - rect.height);
+      if (!wasOpen) {
+        const start = slide.components.length;
+        // Reuse the regular visitor (including mixed direct text runs).
+        visit(panel, initialOpacity);
+        const measured = slide.components.splice(start);
+        const repeated = layers.get(trigger) ?? [];
+        const fullHeight = panel.getBoundingClientRect().height * scaleY;
+        body = measured.filter(c => !repeated.includes(c) && !(c.type === "container" &&
+          Math.abs(c.height - fullHeight) < 1 && Math.abs(c.y - (rect.top - rootRect.top) * scaleY) < 1));
+        slide.components.push(...body);
+        layers.set(trigger, summary);
+        layers.set(panel, original);
+      }
+      panel.toggleAttribute("open", wasOpen);
+      if (name !== null) panel.setAttribute("name", name);
+    } else if (!body.length) {
+      const prior = panel.getAttribute("style");
+      const style = (panel as HTMLElement).style;
+      style.setProperty("display", "block", "important");
+      style.setProperty("visibility", "visible", "important");
+      style.setProperty("opacity", "1", "important");
+      measuredRect = panel.getBoundingClientRect();
+      height = measuredRect.height;
+      visit(panel, initialOpacity);
+      body = layers.get(panel) ?? [];
+      if (prior == null) panel.removeAttribute("style");
+      else panel.setAttribute("style", prior);
+    }
+    if (action.kind === "toggle") {
+      action.targetIds.push(...body.map(c => c.id));
+      for (const item of body) item.disclosure = { toggleId: fields.interactionId!, hiddenWhenClosed: true };
+      const top = details ? rect.bottom - (open ? height : 0) : measuredRect.top;
+      for (const item of summary) item.flow = { top: round((top - rootRect.top) * scaleY),
+        height: round(height * scaleY), frameIds: frames.map(c => c.id) };
+    } else {
+      action.panelIds!.push(...body.map(c => c.id));
+      const sibling = [...panels].find(([, other]) => {
+        const a = actions.get(other)?.interaction;
+        return a?.kind === "tab" && a.tabGroup === action.tabGroup && a.active;
+      })?.[0];
+      const activeRect = sibling?.getBoundingClientRect();
+      const origin = activeRect ?? measuredRect;
+      const offset = (origin.top - measuredRect.top) * scaleY;
+      for (const item of summary) item.flow = { top: round((origin.top - rootRect.top) * scaleY), height: round(height * scaleY) };
+      for (const item of body) {
+        item.y += offset;
+        item.tabPanel = { tabGroup: action.tabGroup, tabId: action.tabId, active: open };
+      }
+    }
+    for (const item of body) item.hidden = !open;
+  }
+  if (root.id) rememberAnchor(slide.components, root.id);
 
   if (!slide.components.length) {
     const fallback = visibleText(root);
@@ -3791,6 +3975,19 @@ function rewriteRem(css: string, rootPx: number): string {
   return css.replace(/(\d*\.?\d+)rem\b/g, (_, n: string) => `${(Number(n) * rootPx).toFixed(2)}px`);
 }
 
+function makeInert(parsed: ParentNode) {
+  parsed.querySelectorAll("template").forEach(template => makeInert(template.content));
+  parsed.querySelectorAll("script, noscript, iframe, object, embed, base, meta[http-equiv]").forEach((el) => el.remove());
+  // Never mount event attributes (including load/error). Save click literals
+  // out of band on the inert nodes and transfer the nodes without reparsing.
+  for (const el of parsed.querySelectorAll("*")) {
+    for (const attr of [...el.attributes]) {
+      if (attr.name === "onclick") inertHandlers.set(el, attr.value);
+      if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
+    }
+  }
+}
+
 /**
  * Fallback used inside MCP host sandboxes (no allow-same-origin, so nested
  * frames are opaque). Renders the import inside a shadow root of this
@@ -3798,7 +3995,7 @@ function rewriteRem(css: string, rootPx: number): string {
  */
 async function flattenViaShadow(html: string): Promise<Deck> {
   const parsed = new DOMParser().parseFromString(html, "text/html");
-  parsed.querySelectorAll("script, noscript, iframe").forEach((el) => el.remove());
+  makeInert(parsed);
   const initialSize = detectInitialLayoutSize(html);
   const preExplicitSlides = hasExplicitSlides(parsed.body);
   const layoutWidth = preExplicitSlides ? SLIDE_WIDTH : initialSize.width;
@@ -3852,7 +4049,7 @@ async function flattenViaShadow(html: string): Promise<Deck> {
     }
     const inlineRoot = [htmlEl.getAttribute("style"), parsed.body.getAttribute("style")].filter(Boolean).join(";");
     if (inlineRoot) wrapper.setAttribute("style", rewriteCss(inlineRoot, layoutWidth, layoutHeight));
-    wrapper.innerHTML = parsed.body.innerHTML;
+    wrapper.append(...parsed.body.childNodes);
     // Inline vw/vh on elements too.
     wrapper.querySelectorAll<HTMLElement>("[style]").forEach((el) => {
       const inline = el.getAttribute("style") ?? "";

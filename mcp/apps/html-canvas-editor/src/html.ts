@@ -1,3 +1,5 @@
+import { detectInteraction } from "./flatten-controls.ts";
+import { componentAction, safeHref, type InteractiveFields, type ControlMeta } from "./types.ts";
 import { cssColorValue, parseBorder, resolveComponentBorder } from "./color.ts";
 import {
   ensureDeckFontImports,
@@ -105,8 +107,13 @@ function sanitizeExportInlineHtml(html: string): string {
     .replace(/(?:\s|\/)on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
     .replace(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (full, d, s, u) => {
       const raw = (d ?? s ?? u ?? "").trim();
-      const decoded = unescapeHtml(raw).replace(/[\s\u0000-\u001f]+/g, "");
-      return /^(?:https?:|mailto:|tel:|#|\/)/i.test(decoded) ? full : "";
+      return safeHref(unescapeHtml(raw)) ? full : "";
+    })
+    .replace(/<a\b([^>]*)>/gi, (_, raw) => {
+      const a = parseAttrsMap(raw);
+      const href = safeHref(a.href);
+      const target = a.target === "_self" ? "_self" : "_blank";
+      return `<a${href ? ` href="${escapeHtml(href)}" target="${target}" rel="noopener noreferrer"` : ""}${a.style ? ` style="${escapeHtml(a.style)}"` : ""}>`;
     })
     .replace(/javascript\s*:/gi, "");
 }
@@ -221,13 +228,218 @@ function cssSize(component: SlideComponent): string {
     .join(";");
 }
 
+/** Self-contained: also embedded verbatim in standalone exports. No imported handlers. */
+export function changePanel(slide: Slide, trigger: SlideComponent) {
+  const action = trigger.interaction;
+  if (action?.kind === "tab") {
+    const visible = new Set<string>();
+    const panels = new Set<string>();
+    let previousHeight = 0;
+    for (const c of slide.components) {
+      const a = c.interaction;
+      if (a?.kind !== "tab" || a.tabGroup !== action.tabGroup) continue;
+      if (a.active && c.flow) previousHeight = c.flow.height;
+      a.active = a.tabId === action.tabId;
+      for (const id of a.panelIds || []) {
+        panels.add(id);
+        if (a.active) visible.add(id);
+      }
+    }
+    const delta = trigger.flow ? trigger.flow.height - previousHeight : 0;
+    for (const c of slide.components) {
+      if (c.tabPanel?.tabGroup === action.tabGroup) {
+        c.tabPanel.active = c.tabPanel.tabId === action.tabId;
+        c.hidden = !c.tabPanel.active;
+      } else if (panels.has(c.id)) c.hidden = !visible.has(c.id);
+      else if (trigger.flow && c.y >= trigger.flow.top + previousHeight - 1) {
+        c.y += delta;
+        if (c.flow) c.flow.top += delta;
+        if (c.y1 != null) c.y1 += delta;
+        if (c.y2 != null) c.y2 += delta;
+      }
+    }
+    if (slide.height && trigger.flow) slide.height += delta;
+  } else if (action?.kind === "toggle") {
+    const targets = new Set(action.targetIds);
+    const open = !(action.open ?? slide.components.some((c) => targets.has(c.id) && !c.hidden));
+    const flow = trigger.flow;
+    const delta = flow ? (open ? flow.height : -flow.height) : 0;
+    for (const c of slide.components) {
+      const a = c.interaction;
+      if (c === trigger || (trigger.interactionId && c.interactionId === trigger.interactionId)) {
+        if (a?.kind === "toggle") a.open = open;
+        if (c.text) {
+          c.text = (open ? action.labelOpen : action.labelClosed) ?? c.text.replace(/^[▸▼]/, open ? "▼" : "▸");
+          c.html = c.html?.replace(/^[▸▼]/, open ? "▼" : "▸");
+        }
+      } else if (
+        targets.has(c.id) ||
+        (c.disclosure && c.disclosure.toggleId === (trigger.interactionId || trigger.id))
+      ) {
+        c.hidden = !open;
+      } else if (flow && flow.frameIds?.includes(c.id)) {
+        c.height += delta;
+      } else if (flow && c.y >= flow.top + (open ? 0 : flow.height) - 1) {
+        c.y += delta;
+        if (c.y1 != null) c.y1 += delta;
+        if (c.y2 != null) c.y2 += delta;
+        if (c.flow) c.flow.top += delta;
+      }
+    }
+    if (slide.height && flow) slide.height += delta;
+  }
+}
+
+/** Shared by Preview, Present and downloaded HTML. Navigation stays with the host. */
+export function bindActions(
+  root: HTMLElement,
+  slides: Slide[],
+  current: () => number,
+  show: (index: number) => void,
+  change: typeof changePanel,
+  preview: boolean,
+) {
+  root.addEventListener("click", async (event) => {
+    const target = event.target as HTMLElement;
+    if (target.closest("input,textarea,select")) {
+      event.stopPropagation();
+      return;
+    }
+    const node = target.closest<HTMLElement>("[data-id]");
+    const link = target.closest("a[href]");
+    const slide = slides[current()];
+    const item = slide?.components.find((c) => c.id === node?.dataset.id);
+    const action = item?.interaction;
+    if (!item || !node || (!action && !link && !item.href)) return;
+    event.stopPropagation();
+    const href =
+      link?.getAttribute("href") || (action?.kind === "link" ? action.href : !action ? item.href : undefined);
+    if (href && !href.startsWith("#")) {
+      if (!preview && link) return;
+      event.preventDefault();
+      if (/^(https?:\/\/|mailto:|tel:)\S/i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+      return;
+    }
+    event.preventDefault();
+    let message = "";
+    if (href?.startsWith("#") || action?.kind === "scroll") {
+      let id = href?.slice(1) || (action?.kind === "scroll" ? action.targetAnchor : "");
+      try {
+        id = decodeURIComponent(id);
+      } catch {
+        /* literal percent */
+      }
+      const page = slides.findIndex((s) =>
+        s.components.some((c) => c.anchorId === id || c.anchorAliases?.includes(id)),
+      );
+      if (page < 0) return;
+      if (page !== current()) show(page);
+      const dest = slides[page].components.find((c) => c.anchorId === id || c.anchorAliases?.includes(id));
+      [...root.querySelectorAll<HTMLElement>("[data-id]")]
+        .find((el) => el.dataset.id === dest?.id)
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (action?.kind === "slide") {
+      if (slides[action.slideIndex]) show(action.slideIndex);
+    } else if (action?.kind === "toggle" || action?.kind === "tab") {
+      change(slide, item);
+      const layers = new Map(slide.components.map((c) => [c.id, c]));
+      for (const el of node.parentElement!.children as HTMLCollectionOf<HTMLElement>) {
+        const c = layers.get(el.dataset.id || "");
+        if (!c) continue;
+        el.hidden = !!(c.hidden || c.controlDecoration);
+        el.style.top = c.y + "px";
+        el.style.height = c.height + "px";
+        if (c.interaction?.kind === "tab") el.setAttribute("aria-selected", String(!!c.interaction.active));
+        if (c.interaction?.kind === "toggle") {
+          el.setAttribute("aria-expanded", String(!!c.interaction.open));
+          const text = el.firstElementChild?.firstChild;
+          if (text?.nodeType === 3 && c.text) {
+            text.textContent =
+              (c.interaction.open ? c.interaction.labelOpen : c.interaction.labelClosed) ??
+              text.textContent!.replace(/^[▸▼]/, c.text.charAt(0));
+          }
+        }
+      }
+    } else if (action?.kind === "copy") {
+      try {
+        await navigator.clipboard.writeText(action.text);
+        message = action.feedback || "Copied!";
+      } catch {
+        const field = document.createElement("textarea");
+        field.value = action.text;
+        root.append(field);
+        field.select();
+        try {
+          if (document.execCommand("copy")) message = action.feedback || "Copied!";
+        } catch {
+          /* unavailable */
+        }
+        field.remove();
+        if (!message) message = "Copying is unavailable here.";
+      }
+    } else if (action?.kind === "button") {
+      node.animate?.([{ opacity: 0.5 }, { opacity: 1 }], 240);
+      message = preview ? "Interactive button — assign a link or action in Style" : "No action assigned yet";
+    }
+    if (message) {
+      const toast = document.createElement("div");
+      toast.setAttribute("role", "status");
+      toast.textContent = message;
+      toast.style.cssText =
+        "position:fixed;bottom:66px;left:50%;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#20232b;color:white;font:14px system-ui;z-index:2000";
+      (document.fullscreenElement || document.body).append(toast);
+      setTimeout(() => toast.remove(), 1800);
+    }
+  });
+  root.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && (e.target as HTMLElement).matches("[data-click]")) {
+      e.preventDefault();
+      (e.target as HTMLElement).click();
+      e.stopPropagation();
+    }
+  });
+}
+
+export function controlMarkup(control: ControlMeta, name: string): string {
+  const kind = control.controlKind;
+  const attrs = ["name", "placeholder", "min", "max", "step"] as const;
+  const values = attrs.map((k) => (control[k] ? ` ${k}="${escapeHtml(control[k]!)}"` : "")).join("");
+  const shared = `aria-label="${escapeHtml(name)}"${values}${control.disabled ? " disabled" : ""}${control.readOnly ? " readonly" : ""} style="display:block;box-sizing:border-box;width:100%;height:100%;margin:0;resize:none"`;
+  if (kind === "textarea") return `<textarea ${shared}>\n${escapeHtml(control.value ?? "")}</textarea>`;
+  if (kind === "select")
+    return `<select ${shared}>${(control.options || [])
+      .map((label, i) => {
+        const value = control.optionValues?.[i] ?? label;
+        return `<option value="${escapeHtml(value)}"${value === control.value ? " selected" : ""}>${escapeHtml(label)}</option>`;
+      })
+      .join("")}</select>`;
+  return `<input type="${escapeHtml(kind)}" ${shared} value="${escapeHtml(kind === "password" ? "" : (control.value ?? ""))}"${control.checked ? " checked" : ""}>`;
+}
+
 function renderComponent(component: SlideComponent): string {
   // Every style value is attribute-escaped: computed font stacks carry double
   // quotes ("Custom Brand Sans"), which would otherwise end the attribute early
   // and drop the font and everything declared after it.
   const normalized = component.type === "arrow" ? syncArrowBounds(component) : component;
   const groupAttr = normalized.groupId ? ` data-group="${escapeHtml(normalized.groupId)}"` : "";
-  const common = `data-component="${normalized.type}" data-id="${normalized.id}" data-name="${escapeHtml(normalized.name)}"${groupAttr} style="${escapeHtml(cssSize(normalized))}"`;
+  const { anchorId, anchorAliases, interactionId, interaction, href, linkTarget, disclosure, tabPanel,
+    controlMeta, hidden, flow, controlDecoration } = normalized;
+  const fields: InteractiveFields = { anchorId, anchorAliases, interactionId, interaction, href, linkTarget,
+    disclosure, tabPanel, controlMeta, hidden, flow, controlDecoration };
+  const data = JSON.stringify(fields);
+  const action = componentAction(normalized);
+  const extra = [
+    data !== "{}" ? `data-interactive="${escapeHtml(data)}"` : "",
+    anchorId ? `id="${escapeHtml(anchorId)}"` : "",
+    hidden || controlDecoration ? "hidden" : "",
+    action ? `data-click="${escapeHtml(action.kind)}" tabindex="0"` : "",
+    action?.kind === "tab" ? `role="tab" aria-selected="${!!action.active}"` :
+      action?.kind === "toggle" ? `role="button" aria-expanded="${!!action.open}"` :
+      action && !["scroll","link"].includes(action.kind) ? 'role="button"' : "",
+  ].filter(Boolean).join(" ");
+  const common = `data-component="${normalized.type}" data-id="${escapeHtml(normalized.id)}" data-name="${escapeHtml(normalized.name)}"${groupAttr} style="${escapeHtml(cssSize(normalized))}" ${extra}`;
+
+  if (controlMeta) return `<div ${common}>${controlMarkup(controlMeta, normalized.name)}</div>`;
 
   if (normalized.type === "text") {
     const innerMarkup = canExportInlineHtml(normalized)
@@ -295,9 +507,15 @@ function renderSlide(slide: Slide, index: number, deck: Deck): string {
   // Build steps: the presentation script reveals these on click, in order.
   const body = slide.components
     .map((component) => {
-      const html = renderComponent(component);
+      let html = renderComponent(component);
+      const action = componentAction(component);
+      const href = action?.kind === "link" ? action.href : action?.kind === "scroll" ? "#" + action.targetAnchor : "";
+      if (href && !/<a\s/i.test(html)) {
+        const target = action?.kind === "link" && action.target !== "_self" ? "_blank" : "_self";
+        html = html.replace(/^<div /, () => `<a href="${escapeHtml(href)}" target="${target}" rel="noopener noreferrer" `).replace(/<\/div>$/, "</a>");
+      }
       const step = component.animation?.step;
-      return step ? html.replace("<div data-component=", `<div data-step="${step}" data-component=`) : html;
+      return step ? html.replace("data-component=", `data-step="${step}" data-component=`) : html;
     })
     .join("\n");
   return `<section class="slide" data-slide="${slide.id}" data-name="${escapeHtml(slide.name)}" style="width:${width}px;height:${height}px;background:${escapeHtml(slide.background)};overflow:${overflow}">
@@ -355,6 +573,14 @@ const PRESENTATION_CSS = `
     .deck { position: fixed; inset: 0; }
     .slide { position: absolute; left: 50%; top: 50%; display: none; overflow: hidden; transform: translate(-50%, -50%) scale(var(--s, 1)); transform-origin: center; box-shadow: 0 24px 80px rgba(0,0,0,.35); }
     .slide.active { display: block; }
+    .slide [hidden] { display:none!important }
+    .slide [data-click] { cursor:pointer;text-decoration:none;color:inherit }
+    .slide [aria-selected=true] { outline:2px solid #4469fc;outline-offset:1px }
+    @media screen {
+      body:not(.overview) .deck[data-mode=free] { overflow:auto }
+      body:not(.overview) .deck[data-mode=free] .slide { top:0;left:0;position:relative;margin:auto;transform:none;zoom:var(--s,1) }
+    }
+    @media (prefers-reduced-motion:no-preference) { .slide [data-id] { transition:top .18s,height .18s } }
     .slide.active [data-step].pending { opacity: 0 !important; animation: none !important; pointer-events: none; }
     .slide textarea[data-field] { display: block; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 0; border: 0; outline: 0; background: transparent; resize: none; overflow: auto; }
     .slide textarea[data-field]::placeholder { color: inherit; opacity: .45; }
@@ -404,13 +630,17 @@ export function printPageCss(deck: Deck): string {
   return "\n    " + rules.join("\n    ");
 }
 
-const PRESENTATION_SCRIPT = `<script>
+function presentationScript(interactive: boolean) {
+  const actions = interactive
+    ? `(${bindActions.toString()})(deckEl,JSON.parse(document.querySelector('script#deck-data').textContent).slides,()=>i,show,${changePanel.toString()},false);`
+    : "";
+  return `<script>
 (function(){
 var slides=[].slice.call(document.querySelectorAll(".slide")),n=slides.length,i=0,body=document.body;
 var counter=document.querySelector(".counter"),progress=document.querySelector(".progress"),hint=document.querySelector(".hint");
 var fields=[].slice.call(document.querySelectorAll("textarea[data-field]")),deckEl=document.querySelector(".deck"),saveBtn=document.querySelector(".save");
 function isField(t){return !!(t&&t.closest&&t.closest("textarea,input,select,[contenteditable]"))}
-function fit(){var cur=slides[i];var sw=cur&&parseFloat(cur.style.width)||${SLIDE_WIDTH},sh=cur&&parseFloat(cur.style.height)||${SLIDE_HEIGHT};var s=Math.min(innerWidth/sw,innerHeight/sh);document.documentElement.style.setProperty("--s",s)}
+function fit(){var cur=slides[i];var sw=cur&&parseFloat(cur.style.width)||${SLIDE_WIDTH},sh=cur&&parseFloat(cur.style.height)||${SLIDE_HEIGHT};var s=deckEl.dataset.mode==="free"?Math.min(1,deckEl.clientWidth/sw):Math.min(innerWidth/sw,innerHeight/sh);document.documentElement.style.setProperty("--s",s)}
 function steps(s){return [].slice.call(s.querySelectorAll("[data-step]"))}
 function pending(s){return steps(s).filter(function(e){return e.classList.contains("pending")})}
 function show(k,fromBack){i=Math.max(0,Math.min(n-1,k));slides.forEach(function(s,j){s.classList.toggle("active",j===i)});
@@ -422,6 +652,7 @@ function prev(){var shown=steps(slides[i]).filter(function(e){return !e.classLis
 function overview(on){body.classList.toggle("overview",on);if(on&&slides[i].scrollIntoView)slides[i].scrollIntoView({block:"center"})}
 addEventListener("resize",fit);fit();
 show(Math.max(0,(parseInt(location.hash.slice(1),10)||1)-1));
+${actions}
 var storeKey="ld-fields:"+location.pathname,stamp=deckEl.getAttribute("data-stamp")||"";
 function fieldId(f){return f.parentNode.getAttribute("data-id")}
 function values(){var v={};fields.forEach(function(f){v[fieldId(f)]=f.value});return v}
@@ -454,7 +685,7 @@ addEventListener("keydown",function(e){
 var leftField=false;document.addEventListener("mousedown",function(e){var a=document.activeElement;leftField=isField(a)&&e.target!==a});
 document.addEventListener("click",function(e){
  var left=leftField;leftField=false;
- if(e.target.closest("a,button")){return}
+ if(e.target.closest("a,button,[data-click]")){return}
  var s=e.target.closest(".slide");
  if(body.classList.contains("overview")){if(s){show(slides.indexOf(s),true);overview(false)}return}
  if(left||e.target.closest("input,textarea,select")){return}
@@ -467,6 +698,7 @@ addEventListener("mousemove",hud);addEventListener("touchstart",hud,{passive:tru
 setTimeout(function(){if(hint)hint.remove()},8000);
 })();
 </script>`;
+}
 
 export function deckToHtml(deck: Deck): string {
   const effectiveFontCss = ensureDeckFontImports(deck);
@@ -476,6 +708,7 @@ export function deckToHtml(deck: Deck): string {
   const pageCss = printPageCss(deck);
   // Fillable decks get a stamp (typed text is remembered per export) and a way to save a filled-in copy.
   const fillable = hasInputs(deck);
+  const interactive = deck.slides.some(s => s.components.some(c => componentAction(c) || /<a\s/i.test(c.html || "")));
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -497,7 +730,7 @@ ${deck.slides.map((slide, index) => renderSlide(slide, index, deck)).join("\n")}
   <div class="hint">← → to navigate · Esc overview · F full screen${fillable ? " · click a field to type · ⌘/Ctrl+S saves a copy" : ""}</div>
 ${fillable ? `  <button class="save" type="button" title="Download this file with the fields filled in (⌘/Ctrl+S)">Save copy</button>\n` : ""}
   <script type="application/json" id="${DECK_MARKER}">${payload.replaceAll("<", "\\u003c")}</script>
-${PRESENTATION_SCRIPT}
+${presentationScript(interactive)}
 </body>
 </html>
 `;
@@ -607,6 +840,18 @@ function parseExportedDeck(html: string): Deck | null {
         backdropFilter: styleValue(boxStyle, "backdrop-filter") || styleValue(boxStyle, "-webkit-backdrop-filter") || undefined,
         groupId: unescapeHtml(attr(tag, "data-group")) || undefined,
       };
+      if (node.attrs["data-interactive"]) {
+        try {
+          const data = JSON.parse(node.attrs["data-interactive"]);
+          for (const key of ["anchorId", "anchorAliases", "interactionId", "interaction", "href", "linkTarget",
+            "disclosure", "tabPanel", "controlMeta", "hidden", "flow", "controlDecoration"] as const) {
+            if (data[key] !== undefined) component[key] = data[key];
+          }
+        } catch { /* ordinary markup still works */ }
+      } else {
+        Object.assign(component, detectInteraction(node.tag, node.attrs, stripInlineTags(inner)));
+        if (node.attrs.id) component.anchorId = node.attrs.id;
+      }
       const rawPadding = styleValue(boxStyle, "padding");
       if (rawPadding) {
         const padParts = rawPadding
@@ -764,7 +1009,7 @@ function parseExportedDeck(html: string): Deck | null {
       const extraSlide = extractApproxSlideFromDocument(extraMarkup, slides.length, stylesheet, slide.background, {}, false);
       const maxExistingBottom = slide.components.reduce((m, c) => Math.max(m, c.y + c.height), 40);
       for (const extraComp of extraSlide.components) {
-        if (extraComp.type === "html" && extraComp.name === "Imported HTML") continue;
+        if (extraComp.type === "html" && extraComp.name === "Imported content") continue;
         const rawNodeStyle = nonExportedNodes.length === 1 ? (nonExportedNodes[0]?.attrs.style ?? "") : "";
         if (!/\bposition\s*:\s*(?:absolute|fixed)\b/i.test(rawNodeStyle)) {
           extraComp.y += maxExistingBottom - 20;
@@ -2074,6 +2319,9 @@ function extractApproxSlideFromDocument(
   let slideNode: HtmlNode | undefined = parsedNodes.find(
     (n) => n.tag !== "style" && n.tag !== "script" && n.tag !== "link" && n.tag !== "meta" && n.tag !== "title",
   );
+  if (!isSlideMode && parsedNodes.filter(n => !NON_VISUAL_TAGS.has(n.tag)).length > 1) {
+    slideNode = { tag: "body", attrs: {}, rawAttrs: "", children: parsedNodes, innerHtml: slideHtml, outerHtml: slideHtml };
+  }
   if (slideNode && slideNode.tag === "html") {
     const bodyNode = slideNode.children.find((c): c is HtmlNode => typeof c !== "string" && c.tag === "body");
     if (bodyNode) slideNode = bodyNode;
@@ -2633,7 +2881,125 @@ function extractApproxSlideFromDocument(
     }
   };
 
-  const walkNode = (
+  // The server cannot rely on a later browser flatten: patches discard rawHtml.
+  // Index only panels with a real trigger, leaving unrelated hidden nodes out.
+  const actions = new Map<HtmlNode, InteractiveFields>();
+  const panels = new Map<HtmlNode, InteractiveFields>();
+  const tabs = new Map<string, InteractiveFields[]>();
+  const localIds = buildIdIndex(parsedNodes);
+  const namedPanels = new Map<string, HtmlNode>();
+  const indexPanels = (node: HtmlNode) => {
+    const key = node.attrs["data-tab-panel"] || node.attrs["data-panel"] || node.attrs["aria-labelledby"];
+    if (key) namedPanels.set(key, node);
+    for (const child of node.children) if (typeof child !== "string") indexPanels(child);
+  };
+  if (slideNode) indexPanels(slideNode);
+  const indexActions = (node: HtmlNode, group: string) => {
+    if (NON_VISUAL_TAGS.has(node.tag)) return;
+    const attrs = node.attrs;
+    if (node.tag === "details") {
+      const summary = node.children.find((c): c is HtmlNode => typeof c !== "string" && c.tag === "summary");
+      if (summary) {
+        // Group even bare text into a measurable panel immediately below the summary.
+        const children = node.children.filter(c => c !== summary);
+        const innerHtml = children.map(c => typeof c === "string" ? c : c.outerHtml).join("");
+        const body: HtmlNode = { tag: "div", attrs: {}, rawAttrs: "", children, innerHtml, outerHtml: innerHtml };
+        const fields: InteractiveFields = { interactionId: uid("action"),
+          interaction: { kind: "toggle", open: "open" in attrs, targetIds: [] } };
+        actions.set(summary, fields);
+        panels.set(body, fields);
+        node.children = [summary, body];
+      }
+    }
+    if (!actions.has(node) && (["a", "button", "input", "summary"].includes(node.tag) ||
+        Object.keys(attrs).some(k => /^(?:onclick|role|data-href|data-tab|data-copy|data-clipboard-text|data-toggle|aria-expanded)$/.test(k)))) {
+      const copy = attrs["data-clipboard-target"] || attrs["data-copy"];
+      const source = copy?.startsWith("#") && localIds.get(copy.slice(1));
+      const fields = detectInteraction(node.tag, source ? { ...attrs, "data-copy": stripTags(source.innerHtml) } : attrs,
+        stripTags(node.innerHtml) || attrs.value || "", "", group);
+      const a = fields.interaction;
+      if (a) {
+        fields.interactionId = uid("action");
+        actions.set(node, fields);
+        if (a.kind === "tab") {
+          const panel = localIds.get(a.panelIds![0]) ?? localIds.get("panel-" + a.tabId)
+            ?? namedPanels.get(a.tabId) ?? namedPanels.get(attrs.id);
+          if (panel) panels.set(panel, fields);
+          a.panelIds = [];
+          const peers = tabs.get(a.tabGroup) ?? [];
+          peers.push(fields);
+          tabs.set(a.tabGroup, peers);
+        } else if (a.kind === "toggle") {
+          for (const key of a.targetIds) {
+            const panel = localIds.get(key);
+            if (panel) panels.set(panel, fields);
+          }
+          a.targetIds = [];
+        }
+      }
+    }
+    const nextGroup = attrs["data-tab-group"] || attrs.id || (attrs.role === "tablist" ? uid("tabs") : group);
+    for (const child of node.children) if (typeof child !== "string") indexActions(child, nextGroup);
+  };
+  if (slideNode) indexActions(slideNode, "tabs");
+  for (const peers of tabs.values()) {
+    const first = peers[0].interaction;
+    if (first?.kind === "tab" && !peers.some(p => p.interaction?.kind === "tab" && p.interaction.active)) first.active = true;
+  }
+  const triggers = new Map<InteractiveFields, SlideComponent[]>();
+  const panelLayouts = new Map<InteractiveFields, { layers: SlideComponent[]; height: number; top: number }>();
+  const remember = (node: HtmlNode, start: number) => {
+    const fields = actions.get(node);
+    const first = slide.components[start];
+    if (!first) return;
+    if (fields) {
+      const layers = slide.components.slice(start).filter(c => !c.interaction);
+      for (const layer of layers) Object.assign(layer, fields);
+      triggers.set(fields, layers);
+    }
+    if (node.attrs.id) {
+      if (!first.anchorId) first.anchorId = node.attrs.id;
+      else (first.anchorAliases ??= []).push(node.attrs.id);
+    }
+    if (node.tag === "input" || node.tag === "textarea") {
+      const { name, placeholder, value, min, max, step } = node.attrs;
+      const type = node.tag === "textarea" ? "textarea" : node.attrs.type?.toLowerCase();
+      if (["button", "submit", "reset", "file", "image", "hidden"].includes(type)) return;
+      const controlKind = type === "checkbox" || type === "radio" || type === "range" || type === "color" ||
+        type === "password" || type === "textarea" ? type : "text";
+      first.controlMeta = { controlKind, name, placeholder, min, max, step, checked: "checked" in node.attrs,
+        disabled: "disabled" in node.attrs, readOnly: "readonly" in node.attrs,
+        value: type === "password" ? undefined : type === "textarea" ? unescapeHtml(node.innerHtml) : value };
+    }
+    if (first.controlMeta) for (const c of slide.components.slice(start + 1)) c.controlDecoration = true;
+  };
+
+  const walkNode = (...args: Parameters<typeof layoutNode>): number => {
+    const start = slide.components.length;
+    const height = layoutNode(...args);
+    const node = args[0];
+    remember(node, start);
+    const fields = panels.get(node);
+    const a = fields?.interaction;
+    if (fields && (a?.kind === "toggle" || a?.kind === "tab")) {
+      const layers = slide.components.slice(start);
+      const open = a.kind === "toggle" ? a.open : a.active;
+      for (const c of layers) {
+        if (a.kind === "toggle") {
+          a.targetIds.push(c.id);
+          c.disclosure = { toggleId: fields.interactionId!, hiddenWhenClosed: true };
+        } else {
+          a.panelIds!.push(c.id);
+          c.tabPanel = { tabGroup: a.tabGroup, tabId: a.tabId, active: a.active };
+        }
+        c.hidden = !open;
+      }
+      panelLayouts.set(fields, { layers, top: args[3].y * scaleY, height: (height + (height ? 8 : 0)) * scaleY });
+      if (!open) return 0;
+    }
+    return height;
+  };
+  const layoutNode = (
     node: HtmlNode,
     ancestors: HtmlNode[],
     parentStyle: Record<string, string>,
@@ -2647,7 +3013,7 @@ function extractApproxSlideFromDocument(
 
     const parentNode = ancestors[ancestors.length - 1];
     const style = computeNodeStyle(node, ancestors, parentStyle, stylesheet);
-    if (isHiddenNode(node, style, parentNode)) {
+    if (!panels.has(node) && isHiddenNode(node, style, parentNode)) {
       return 0;
     }
 
@@ -2757,7 +3123,8 @@ function extractApproxSlideFromDocument(
           svgMarkup = svgMarkup.replace(/^(<svg\b[^>]*>)/i, `$1<defs>${defsToInline.join("")}</defs>`);
         }
       }
-      svgMarkup = svgMarkup.replace(/currentcolor/gi, resolvedColor);
+      svgMarkup = svgMarkup.replace(/currentcolor/gi, resolvedColor)
+        .replace(/(?:\s|\/)on[\w:-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
       const dataUri = `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`;
       pushComp({
         id: node.attrs.id || uid("image"),
@@ -2805,6 +3172,9 @@ function extractApproxSlideFromDocument(
         id: node.attrs.id || uid("container"),
         type: "container",
         name: node.attrs["aria-label"] || node.attrs.name || "Dropdown",
+        controlMeta: { controlKind: "select", name: node.attrs.name, disabled: "disabled" in node.attrs,
+          options: options.map(o => o.attrs.label ?? stripTags(o.innerHtml)),
+          optionValues: options.map(o => o.attrs.value ?? stripTags(o.innerHtml)), value: selectedOpt?.attrs.value ?? selectedLabel },
         x: Math.round(box.x),
         y: Math.round(box.y),
         width: Math.round(selW),
@@ -3102,7 +3472,7 @@ function extractApproxSlideFromDocument(
     }
 
     const elChildren = node.children.filter((c): c is HtmlNode => typeof c !== "string");
-    if (isLeafTextContainer(node)) {
+    if (isLeafTextContainer(node) && !elChildren.some(c => panels.has(c) || (actions.has(c) && (c.tag !== "a" || node.innerHtml.trim() === c.outerHtml)))) {
       const marker = approxListMarker(node, ancestors, style);
       const leafBgImg = extractBackgroundImageUrl(style);
       const leafGroupId =
@@ -3214,11 +3584,11 @@ function extractApproxSlideFromDocument(
 
     const flowChildren = elChildren.filter((child) => {
       const childSt = computeNodeStyle(child, nextAncestors, style, stylesheet);
-      return childSt.position !== "absolute" && childSt.position !== "fixed" && !isHiddenNode(child, childSt, node);
+      return childSt.position !== "absolute" && childSt.position !== "fixed" && (panels.has(child) || !isHiddenNode(child, childSt, node));
     });
     const absChildren = elChildren.filter((child) => {
       const childSt = computeNodeStyle(child, nextAncestors, style, stylesheet);
-      return (childSt.position === "absolute" || childSt.position === "fixed") && !isHiddenNode(child, childSt, node);
+      return (childSt.position === "absolute" || childSt.position === "fixed") && (panels.has(child) || !isHiddenNode(child, childSt, node));
     });
 
     const isGridLayout = display.includes("grid") && flowChildren.length > 0;
@@ -3476,6 +3846,14 @@ function extractApproxSlideFromDocument(
       emitTextComponent(slideNode, rootStyle, rootFlowBox);
     }
 
+    remember(slideNode, 0);
+    for (const [fields, layout] of panelLayouts) {
+      const a = fields.interaction;
+      const active = a?.kind === "tab" && tabs.get(a.tabGroup)?.find(f => f.interaction?.kind === "tab" && f.interaction.active);
+      const top = (active ? panelLayouts.get(active)?.top : undefined) ?? layout.top;
+      for (const c of layout.layers) c.y += top - layout.top;
+      for (const c of triggers.get(fields) ?? []) c.flow = { top, height: layout.height };
+    }
     if (!isSlideMode && curY + 60 > SLIDE_HEIGHT) {
       slide.height = Math.round(curY + 60);
     }
@@ -3485,7 +3863,7 @@ function extractApproxSlideFromDocument(
     slide.components.push({
       id: uid("html"),
       type: "html",
-      name: "Imported HTML",
+      name: "Imported content",
       x: 0,
       y: 0,
       width: slide.width ?? SLIDE_WIDTH,
