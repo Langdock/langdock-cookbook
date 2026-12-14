@@ -1115,7 +1115,7 @@ button.btn.play:disabled {
 .el.editing .text {
   user-select: text;
   cursor: text;
-  caret-color: var(--accent);
+  caret-color: currentColor;
 }
 
 .image-ph {
@@ -2135,8 +2135,10 @@ button.btn:disabled {
   top: calc(100% + 8px);
   left: 0;
   z-index: 90;
-  width: 296px;
+  width: 352px;
   max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
   padding: 10px;
   border-radius: 12px;
   background: var(--panel);
@@ -2174,6 +2176,23 @@ button.btn:disabled {
   text-align: left;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease, transform 0.08s ease;
+}
+
+/* Give the final unpaired tile the whole row. */
+.add-tile:last-child:nth-child(odd),
+.preset-grid-2 [data-quick-add]:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 480px) {
+  /* Anchor to the top bar rather than the offset Add button. */
+  .add-menu-wrap { position: static; }
+  .add-popover { left: 8px; top: 100%; }
+}
+
+@media (max-width: 360px) {
+  .add-tile { gap: 6px; padding: 7px 6px; }
+  .add-tile-text small { display: none; }
 }
 
 .add-tile:hover {
@@ -2532,6 +2551,12 @@ button.btn:disabled {
   }
 }
 
+@media (max-width: 355px) {
+  #mode-btn-label { display: none; }
+  #mode-btn { width: 26px; padding: 0; }
+  .topbar { padding: 0 5px; }
+}
+
 @media (max-width: 300px) {
   #app,
   #app[data-props="compact"] {
@@ -2621,6 +2646,7 @@ button.action-badge { pointer-events: auto; cursor: pointer; }
   position: relative; left: auto; top: auto; flex: none; margin: auto;
 }
 .interactive-preview [data-click] { cursor: pointer; }
+.interactive-preview [data-click]:hover { filter: brightness(.92); }
 .interactive-preview [aria-selected=true] { outline: 2px solid #4469fc; outline-offset: 1px; }
 @media (prefers-reduced-motion:no-preference) {
   .interactive-preview .el { transition: top .18s, height .18s; }

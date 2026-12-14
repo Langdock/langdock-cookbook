@@ -44,6 +44,7 @@ import {
   SLIDE_HEIGHT,
   SLIDE_WIDTH,
   arrowGeometry,
+  buttonPreset,
   clampComponent,
   contentBounds,
   defaultComponent,
@@ -58,7 +59,7 @@ import {
 import "./editor.css";
 
 export type Tool = "select" | "text" | "image" | "container" | "input" | "arrow";
-export type InsertKind = "text" | "arrow" | "container" | "image" | "input" | "sticky" | "table";
+export type InsertKind = "text" | "arrow" | "container" | "image" | "input" | "sticky" | "table" | "button";
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 type ArrowHandle = "start" | "end" | "bend";
 
@@ -134,6 +135,8 @@ export class SlideEditor {
   private propsLeaveTimer: number | null = null;
   /** Expanded accordion section ids in the right inspector (closed by default). */
   private openSections = new Set<string>();
+  /** Suggest an action only for the newest button, until the user closes the section. */
+  private newButtonId?: string;
   private history: Deck[] = [];
   private future: Deck[] = [];
   /** Deck as of the last commit. Mutations happen in place on `deck`, so this
@@ -1180,8 +1183,12 @@ export class SlideEditor {
     }
   }
 
-  private placeComponent(type: Exclude<Tool, "select">, x: number, y: number, pickImage = true) {
-    const created = defaultComponent(type, 0, 0);
+  private placeComponent(type: Exclude<Tool, "select"> | "button", x: number, y: number, pickImage = true) {
+    const created = type === "button" ? buttonPreset() : defaultComponent(type, 0, 0);
+    if (type === "button") {
+      this.newButtonId = created.id;
+      this.el("props").scrollTop = 0;
+    }
     if (type === "arrow") {
       const halfSpan = 130;
       created.x1 = snap(x - halfSpan, true);
@@ -2102,7 +2109,7 @@ export class SlideEditor {
   /** Insert an item or preset right into the center of the user's current viewport. */
   quickInsert(kind: InsertKind, atPoint?: { x: number; y: number }) {
     const { x: cx, y: cy } = atPoint ?? this.getViewportCenterInSlideCoords();
-    if (kind === "text" || kind === "arrow" || kind === "container" || kind === "image" || kind === "input") {
+    if (kind !== "sticky" && kind !== "table") {
       this.placeComponent(kind, cx, cy, true);
       return;
     }
@@ -3271,6 +3278,7 @@ export class SlideEditor {
         { label: "Add picture", shortcut: "I", action: () => this.placeComponent("image", point.x, point.y) },
         { label: "Add callout note", action: () => this.quickInsert("sticky", point) },
         { label: "Add table", action: () => this.quickInsert("table", point) },
+        { label: "Add button", action: () => this.quickInsert("button", point) },
         { divider: true },
         {
           label: "Fit to width",
@@ -3373,7 +3381,8 @@ export class SlideEditor {
 
   /** Render a collapsible accordion section that starts closed by default and remembers state. */
   private accordionHtml(id: string, title: string, iconSvg: string, bodyHtml: string): string {
-    const openAttr = this.openSections.has(id) ? " open" : "";
+    const suggestAction = id === "action" && this.selectedId === this.newButtonId;
+    const openAttr = suggestAction || this.openSections.has(id) ? " open" : "";
     return `
       <details class="prop-accordion" data-section="${id}"${openAttr}>
         <summary>
@@ -3391,7 +3400,12 @@ export class SlideEditor {
       .forEach((details) => {
         details.addEventListener("toggle", () => {
           const sec = details.dataset.section;
-          if (!sec) return;
+          if (!sec || !details.isConnected) return;
+          // Auto-opening a new button shouldn't expand unrelated layers' controls.
+          if (sec === "action" && this.selectedId === this.newButtonId) {
+            if (details.open) return;
+            this.newButtonId = undefined;
+          }
           if (details.open) this.openSections.add(sec);
           else this.openSections.delete(sec);
         });
@@ -3454,7 +3468,7 @@ export class SlideEditor {
       ["toggle", "Show / hide content"],
     ];
     if (a?.kind === "tab") actions.push(["tab", "Switch tab"]);
-    if (a?.kind === "button") actions.push(["button", "Button"]);
+    if (a?.kind === "button") actions.unshift(["button", "Choose an action"]);
     let input = "";
     if (a?.kind === "link")
       input = `
@@ -3506,7 +3520,7 @@ export class SlideEditor {
         layer.linkTarget = action?.kind === "link" ? action.target : undefined;
         if (action?.kind !== "toggle") delete layer.flow;
       }
-      this.openSections.add("action");
+      if (selected.id !== this.newButtonId) this.openSections.add("action");
       (document.activeElement as HTMLElement)?.blur();
       this.commit("Updated click action");
     };
@@ -3518,7 +3532,8 @@ export class SlideEditor {
           '<label>Link<input id="action-link" placeholder="https://…"></label><label><input type="checkbox" id="action-new" checked> Open in new tab</label>';
         bindLink();
         field("action-link").focus();
-      } else if (kind === "copy") update({ kind, text: "" });
+      } else if (kind === "button") update({ kind });
+      else if (kind === "copy") update({ kind, text: "" });
       else if (kind === "scroll") update({ kind, targetAnchor: anchors[0] ?? "" });
       else if (kind === "slide") update({ kind, slideIndex: 0 });
       else if (kind === "toggle") update({ kind, targetIds: available.slice(0, 1).map((c) => c.id), open: true });
@@ -3697,6 +3712,7 @@ export class SlideEditor {
               <button type="button" data-quick-add="sticky">+ Callout</button>
               <button type="button" data-quick-add="table">+ Table</button>
               <button type="button" data-quick-add="image">+ Picture</button>
+              <button type="button" data-quick-add="button">+ Button</button>
             </div>
             <button class="btn wide" type="button" id="page-add-slide">+ Add blank page</button>
           `,

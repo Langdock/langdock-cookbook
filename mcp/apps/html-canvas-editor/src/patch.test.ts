@@ -5,7 +5,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../server.ts";
 import { applyCanvasPatch, type Layer, type PatchOp } from "./patch.ts";
-import { defaultComponent, emptyDeck, emptySlide, type Deck } from "./types.ts";
+import { buttonPreset, defaultComponent, emptyDeck, emptySlide, type Deck } from "./types.ts";
 import { deckStore } from "./store.ts";
 import { htmlToDeck } from "./html.ts";
 import { resolveHostedDeckFromToolResult } from "./hosted-bridge.ts";
@@ -349,6 +349,27 @@ test("read_canvas exposes compact searchable actions and lossless details across
   for (const query of ["INTRO", "resource", "select", "fold", "chart"]) {
     assert.ok((await call("read_canvas", { deckId, query })).structuredContent?.total);
   }
+});
+
+test("MCP reads the Button preset and edits its label, fill and action in place", async t => {
+  const call = await connect(t);
+  const deck = fixture(0);
+  const button = buttonPreset();
+  deck.slides[0].components.push(button);
+  const { id: deckId } = deckStore.create(deck, "user");
+  const read = await call("read_canvas", { deckId });
+  assert.match(JSON.stringify(read.content), /action=button/);
+  const set = { text: "Details", background: "#153153", href: "https://example.org/details" };
+  const result = await call("patch_canvas", { deckId, ops: [{ op: "update_element", id: button.id, set }] });
+  assert.ok(!result.isError);
+  const detail = await call("read_canvas", { deckId, componentIds: [button.id] });
+  const [updated] = detail.structuredContent?.components as Layer[];
+  assert.equal(updated.text, set.text);
+  assert.equal(updated.background, set.background);
+  assert.equal(updated.interaction?.kind, "link");
+  assert.equal(updated.interaction.href, set.href);
+  assert.equal(updated.borderRadius, button.borderRadius);
+  assert.equal(updated.verticalAlign, "middle");
 });
 
 test("patch_canvas edits painted buttons together, validates both link representations and clears stale actions", async t => {

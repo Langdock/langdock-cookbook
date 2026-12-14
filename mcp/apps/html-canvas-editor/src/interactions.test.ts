@@ -8,11 +8,48 @@ import { detectInteraction } from "./flatten-controls.ts";
 import { changePanel, deckToHtml, htmlToDeck } from "./html.ts";
 import { findChromiumExecutable } from "./pdf.ts";
 import { deckToPptx } from "./pptx.ts";
-import { emptyDeck, emptySlide, linkFields, safeHref, type Deck, type SlideComponent } from "./types.ts";
+import { buttonPreset, emptyDeck, emptySlide, linkFields, safeHref, type Deck, type SlideComponent } from "./types.ts";
 
 function layer(id: string, props: Partial<SlideComponent> = {}): SlideComponent {
   return { id, type: "text", name: id, x: 40, y: 50, width: 150, height: 28, opacity: 1, text: id, ...props };
 }
+
+test("Button is one editable, centered label with a click action ready to set", () => {
+  const button = buttonPreset();
+  assert.equal(button.type, "text");
+  assert.equal(button.name, "Button");
+  assert.equal(button.text, "Learn more");
+  assert.equal(button.background, "#2563eb");
+  assert.equal(button.color, "#ffffff");
+  assert.equal(button.fontWeight, 600);
+  assert.equal(button.textAlign, "center");
+  assert.equal(button.verticalAlign, "middle");
+  assert.equal(button.borderRadius, button.height / 2);
+  assert.ok(button.padding && button.boxShadow);
+  assert.deepEqual(button.interaction, { kind: "button" });
+  assert.notEqual(button.id, buttonPreset().id);
+});
+
+test("Button exports a full-size clickable label on the web and one native linked PowerPoint shape", async () => {
+  const deck = emptyDeck("Button");
+  const button = buttonPreset();
+  deck.slides[0].components = [button];
+  assert.match(deckToHtml(deck), /data-click="button"[^>]+role="button"/);
+  Object.assign(button, linkFields("https://example.org/start", "_blank"), { text: "Start here" });
+  const html = deckToHtml(deck);
+  assert.match(html, /<a href="https:\/\/example.org\/start"[^>]*data-click="link"[^>]*><div [^>]*>Start here<\/div><\/a>/);
+  for (const style of ["background:#2563eb", "border-radius:26px", "justify-content:center", "text-align:center", "color:#ffffff"]) {
+    assert.ok(html.includes(style), style);
+  }
+  assert.deepEqual(htmlToDeck(html).slides[0].components, [button]);
+  const zip = await JSZip.loadAsync(await deckToPptx(deck));
+  const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+  const rels = await zip.file("ppt/slides/_rels/slide1.xml.rels")!.async("string");
+  assert.equal(xml.match(/<p:sp>/g)?.length, 1);
+  assert.match(xml, /<a:hlinkClick /);
+  assert.match(rels, /Target="https:\/\/example.org\/start" TargetMode="External"/);
+  assert.match(xml, /prst="roundRect"[\s\S]*val="2563EB"[\s\S]*anchor="ctr"[\s\S]*algn="ctr"[\s\S]*val="FFFFFF"[\s\S]*<a:t>Start here<\/a:t>/i);
+});
 
 test("link allowlist is shared by links, buttons and anchors", () => {
   for (const url of ["https://example.org", "http://example.org/a", "tel:+49000", "mailto:a@example.org", "#start"]) {
@@ -254,6 +291,19 @@ test("Chromium: script-free shadow import, editable disclosure, Preview, Present
     await page.waitForFunction(() => document.querySelector(".preview-viewport")!.scrollTop > 0, { timeout: 2000 });
     await page.keyboard.press("Escape");
     assert.doesNotMatch(await page.$eval("#slide", (el) => (el as HTMLElement).innerText), /Hidden words/);
+    // Exercise the actual menu and selection path, then restore the import fixture.
+    await page.click("#add-menu-btn");
+    await page.click('[data-insert-kind="button"]');
+    const added: SlideComponent = await page.evaluate(() => {
+      const { editor } = window as any;
+      return editor.getDeck().slides[0].components.find((c: SlideComponent) => c.id === editor.selectedId);
+    });
+    assert.equal(added.text, "Learn more");
+    assert.equal(added.interaction?.kind, "button");
+    assert.ok(await page.$('#props [data-section="action"][open] #click-action'));
+    assert.ok(await page.$("#overlay .action-badge"));
+    await page.click("#undo-btn");
+    assert.equal(await page.$(`#slide [data-id="${added.id}"]`), null);
     const builtExport = await page.evaluate(() => {
       const w = window as any;
       const deck = w.editor.getDeck();

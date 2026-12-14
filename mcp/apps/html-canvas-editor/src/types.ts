@@ -279,6 +279,28 @@ export function syncArrowBounds(comp: SlideComponent): SlideComponent {
   };
 }
 
+/** A single editable label and hit area, shared by the editor and both exports. */
+export function buttonPreset(): SlideComponent {
+  return {
+    ...defaultComponent("text", 0, 0),
+    name: "Button",
+    text: "Learn more",
+    width: 168,
+    height: 52,
+    fontSize: 20,
+    fontWeight: 600,
+    textAlign: "center",
+    verticalAlign: "middle",
+    whiteSpace: "nowrap",
+    padding: 12,
+    background: "#2563eb",
+    color: "#ffffff",
+    borderRadius: 26,
+    boxShadow: "0 2px 5px rgba(15, 23, 42, 0.16)",
+    interaction: { kind: "button" },
+  };
+}
+
 export function defaultComponent(
   type: ComponentType,
   x: number,

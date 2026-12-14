@@ -575,6 +575,7 @@ const PRESENTATION_CSS = `
     .slide.active { display: block; }
     .slide [hidden] { display:none!important }
     .slide [data-click] { cursor:pointer;text-decoration:none;color:inherit }
+    .slide [data-click]:hover { filter:brightness(.92) }
     .slide [aria-selected=true] { outline:2px solid #4469fc;outline-offset:1px }
     @media screen {
       body:not(.overview) .deck[data-mode=free] { overflow:auto }
