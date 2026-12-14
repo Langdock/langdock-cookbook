@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.1",
-    "@modelcontextprotocol/sdk": "^1.25.2",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "@pdfme/common": "6.2.8",
     "@pdfme/generator": "6.2.8",
     "@pdfme/pdf-lib": "6.2.8",
