@@ -140,13 +140,13 @@ test("lossless reopen: import -> export without edits -> readEmbeddedSource equa
   assert.equal(imported.report.designMode, true);
 
   const exported = await exportAssetPdf(
-    { title: "Sample One-Pager", version: 1, pages: imported.pages },
+    { title: "Sample Test", version: 1, pages: imported.pages },
     imported.background,
   );
   const reopened = await readEmbeddedSource(exported);
 
   assert.ok(reopened);
-  assert.equal(reopened.title, "Sample One-Pager");
+  assert.equal(reopened.title, "Sample Test");
   assert.equal(reopened.version, 1);
   assert.deepEqual(reopened.pages, imported.pages);
   assert.equal(Buffer.compare(reopened.background, imported.background), 0);
@@ -216,7 +216,7 @@ test("exportAssetPdf exports rectangle, ellipse, line, and qrcode blocks and rou
           position: { x: 15, y: 90 },
           width: 35,
           height: 35,
-          content: "https://langdock.com/pdf-editor",
+          content: "https://langdock.com/example",
           backgroundColor: "#ffffff",
           barColor: "#0033a0",
         },

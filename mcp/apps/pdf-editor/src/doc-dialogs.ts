@@ -1167,6 +1167,14 @@ function resolveArrowPoints(c: Component): Point[] {
 
 async function drawComponent(ctx: CanvasRenderingContext2D, c: Component): Promise<void> {
   ctx.save();
+  if (c.redact) {
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(c.x, c.y, c.width, c.height);
+    ctx.restore();
+    return;
+  }
   ctx.globalAlpha = Math.max(0, Math.min(1, c.opacity ?? 1));
   if (c.blend === "multiply") {
     ctx.globalCompositeOperation = "multiply";
@@ -1368,14 +1376,15 @@ async function drawComponent(ctx: CanvasRenderingContext2D, c: Component): Promi
 export async function renderRedactedDocPngs(
   doc: PdfDoc,
   source: PdfSource | null,
-  opts?: { flattenAll?: boolean },
+  opts?: { flattenAll?: boolean; skipServerRedactions?: boolean },
 ): Promise<Record<number, string>> {
   const result: Record<number, string> = {};
   const scale = 2;
 
   for (let pageIndex = 0; pageIndex < doc.pages.length; pageIndex++) {
     const page = doc.pages[pageIndex]!;
-    const hasWhiteout = page.components.some((c) => c.role === "whiteout");
+    if (opts?.skipServerRedactions && page.components.some((c) => c.redact)) continue;
+    const hasWhiteout = page.components.some((c) => c.redact === true || (c.role === "whiteout" && !c.coverFor));
     if (!hasWhiteout && !opts?.flattenAll) continue;
 
     const canvas = document.createElement("canvas");

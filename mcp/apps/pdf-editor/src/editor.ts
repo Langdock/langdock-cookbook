@@ -20,7 +20,9 @@ import { closeContextMenu, isTextInputTarget, modKeyLabel, showContextMenu, type
 import { openBarcodeModal, openCropModal, openHeaderFooterModal, openLinkModal, openMetadataModal } from "./doc-dialogs.ts";
 import { bitmapScaleFor, PdfSource, toPngDataUrl } from "./pdf-render.ts";
 import type { PageBitmap, TextItem } from "./pdf-render.ts";
+import type { ModelContextSelection } from "./model-context.ts";
 import { requestSignature } from "./signature.ts";
+import { rebasePdfHistory, SYNC_COPY } from "./sync-merge.ts";
 import {
   TOUCHUP_DEFAULT_FONT_FAMILY,
   TOUCHUP_FONT_FAMILIES,
@@ -215,6 +217,7 @@ export class PdfEditor {
   panX = 48;
   panY = 36;
   status = "Ready";
+  onEditingFinished?: () => void;
   onChange: ((doc: PdfDoc) => void) | null = null;
   /** Split / merge / compress need the server; the host page handles them. */
   onAction: ((action: DocAction) => void) | null = null;
@@ -345,6 +348,7 @@ export class PdfEditor {
     this.cancelEyedropper();
     this.finishTextEdit();
     this.drag = null;
+    queueMicrotask(() => this.onEditingFinished?.());
     this.el("viewport").classList.remove("panning");
     this.doc = structuredClone(doc);
     this.committed = structuredClone(doc);
@@ -392,9 +396,14 @@ export class PdfEditor {
   }
 
   /** The original PDF bytes for `doc`; pages render from these. */
-  async setSource(bytes: Uint8Array | null) {
+  async setSource(bytes: Uint8Array | null, beforeRender?: () => Promise<void>) {
+    const id = this.doc.id;
+    const source = bytes ? await PdfSource.load(bytes) : null;
+    // Opening a large PDF can outlast the network update that requested it.
+    if (beforeRender) await beforeRender();
+    if (this.doc.id !== id) return;
     this.textItems.clear();
-    this.source = bytes ? await PdfSource.load(bytes) : null;
+    this.source = source;
     this.render();
     if (this.source) void this.ensureTextItems();
     if (this.findOpen) void this.runFind(false);
@@ -410,9 +419,58 @@ export class PdfEditor {
     requestAnimationFrame(() => this.fit());
   }
 
+  adoptVersion(id: string, version: number) {
+    if (this.doc.id !== id || version < this.doc.version) return;
+    for (const state of [this.doc, this.committed, ...this.history, ...this.future]) state.version = version;
+  }
+
   adoptId(id: string) {
     this.doc.id = id;
     this.committed.id = id;
+  }
+
+  /**
+   * Apply a 3-way merged remote update without wiping Undo/Redo history,
+   * selection, scroll/zoom, or triggering a local onChange save loop.
+   */
+  applyRemoteDoc(mergedDoc: PdfDoc, options: { prevBase: PdfDoc; remoteDoc: PdfDoc; status?: string }) {
+    const rebased = rebasePdfHistory(
+      this.history,
+      this.future,
+      this.committed,
+      options.prevBase,
+      options.remoteDoc,
+    );
+    this.history = rebased.history;
+    this.future = rebased.future;
+    this.doc = structuredClone(mergedDoc);
+    this.committed = structuredClone(mergedDoc);
+    this.clampSelection();
+    if (options.status !== undefined) this.status = options.status;
+    this.render();
+    if (this.findOpen) void this.runFind(false);
+  }
+
+  /** True while the user is actively typing or dragging on the canvas. */
+  isBusyEditing(): boolean {
+    return this.editing || this.drag !== null;
+  }
+
+  /** Concise summary of the current selection for `ui/update-model-context`. */
+  getSelectionSummary(): ModelContextSelection | null {
+    const selectedList = this.selectedComponents();
+    if (selectedList.length > 1) {
+      return { count: selectedList.length, page: this.pageIndex + 1 };
+    }
+    const item = selectedList[0] ?? this.selected();
+    if (!item) return null;
+    return {
+      id: item.id,
+      name: item.name,
+      kind: item.role ?? item.type,
+      page: this.pageIndex + 1,
+      ...(item.type === "text" && item.text ? { preview: item.text } : {}),
+    };
   }
 
   setDocActionBusy(action: "split" | "merge" | "compress" | null) {
@@ -1175,6 +1233,7 @@ export class PdfEditor {
     if (!this.drag) return;
     const drag = this.drag;
     this.drag = null;
+    queueMicrotask(() => this.onEditingFinished?.());
     if (drag.kind === "pan") {
       this.el("viewport").classList.remove("panning");
       this.syncPageFromView();
@@ -1529,6 +1588,7 @@ export class PdfEditor {
     const wrap = this.root.querySelector(`.el[data-id="${this.selectedId}"]`);
     if (!node || !wrap) {
       this.editing = false;
+      queueMicrotask(() => this.onEditingFinished?.());
       return;
     }
     wrap.classList.add("editing");
@@ -1548,6 +1608,7 @@ export class PdfEditor {
     const node = this.textNode();
     const text = node?.innerText.replace(/\u00a0/g, " ") ?? this.selected()?.text ?? "";
     this.editing = false;
+    queueMicrotask(() => this.onEditingFinished?.());
     node?.removeAttribute("contenteditable");
     this.root.querySelector(".el.editing")?.classList.remove("editing");
     const selected = this.selected();
@@ -2316,7 +2377,7 @@ export class PdfEditor {
       })
       .catch((error: unknown) => {
         console.error("Page render failed", error);
-        this.status = `Could not render page: ${error instanceof Error ? error.message : String(error)}`;
+        this.status = SYNC_COPY.couldNotLoadPages;
         this.renderStatus();
       });
     return cached;
@@ -2492,6 +2553,12 @@ export class PdfEditor {
     if (component.role) el.dataset.role = component.role;
     if (component.link) el.dataset.hasLink = "1";
     this.positionNode(el, component);
+    if (component.redact) {
+      el.style.opacity = "1";
+      el.style.background = "#000000";
+      el.style.borderRadius = "0";
+      return el;
+    }
     el.style.opacity = String(component.opacity);
     el.style.borderRadius = component.borderRadius != null ? `${component.borderRadius}px` : "";
     el.style.background = component.background ?? "";
@@ -3632,6 +3699,7 @@ export class PdfEditor {
     page.components[index] = updated;
     const el = this.root.querySelector<HTMLElement>(`.el[data-id="${updated.id}"]`);
     if (!el) return;
+    if (updated.redact) return;
     if (patch.background !== undefined) {
       el.style.background = updated.background ?? "";
     }
@@ -4130,7 +4198,7 @@ export class PdfEditor {
         if (u.protocol === "http:" || u.protocol === "https:" || u.protocol === "mailto:") {
           this.mutateSelected({ link: raw }, "Updated link");
         } else {
-          this.status = "Link must start with http://, https://, or mailto:";
+          this.status = "Enter a web address (https://…) or email address (mailto:…)";
           this.renderStatus();
         }
       } catch {

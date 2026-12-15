@@ -396,7 +396,7 @@ export function createColorControl(options: ColorControlOptions): ColorControl {
     hexInput.maxLength = 9;
     hexInput.spellcheck = false;
     hexInput.autocomplete = "off";
-    hexInput.setAttribute("aria-label", "Hex color value");
+    hexInput.setAttribute("aria-label", "Color");
 
     toolsRow.append(previewChip, hexInput);
 

@@ -1,3 +1,4 @@
+import { docStore } from "./store.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import assert from "node:assert/strict";
@@ -14,7 +15,7 @@ import {
   validateBarcodeValue,
   type BarcodeFormat,
 } from "./barcode.ts";
-import { defaultComponent, type PdfDoc } from "./types.ts";
+import { defaultComponent } from "./types.ts";
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -173,6 +174,8 @@ test("MCP apply_pdf_edits supports adding, updating, validating, and exporting b
       name: "apply_pdf_edits",
       arguments: {
         docId,
+        baseVersion: 1,
+        atomic: false,
         ops: [
           {
             op: "add_component",
@@ -216,7 +219,6 @@ test("MCP apply_pdf_edits supports adding, updating, validating, and exporting b
     })) as {
       structuredContent?: {
         results: Array<{ index: number; ok: boolean; id?: string; message?: string }>;
-        doc: PdfDoc;
       };
     };
 
@@ -231,7 +233,7 @@ test("MCP apply_pdf_edits supports adding, updating, validating, and exporting b
     const code128Id = results[1]!.id!;
     const textId = results[2]!.id!;
 
-    const comps = added.structuredContent!.doc.pages[0]!.components;
+    const comps = docStore.get(docId)!.pages[0]!.components;
     const qrComp = comps.find((c) => c.id === qrId)!;
     assert.equal(qrComp.width, 100);
     assert.equal(qrComp.height, 100);
@@ -249,6 +251,8 @@ test("MCP apply_pdf_edits supports adding, updating, validating, and exporting b
       name: "apply_pdf_edits",
       arguments: {
         docId,
+        baseVersion: 2,
+        atomic: false,
         ops: [
           {
             op: "update_component",
@@ -272,7 +276,6 @@ test("MCP apply_pdf_edits supports adding, updating, validating, and exporting b
     })) as {
       structuredContent?: {
         results: Array<{ index: number; ok: boolean; message?: string }>;
-        doc: PdfDoc;
       };
     };
 
@@ -282,7 +285,7 @@ test("MCP apply_pdf_edits supports adding, updating, validating, and exporting b
     assert.match(updResults[1]!.message ?? "", /not "barcode"/);
     assert.equal(updResults[2]!.ok, false);
 
-    const eanComp = updated.structuredContent!.doc.pages[0]!.components.find((c) => c.id === code128Id)!;
+    const eanComp = docStore.get(docId)!.pages[0]!.components.find((c) => c.id === code128Id)!;
     assert.equal(eanComp.barcodeFormat, "ean13");
     assert.equal(eanComp.barcodeValue, "5901234123457");
     assert.equal(eanComp.includeText, true);

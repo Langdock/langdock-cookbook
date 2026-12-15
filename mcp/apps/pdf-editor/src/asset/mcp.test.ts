@@ -102,7 +102,7 @@ async function connectTestClient(): Promise<{ client: Client; close: () => Promi
   };
 }
 
-test("MCP tools/list exposes all 12 model-visible tools plus save_doc", async () => {
+test("MCP tools/list exposes 16 model-visible tools and four internal app-only tools", async () => {
   const { client, close } = await connectTestClient();
   try {
     const listed = await client.listTools();
@@ -115,12 +115,19 @@ test("MCP tools/list exposes all 12 model-visible tools plus save_doc", async ()
       "export_pdf",
       "get_asset",
       "get_pdf_forms",
+      "get_pdf_guide",
+      "load_asset",
+      "load_doc",
+      "load_doc_file",
       "merge_pdfs",
       "ocr_pdf",
       "open_asset_editor",
       "open_pdf_editor",
+      "read_pdf",
       "save_doc",
+      "snapshot_pdf",
       "split_pdf",
+      "undo_pdf",
     ];
     assert.deepEqual(names, expected);
   } finally {
@@ -175,6 +182,7 @@ test("MCP full design-mode lifecycle: open -> get -> apply -> conflict -> export
       arguments: {
         docId,
         baseVersion: 1,
+        atomic: false,
         ops: [
           { op: "set_text", block: headline.name, text: "Präzise schneiden für 100 €" },
           { op: "move", block: imgBlock.name, dy: 20 },
@@ -302,6 +310,8 @@ test("MCP open_asset_editor falls back to touchup mode on a PDF with no text or 
     })) as ToolCallResult;
     assert.ok(!res.isError, firstText(res));
     assertNoLongBase64("open_asset_editor (blank fallback)", res);
+    assert.deepEqual(res.structuredContent?.scannedPages, [1]);
+    assert.equal(res.structuredContent?.recommendedNextTool, "ocr_pdf");
     assert.equal(res.structuredContent?.mode, "touchup");
     assert.ok(res.structuredContent?.docId);
     assert.match(firstText(res), /touch-up/i);
@@ -394,7 +404,7 @@ test("MCP existing PDF tools still work with files and also accept asset docIds"
     })) as ToolCallResult;
     assert.ok(!mergeFiles.isError, firstText(mergeFiles));
     assertNoLongBase64("merge_pdfs (files)", mergeFiles);
-    assert.equal((mergeFiles.structuredContent?.doc as { pages: unknown[] }).pages.length, 3);
+    assert.equal(mergeFiles.structuredContent?.pageCount, 3);
 
     const mergeIds = (await client.callTool({
       name: "merge_pdfs",
@@ -402,7 +412,7 @@ test("MCP existing PDF tools still work with files and also accept asset docIds"
     })) as ToolCallResult;
     assert.ok(!mergeIds.isError, firstText(mergeIds));
     assertNoLongBase64("merge_pdfs (asset + touchup)", mergeIds);
-    assert.equal((mergeIds.structuredContent?.doc as { pages: unknown[] }).pages.length, 2);
+    assert.equal(mergeIds.structuredContent?.pageCount, 2);
   } finally {
     await close();
   }
@@ -593,6 +603,7 @@ test("MCP UI resource and /editor serve compact HTML referencing server-hosted /
     assert.equal(jsRes.status, 200);
     assert.equal(jsRes.headers.get("access-control-allow-origin"), "*");
     assert.match(jsRes.headers.get("cache-control") ?? "", /immutable/);
+    await jsRes.body?.cancel();
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
@@ -653,7 +664,7 @@ test("MCP export_asset and export_pdf with clean: true omit embedded source whil
     })) as ToolCallResult;
     assert.ok(!cleanPdfExp.isError, firstText(cleanPdfExp));
     const cleanPdfLink = (cleanPdfExp.content ?? []).find((c) => c.type === "resource_link");
-    assert.equal(cleanPdfLink?.uri, `file:///asset/${docId}-clean.pdf`);
+    assert.equal(cleanPdfLink?.uri, `file:///export/${cleanPdfExp.structuredContent?.snapshotId}.pdf`);
     assert.equal(cleanPdfLink?.name, "brochure-clean.pdf");
     const cleanPdfRead = await client.readResource({ uri: cleanPdfLink!.uri! });
     const cleanPdfBytes = new Uint8Array(Buffer.from((cleanPdfRead.contents[0] as { blob: string }).blob, "base64"));
@@ -1129,16 +1140,35 @@ test("MCP get_pdf_forms and apply_pdf_edits inspect forms, edit touch-up docs, a
       name: "apply_pdf_edits",
       arguments: {
         docId,
+        baseVersion: 1,
         images: [imageFileArg(ONE_BY_ONE_PNG, "stamp.png")],
         ops: [
           { op: "set_form_values", values: { full_name: "Bob", agree: true, country: "US", plan: "pro" } },
           { op: "set_flatten_forms", flatten: true },
           { op: "set_watermark", watermark: { text: "CONFIDENTIAL", opacity: 0.25, fontSize: 40, color: "#c00", angle: -35 } },
-          { op: "set_metadata", metadata: { title: "Edited Form PDF", author: "Langdock QA", subject: "AcroForms", keywords: "forms, test" } },
-          { op: "set_header_footer", headerFooter: { headerCenter: "TOP HEADER", footerRight: "Page {page} of {pages}", pageNumbers: true } },
+          {
+            op: "set_metadata",
+            metadata: { title: "Edited Form PDF", author: "Langdock QA", subject: "AcroForms", keywords: "forms, test" },
+          },
+          {
+            op: "set_header_footer",
+            headerFooter: { headerCenter: "TOP HEADER", footerRight: "Page {page} of {pages}", pageNumbers: true },
+          },
           { op: "add_component", page: 1, type: "text", x: 50, y: 160, text: "Initial note", link: "https://langdock.com/initial" },
           { op: "add_component", page: 1, type: "arrow", x: 50, y: 220, x2: 220, y2: 260, arrowhead: true, color: "#0044cc" },
-          { op: "add_component", page: 1, type: "pen", x: 50, y: 300, points: [{ x: 50, y: 300 }, { x: 80, y: 320 }, { x: 110, y: 305 }], strokeWidth: 2 },
+          {
+            op: "add_component",
+            page: 1,
+            type: "pen",
+            x: 50,
+            y: 300,
+            points: [
+              { x: 50, y: 300 },
+              { x: 80, y: 320 },
+              { x: 110, y: 305 },
+            ],
+            strokeWidth: 2,
+          },
           { op: "add_component", page: 1, type: "image", x: 250, y: 220, width: 40, height: 40, image: 0 },
           { op: "add_component", page: 1, type: "rect", x: 300, y: 300, width: 60, height: 30 },
           { op: "crop_page", page: 1, cropBox: { x: 10, y: 10, width: 580, height: 780 } },
@@ -1162,6 +1192,7 @@ test("MCP get_pdf_forms and apply_pdf_edits inspect forms, edit touch-up docs, a
       name: "apply_pdf_edits",
       arguments: {
         docId,
+        baseVersion: 2,
         ops: [
           { op: "update_component", id: textCompId, text: "Updated note", link: "mailto:forms@langdock.com" },
           { op: "delete_component", id: rectCompId },
@@ -1349,7 +1380,7 @@ test("HTTP snapshot options and touch-up OCR, forms, and extract routes", async 
     await fetch(`${baseUrl}/api/docs/${formDoc.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...formDoc, formValues: { full_name: "Dana" }, flattenForms: true }),
+      body: JSON.stringify({ ...formDoc, baseVersion: 1, formValues: { full_name: "Dana" }, flattenForms: true }),
     });
     const getForms2 = await fetch(`${baseUrl}/api/docs/${formDoc.id}/forms`);
     const formsBody2 = (await getForms2.json()) as { formValues: Record<string, unknown>; flattenForms: boolean };
@@ -1485,6 +1516,7 @@ test("MCP apply_pdf_edits validates, normalizes, and embeds touch-up text fonts"
       name: "apply_pdf_edits",
       arguments: {
         docId,
+        baseVersion: 1,
         ops: [
           {
             op: "add_component",
@@ -1498,7 +1530,7 @@ test("MCP apply_pdf_edits validates, normalizes, and embeds touch-up text fonts"
         ],
       },
     })) as ToolCallResult;
-    assert.ok(!invalid.isError);
+    assert.equal(invalid.isError, true);
     const invResults = invalid.structuredContent?.results as Array<{ ok: boolean; message?: string }>;
     assert.equal(invResults[0]?.ok, false);
     assert.match(invResults[0]?.message ?? "", /Unsupported fontFamily/);
@@ -1507,6 +1539,7 @@ test("MCP apply_pdf_edits validates, normalizes, and embeds touch-up text fonts"
       name: "apply_pdf_edits",
       arguments: {
         docId,
+        baseVersion: 1,
         ops: [
           {
             op: "add_component",
@@ -1552,6 +1585,7 @@ test("MCP apply_pdf_edits validates, normalizes, and embeds touch-up text fonts"
       name: "apply_pdf_edits",
       arguments: {
         docId,
+        baseVersion: 2,
         ops: [{ op: "update_component", id: firstId, fontFamily: "UnknownFont" }],
       },
     })) as ToolCallResult;
@@ -1562,6 +1596,7 @@ test("MCP apply_pdf_edits validates, normalizes, and embeds touch-up text fonts"
       name: "apply_pdf_edits",
       arguments: {
         docId,
+        baseVersion: 2,
         ops: [{ op: "update_component", id: firstId, fontFamily: "JetBrains Mono", fontWeight: 700 }],
       },
     })) as ToolCallResult;

@@ -2,7 +2,7 @@ FROM node:22-slim AS build
 WORKDIR /app
 RUN npm install -g pnpm@10
 COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+RUN ONNXRUNTIME_NODE_INSTALL=skip pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build
 
@@ -23,7 +23,7 @@ COPY src/ocr/models.manifest.json ./src/ocr/models.manifest.json
 RUN node scripts/fetch-ocr-models.mjs
 RUN npm install -g pnpm@10
 COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile --prod && npm uninstall -g pnpm
+RUN ONNXRUNTIME_NODE_INSTALL=skip pnpm install --frozen-lockfile --prod && npm uninstall -g pnpm
 COPY --from=build /app/dist ./dist
 COPY main.ts server.ts tsconfig.json ./
 COPY src ./src

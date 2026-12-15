@@ -1,3 +1,4 @@
+import { Versions, type RollbackOptions, type VersionEvent, checkVersion, clientId } from "../versions.ts";
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { PDFDocument } from "pdf-lib";
@@ -15,7 +16,7 @@ const MM2PT = 72 / 25.4;
 /** Default total byte cap across stored docs (including embedded image data URLs) and backgrounds. */
 export const DEFAULT_ASSET_STORE_MAX_BYTES = 512 * 1024 * 1024;
 
-type DocEntry = { value: AssetDoc; expires: number; bytes: number };
+type DocEntry = { versions: Versions<AssetDoc>; value: AssetDoc; expires: number; bytes: number };
 type BgEntry = { value: Uint8Array; expires: number };
 
 const docs = new Map<string, DocEntry>();
@@ -42,6 +43,7 @@ function pruneAll() {
   for (const [key, entry] of docs) {
     if (entry.expires < now) {
       docs.delete(key);
+      entry.versions.dispose(entry.value);
       backgrounds.delete(key);
     }
   }
@@ -61,11 +63,16 @@ function put(doc: AssetDoc, background?: Uint8Array): AssetDoc {
   pruneAll();
 
   const bg = background ?? backgrounds.get(doc.id)?.value;
-  const bytes = estimateEntryBytes(doc, bg);
+  const previous = docs.get(doc.id!);
+  const versions = previous?.versions ?? new Versions<AssetDoc>();
+  const changed = previous && previous.value.version !== doc.version;
+  if (changed) versions.push(previous.value, backgrounds.get(doc.id!)?.value);
+  const liveBytes = estimateEntryBytes(doc, bg);
+  const bytes = liveBytes + versions.bytes(bg, maxStoreBytes() - liveBytes);
 
   // Re-insert so insertion order reflects most recent write for oldest-first eviction.
   docs.delete(doc.id);
-  docs.set(doc.id, { value: doc, expires, bytes });
+  docs.set(doc.id, { value: doc, expires, bytes, versions });
   if (bg) {
     backgrounds.delete(doc.id);
     backgrounds.set(doc.id, { value: bg, expires });
@@ -82,11 +89,13 @@ function put(doc: AssetDoc, background?: Uint8Array): AssetDoc {
       if (totalBytes <= cap) break;
       if (key === doc.id) continue;
       docs.delete(key);
+      entry.versions.dispose(entry.value);
       backgrounds.delete(key);
       totalBytes -= entry.bytes;
     }
   }
 
+  if (changed) versions.emit(doc);
   return structuredClone(doc);
 }
 
@@ -95,6 +104,7 @@ export type PageMutationAction = "add" | "duplicate" | "delete" | "move";
 export interface MutatePagesInput {
   baseVersion: number;
   action: PageMutationAction;
+  clientId?: string;
   pageIndex?: number;
   toIndex?: number;
 }
@@ -117,6 +127,17 @@ function uniqueBlockName(baseName: string, used: Set<string>): string {
 }
 
 export const assetStore = {
+  subscribe(id: string, fn: (event: VersionEvent) => void) {
+    return docs.get(id)?.versions.subscribe(fn) ?? (() => {});
+  },
+  rollback(id: string, expectedVersion: number, opts: RollbackOptions = {}) {
+    pruneAll();
+    const entry = docs.get(id);
+    if (!entry) throw new Error("Unknown document");
+    const { doc, source, restoredFromVersion } = entry.versions.restore(entry.value, expectedVersion, opts);
+
+    return { doc: put(doc, source), restoredFromVersion };
+  },
   /** Open a PDF: restore the embedded source if present, else run the importer. Returns null when report.designMode is false. */
   async createFromPdf(
     bytes: Uint8Array,
@@ -160,6 +181,7 @@ export const assetStore = {
       origin: "import",
       pages: structuredClone(pages),
       importReport: report,
+      importWarnings: report.warnings,
     };
     return { doc: put(doc, background), report };
   },
@@ -182,9 +204,8 @@ export const assetStore = {
     id: string,
     baseVersion: number,
     pages: AssetPage[],
-  ):
-    | { ok: true; doc: AssetDoc }
-    | { ok: false; reason: "unknown" | "conflict" | "invalid"; doc?: AssetDoc; error?: string } {
+    editedClientId?: string,
+  ): { ok: true; doc: AssetDoc } | { ok: false; reason: "unknown" | "conflict" | "invalid"; doc?: AssetDoc; error?: string } {
     pruneAll();
     const existing = docs.get(id)?.value;
     if (!existing) return { ok: false, reason: "unknown" };
@@ -210,6 +231,7 @@ export const assetStore = {
       version: existing.version + 1,
       updatedAt: new Date().toISOString(),
       lastEditedBy: "user",
+      lastEditedClientId: clientId(editedClientId),
       pages: nextPages,
     };
     return { ok: true, doc: put(updated) };
@@ -230,7 +252,7 @@ export const assetStore = {
 
     const { pages: nextPages, results } = runOps(existing.pages, ops, images, getFontRegistry());
     if (isDeepStrictEqual(existing.pages, nextPages)) {
-      return { ok: true, doc: put(existing), results };
+      return { ok: true, doc: structuredClone(existing), results };
     }
 
     const updated: AssetDoc = {
@@ -238,6 +260,7 @@ export const assetStore = {
       version: existing.version + 1,
       updatedAt: new Date().toISOString(),
       lastEditedBy: "agent",
+      lastEditedClientId: undefined,
       pages: nextPages,
     };
     return { ok: true, doc: put(updated), results };
@@ -248,8 +271,9 @@ export const assetStore = {
     baseVersion: number,
     ops: AssetOp[],
     images: ReadonlyArray<DecodedOpImage>,
+    opts: { atomic?: boolean; dryRun?: boolean } = {},
   ): Promise<
-    | { ok: true; doc: AssetDoc; results: OpResult[] }
+    | { ok: true; doc: AssetDoc; results: OpResult[]; background?: Uint8Array; rejected?: boolean }
     | { ok: false; reason: "unknown" | "conflict"; doc?: AssetDoc }
   > {
     pruneAll();
@@ -260,15 +284,29 @@ export const assetStore = {
       return { ok: false, reason: "conflict", doc: structuredClone(existing) };
     }
 
-    const { pages: nextPages, results, bgPlan } = applyOpsWithPlan(existing.pages, ops, images, getFontRegistry(), {
+    const {
+      pages: nextPages,
+      results,
+      bgPlan,
+    } = applyOpsWithPlan(existing.pages, ops, images, getFontRegistry(), {
       allowPageOps: true,
     });
+    const validated = validatePages(nextPages, { pageSizes: nextPages, fonts: getFontRegistry() });
+    if (!validated.ok) {
+      const last = [...results].reverse().find((r) => r.ok);
+      if (last) {
+        last.ok = false;
+        last.message = validated.error;
+      }
+      return { ok: true, doc: structuredClone(existing), results, rejected: true };
+    }
+    if (opts.atomic !== false && results.some((r) => !r.ok))
+      return { ok: true, doc: structuredClone(existing), results, rejected: true };
     const bgPlanIsIdentity =
-      bgPlan.length === existing.pages.length &&
-      bgPlan.every((entry, idx) => entry.kind === "existing" && entry.index === idx);
+      bgPlan.length === existing.pages.length && bgPlan.every((entry, idx) => entry.kind === "existing" && entry.index === idx);
 
     if (bgPlanIsIdentity && isDeepStrictEqual(existing.pages, nextPages)) {
-      return { ok: true, doc: put(existing), results };
+      return { ok: true, doc: structuredClone(existing), results };
     }
 
     let nextBackground: Uint8Array | undefined;
@@ -302,8 +340,10 @@ export const assetStore = {
       version: latest.version + 1,
       updatedAt: new Date().toISOString(),
       lastEditedBy: "agent",
+      lastEditedClientId: undefined,
       pages: nextPages,
     };
+    if (opts.dryRun) return { ok: true, doc: { ...updated, version: baseVersion }, background: nextBackground ?? background, results };
     return { ok: true, doc: put(updated, nextBackground), results };
   },
 
@@ -315,7 +355,7 @@ export const assetStore = {
       return { ok: false, reason: "unknown", error: "Unknown asset" };
     }
 
-    const { baseVersion, action, pageIndex, toIndex } = input;
+    const { baseVersion, action, pageIndex, toIndex, clientId: editedClientId } = input;
     if (typeof baseVersion !== "number" || !Number.isInteger(baseVersion)) {
       return { ok: false, reason: "invalid", error: "baseVersion must be an integer." };
     }
@@ -428,7 +468,10 @@ export const assetStore = {
           };
         }
         if (pageIndex === toIndex) {
-          return { ok: true, doc: put(existing) };
+          const latest = this.get(id);
+          if (!latest) return { ok: false, reason: "unknown", error: "Unknown asset" };
+          if (latest.version !== baseVersion) return { ok: false, reason: "conflict", conflict: true, doc: latest };
+          return { ok: true, doc: latest };
         }
         const [movedPage] = nextPages.splice(pageIndex, 1);
         nextPages.splice(toIndex, 0, movedPage!);
@@ -459,6 +502,7 @@ export const assetStore = {
       version: latest.version + 1,
       updatedAt: new Date().toISOString(),
       lastEditedBy: "user",
+      lastEditedClientId: clientId(editedClientId),
       pages: nextPages,
     };
     return { ok: true, doc: put(updated, nextBackground) };

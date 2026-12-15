@@ -281,6 +281,8 @@ export interface AssetDoc {
   version: number;
   updatedAt: string;
   lastEditedBy: AssetEditor;
+  lastEditedClientId?: string;
+  importWarnings?: string[];
   origin: AssetOrigin;
   pages: AssetPage[];
   importReport?: ImportReport;
@@ -300,6 +302,7 @@ export interface EmbeddedSource {
 // ---- model edits (apply_asset_edits) ----
 
 export interface TextStyle {
+  rotate?: number;
   fontName?: string;
   fontSize?: number;
   fontColor?: string;
@@ -326,23 +329,47 @@ export type BlockAlignment = "left" | "center" | "right" | "top" | "middle" | "b
 export type DistributeAxis = "horizontal" | "vertical";
 export type BlockOrder = "front" | "back" | "forward" | "backward";
 
+export type Place = {
+  relativeTo: string;
+  position: "above" | "below" | "left_of" | "right_of";
+  gapMm?: number;
+  align?: "start" | "center" | "end" | "left" | "right" | "top" | "bottom";
+};
+export type AutoFit = "none" | "expand_height" | "shrink_font";
 export type AssetOp =
-  | { op: "set_text"; block: string; text: string }
+  | { op: "invalid"; message: string }
+  | {
+      op: "replace_text";
+      block?: string;
+      page?: number;
+      find: string;
+      replace: string;
+      regex?: boolean;
+      all?: boolean;
+      autoFit?: AutoFit;
+    }
+  | { op: "update_table_cell"; block: string; row: number; column: number; value: string }
+  | { op: "add_table_row"; block: string; row?: number; values: string[] }
+  | { op: "delete_table_row"; block: string; row: number }
+  | { op: "duplicate_block"; block: string; name?: string; targetPage?: number; dx?: number; dy?: number }
+  | { op: "set_text"; autoFit?: AutoFit; block: string; text: string }
   /** `image` is an index into the `images` list passed with the call. */
   | { op: "set_image"; block: string; image: number }
   | { op: "set_style"; block: string; style: TextStyle }
   | ({ op: "set_table"; block: string } & TablePatch)
   | { op: "set_link"; block: string; link: string }
   /** Absolute position in mm (x, y) and/or a relative shift (dx, dy). */
-  | { op: "move"; block: string; x?: number; y?: number; dx?: number; dy?: number }
+  | { op: "move"; place?: Place; block: string; x?: number; y?: number; dx?: number; dy?: number }
   | { op: "resize"; block: string; width?: number; height?: number }
   | {
       op: "add_block";
       /** 1-based page number. */
       page: number;
       type: Block["type"];
-      x: number;
-      y: number;
+      x?: number;
+      y?: number;
+      place?: Place;
+      autoFit?: AutoFit;
       width: number;
       height: number;
       text?: string;

@@ -117,8 +117,8 @@ export class PdfSource {
 
   private async renderPage(sourceIndex: number, rotation: Rotation, scale: number): Promise<PageBitmap> {
     const page = await this.doc.getPage(sourceIndex + 1);
-    const base = page.getViewport({ scale: 1, rotation: page.rotate + rotation });
-    const viewport = page.getViewport({ scale, rotation: page.rotate + rotation });
+    const base = page.getViewport({ scale: 1 / page.userUnit, rotation: page.rotate + rotation });
+    const viewport = page.getViewport({ scale: scale / page.userUnit, rotation: page.rotate + rotation });
     const canvas = document.createElement("canvas");
     canvas.width = Math.ceil(viewport.width);
     canvas.height = Math.ceil(viewport.height);
@@ -144,7 +144,7 @@ export class PdfSource {
 
   private async readText(sourceIndex: number, rotation: Rotation): Promise<TextItem[]> {
     const page = await this.doc.getPage(sourceIndex + 1);
-    const viewport = page.getViewport({ scale: 1, rotation: page.rotate + rotation });
+    const viewport = page.getViewport({ scale: 1 / page.userUnit, rotation: page.rotate + rotation });
     const content = await page.getTextContent();
     const items: TextItem[] = [];
     for (const raw of content.items) {

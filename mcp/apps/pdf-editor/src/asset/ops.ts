@@ -1,3 +1,5 @@
+import { RE2JS } from "re2js";
+import { fitText } from "./diagnostics.ts";
 import type {
   Alignment,
   AssetOp,
@@ -31,6 +33,7 @@ import type {
   VerticalAlignment,
 } from "./types.ts";
 import {
+  MAX_TEXT_CONTENT_LENGTH,
   validateBarcodeContent,
   validateDateContent,
   validateImageDataUrl,
@@ -41,6 +44,7 @@ import {
 } from "./validate.ts";
 
 export interface OpsFontLookup {
+  resolve?(name: string): { fontKey: string; exact: boolean };
   has(key: string): boolean;
   fallbackKey?: string;
   entries?: ReadonlyArray<{ key: string }>;
@@ -260,7 +264,7 @@ function validateStyle(
   }
   const allowed = ALLOWED_STYLE_KEYS[blockType];
   for (const [key, value] of Object.entries(style)) {
-    if (value !== undefined && !allowed.has(key as keyof TextStyle)) {
+    if (value !== undefined && key !== "rotate" && !allowed.has(key as keyof TextStyle)) {
       return { ok: false, message: `Style property "${key}" does not apply to ${blockType} blocks.` };
     }
   }
@@ -268,7 +272,23 @@ function validateStyle(
   const patch: TextStyle = {};
   let count = 0;
 
+  if (style.rotate !== undefined) {
+    if (!isFiniteNum(style.rotate)) return { ok: false, message: "rotate must be a finite angle." };
+    patch.rotate = style.rotate;
+    count++;
+  }
   if (style.fontName !== undefined) {
+    if (typeof style.fontName === "string" && !fonts.has(style.fontName)) {
+      const normalized = (key: string) =>
+        key
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "")
+          .replace(/regular$/, "");
+      const match = fonts.entries?.find((e) => normalized(e.key) === normalized(style.fontName!));
+      const resolved = fonts.resolve?.(match?.key ?? style.fontName);
+      if (match || resolved?.exact || (resolved && resolved.fontKey !== fonts.fallbackKey))
+        style = { ...style, fontName: match?.key ?? resolved!.fontKey };
+    }
     if (typeof style.fontName !== "string" || !fonts.has(style.fontName)) {
       return { ok: false, message: `Unknown fontName "${String(style.fontName)}"${fontListHint(fonts)}.` };
     }
@@ -887,7 +907,104 @@ function applySingleOp(
   fonts: OpsFontLookup,
   allowPageOps: boolean,
 ): OpResult {
+  const fail = (message: string): OpResult => ({ index, op: op.op, ok: false, message });
+  let placeText: ((size: TextBlock) => { x: number; y: number }) | undefined;
+  if ((op.op === "move" || op.op === "add_block") && op.place) {
+    const { relativeTo, position, gapMm: gap = 2, align } = op.place;
+    const anchor = findBlock(pages, relativeTo);
+    const target = op.op === "move" ? findBlock(pages, op.block) : null;
+    if (
+      !anchor ||
+      (op.op === "move" ? !target || target.page !== anchor.page || op.block === relativeTo : op.page !== anchor.pageIndex + 1)
+    )
+      return fail("Placement needs a different anchor on the same page.");
+    const ref = anchor.block;
+    const ratio = align === "center" ? 0.5 : ["end", "right", "bottom"].includes(align ?? "") ? 1 : 0;
+    const place = (size: { width: number; height: number }) => ({
+      x: ref.position.x +
+        (position === "left_of" ? -size.width - gap : position === "right_of" ? ref.width + gap : (ref.width - size.width) * ratio),
+      y: ref.position.y +
+        (position === "above" ? -size.height - gap : position === "below" ? ref.height + gap : (ref.height - size.height) * ratio),
+    });
+    if (op.op === "add_block" && op.type === "text") {
+      placeText = place;
+      op = { ...op, x: 0, y: 0 }; // apply placement after fitting
+    } else op = { ...op, ...place(op.op === "move" ? target!.block : op) };
+  }
   switch (op.op) {
+    case "invalid":
+      return fail(op.message);
+    case "replace_text": {
+      if (!op.find || op.find.length > 512) return fail("Provide find (1–512 characters).");
+      if (op.page !== undefined && !pages[op.page - 1]) return fail("Page out of range.");
+      const re = op.regex ? RE2JS.compile(op.find) : null;
+      const updates: { block: TextBlock; next: TextBlock }[] = [];
+      search: for (const [i, p] of pages.entries()) {
+        if (op.page !== undefined && op.page !== i + 1) continue;
+        for (const block of p.blocks) {
+          if (block.type !== "text" || (op.block !== undefined && block.name !== op.block)) continue;
+          if (!(re ? re.test(block.content) : block.content.includes(op.find))) continue;
+          if (op.all && op.replace.length > 1) {
+            const maxMatches = Math.floor(MAX_TEXT_CONTENT_LENGTH / op.replace.length);
+            if (re) {
+              const m = re.matcher(block.content);
+              let count = 0;
+              while (m.find()) if (++count > maxMatches) return fail("Replacement exceeds the text limit.");
+            } else if (block.content.split(op.find).length - 1 > maxMatches) return fail("Replacement exceeds the text limit.");
+          }
+          const content = re
+            ? op.all
+              ? re.matcher(block.content).replaceAll(op.replace)
+              : re.matcher(block.content).replaceFirst(op.replace)
+            : op.all
+              ? block.content.replaceAll(op.find, () => op.replace)
+              : block.content.replace(op.find, () => op.replace);
+          if (content.length > MAX_TEXT_CONTENT_LENGTH) return fail("Replacement exceeds the text limit.");
+          const next = { ...block, content };
+          fitText(next, op.autoFit);
+          updates.push({ block, next });
+          if (!op.all) break search;
+        }
+      }
+      if (!updates.length) return fail("No matching text; check get_asset for the page, block and exact words.");
+      for (const { block, next } of updates) Object.assign(block, next);
+      return { index, op: op.op, ok: true, block: updates[0].block.name };
+    }
+    case "duplicate_block": {
+      const from = findBlock(pages, op.block);
+      if (!from) return fail(unknownBlockMessage(op.block, pages));
+      const dest = op.targetPage ?? from.pageIndex + 1;
+      const page = pages[dest - 1];
+      if (!page) return fail("Target page out of range.");
+      const copy = structuredClone(from.block);
+      copy.name = op.name ?? uniqueBlockName(copy.name, new Set(allBlockNames(pages)));
+      if (!copy.name.trim() || findBlock(pages, copy.name)) return fail("Choose a new, unique block name.");
+      copy.position.x += op.dx ?? 0;
+      copy.position.y += op.dy ?? 0;
+      if (!overlapsPage(copy.position.x, copy.position.y, copy.width, copy.height, page)) return fail("Copy is outside the page.");
+      page.blocks.push(copy);
+      return { index, op: op.op, block: copy.name, ok: true, page: dest };
+    }
+    case "update_table_cell":
+    case "add_table_row":
+    case "delete_table_row": {
+      const found = findBlock(pages, op.block);
+      if (!found || found.block.type !== "table") return fail("Choose a table block from get_asset.");
+      const body: string[][] = JSON.parse(found.block.content);
+      const row = (op.row ?? body.length + 1) - 1;
+      if (row < 0 || row > body.length || (row === body.length && op.op !== "add_table_row"))
+        return fail("Row out of range (1-based, excluding header).");
+      if (op.op === "add_table_row") body.splice(row, 0, op.values);
+      else if (op.op === "delete_table_row") body.splice(row, 1);
+      else {
+        if (op.column < 1 || op.column > body[row].length) return fail("Column out of range (1-based).");
+        body[row][op.column - 1] = op.value;
+      }
+      const checked = applyTablePatch(found.block, { body }, fonts, true);
+      if (!checked.ok) return fail(checked.message);
+      found.page.blocks[found.blockIndex] = checked.next;
+      return { index, op: op.op, block: op.block, ok: true };
+    }
     case "set_text": {
       const found = findBlock(pages, op.block);
       if (!found) return { index, op: op.op, block: op.block, ok: false, message: unknownBlockMessage(op.block, pages) };
@@ -896,7 +1013,9 @@ function applySingleOp(
         if (typeof op.text !== "string") {
           return { index, op: op.op, block: op.block, ok: false, message: "text must be a string." };
         }
-        block.content = op.text;
+        const next = { ...block, content: op.text };
+        fitText(next, op.autoFit);
+        Object.assign(block, next);
         return { index, op: op.op, block: op.block, ok: true };
       }
       if (BARCODE_TYPES.has(block.type as BarcodeType)) {
@@ -1091,7 +1210,7 @@ function applySingleOp(
       if (!isFiniteNum(op.width) || op.width <= 0 || !isFiniteNum(op.height) || op.height <= 0) {
         return { index, op: op.op, block: op.name, ok: false, message: "width and height must be > 0 mm." };
       }
-      if (!overlapsPage(op.x, op.y, op.width, op.height, page)) {
+      if (op.type !== "text" && !overlapsPage(op.x, op.y, op.width, op.height, page)) {
         return {
           index,
           op: op.op,
@@ -1149,6 +1268,11 @@ function applySingleOp(
           ...(stylePatch.backgroundColor !== undefined ? { backgroundColor: stylePatch.backgroundColor } : {}),
           ...linkProp,
         };
+        if (stylePatch.rotate !== undefined) block.rotate = stylePatch.rotate;
+        fitText(block, op.autoFit);
+        if (placeText) block.position = placeText(block);
+        if (!overlapsPage(block.position.x, block.position.y, block.width, block.height, page))
+          return fail(`Block is completely outside page ${op.page}. Move it closer to the page.`);
         page.blocks.push(block);
         return { index, op: op.op, block: name, ok: true };
       }
@@ -1720,7 +1844,15 @@ export function applyOpsWithPlan(
   const allowPageOps = options?.allowPageOps ?? false;
   const results: OpResult[] = [];
   for (let index = 0; index < ops.length; index++) {
-    results.push(applySingleOp(nextPages, bgPlan, ops[index]!, index, images, fonts, allowPageOps));
+    const op = ops[index]!;
+    try {
+      const result = applySingleOp(nextPages, bgPlan, op, index, images, fonts, allowPageOps);
+      if (result.ok && op.op === "add_block" && op.style?.rotate !== undefined)
+        findBlock(nextPages, result.block!)!.block.rotate = op.style.rotate;
+      results.push(result);
+    } catch (error) {
+      results.push({ index, op: op.op, ok: false, message: String(error) });
+    }
   }
   return { pages: nextPages, results, bgPlan };
 }
