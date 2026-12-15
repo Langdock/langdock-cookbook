@@ -5,6 +5,7 @@ import type { AssetOp } from "./asset/types.ts";
 import { BARCODE_FORMATS } from "./barcode.ts";
 import { OP_EXAMPLES } from "./model-guides.ts";
 import { pdfEditOpSchema } from "./touchup-ops.ts";
+import { FILE_ITEM_JSON_SCHEMA, fileInputSchema } from "./file-input.ts";
 
 /**
  * Compact, portable MCP contract for apply_asset_edits (Design) and apply_pdf_edits (Touch-Up).
@@ -208,12 +209,8 @@ export const TOUCHUP_OP_ITEM_SCHEMA = obj("Only fields for this op", {
   toPage: int(),
 }, ["op"]);
 
-const FILE_ITEM = {
-  type: "object",
-  format: "file",
-  additionalProperties: false,
-  properties: { fileName: str(), mimeType: str(), base64: str(), size: num() },
-};
+// Attachment objects stay open (host-added keys like document_id are ignored); see src/file-input.ts.
+const FILE_ITEM: Json = FILE_ITEM_JSON_SCHEMA as unknown as Json;
 const common = {
   viewerDocId: str(),
   baseVersion: int("Required unless dryRun"),
@@ -756,7 +753,7 @@ function validateOp(mode: EditMode, op: unknown, index: number): { op: unknown }
 }
 
 export interface ImageFile { fileName: string; mimeType: string; base64: string; size?: number }
-const imageFileSchema = z.looseObject({ fileName: z.string(), mimeType: z.string(), base64: z.string(), size: z.number().optional() });
+const imageFileSchema = fileInputSchema;
 export interface EditRequest<Op> {
   docId: string;
   baseVersion?: number;

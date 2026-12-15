@@ -33,6 +33,7 @@ import { inspectPdfForms } from "./src/pdf-forms.ts";
 import { describeIndices, parseRanges, splitAfter } from "./src/pdf-pages.ts";
 import { docStore, validatePdfDoc, MAX_PDF_BYTES, titleFromFileName } from "./src/store.ts";
 import { applyTouchupOps } from "./src/touchup-ops.ts";
+import { type FileInput, fileInputSchema } from "./src/file-input.ts";
 import { type PdfDoc, docSummary, fileSlug } from "./src/types.ts";
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const EDITOR_URI = "ui://pdf-editor/editor.html";
@@ -62,20 +63,10 @@ const docSchema = z.object({
 });
 
 /**
- * Langdock file input. When a user attaches a PDF in chat and the model
- * references it, Langdock resolves it into this object before the call
- * reaches us (docs: "File Input in MCP Tools").
+ * Chat attachment input (see src/file-input.ts): open object so host-added keys such as
+ * `document_id` are accepted and ignored instead of failing the whole call.
  */
-const fileSchema = z
-  .strictObject({
-    fileName: z.string(),
-    mimeType: z.string(),
-    base64: z.string(),
-    size: z.number().optional(),
-  })
-  .meta({ format: "file" });
-
-type FileInput = z.infer<typeof fileSchema>;
+const fileSchema = fileInputSchema;
 
 const docIdSchema = z.string();
 const byteRange = { offset: z.number().optional(), length: z.number().optional() };

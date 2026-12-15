@@ -65,12 +65,21 @@ test("tools/list stays compact and portable (no $ref, oneOf, anyOf, allOf or con
   }
   assert.equal(tools.length, 20);
 });
-test("all published objects are closed, including file arguments and nested ops", () => {
+test("all published objects are closed except chat attachments, which stay open for host metadata", () => {
+  let fileObjects = 0;
   for (const t of tools) {
     walk(t.inputSchema, (node, path) => {
-      if (node.type === "object") assert.equal(node.additionalProperties, false, `${t.name}${path} must be closed`);
+      if (node.type !== "object") return;
+      if (node.format === "file") {
+        // Hosts add their own keys (e.g. document_id) to attachments; those must never be rejected.
+        fileObjects++;
+        assert.equal(node.additionalProperties, true, `${t.name}${path} attachment must stay open`);
+        return;
+      }
+      assert.equal(node.additionalProperties, false, `${t.name}${path} must be closed`);
     });
   }
+  assert.ok(fileObjects >= 8, `expected attachment inputs, found ${fileObjects}`);
 });
 test("every tool carries all four annotation hints and is closed-world", () => {
   for (const t of tools) {
