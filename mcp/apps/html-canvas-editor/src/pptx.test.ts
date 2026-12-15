@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deckToPptx } from "./pptx.ts";
+import JSZip from "jszip";
+import { deckToPptx, parseInlineRuns } from "./pptx.ts";
 import { isPptx, pptxToDeck } from "./pptx-import.ts";
 import { sampleDeck } from "./sample.ts";
 import { defaultComponent, emptyDeck } from "./types.ts";
@@ -59,4 +60,91 @@ test("exports an input field as a text box with what was typed into it", async (
   const restored = await pptxToDeck(await deckToPptx(deck));
   const texts = restored.slides[0]?.components.filter((component) => component.type === "text") ?? [];
   assert.ok(texts.some((component) => component.text === "Decision: ship it"));
+});
+
+test("parseInlineRuns preserves bold, italic, underline, strike, color, highlight, and line breaks", () => {
+  const base = {
+    fontFamily: "Inter",
+    fontSizePx: 24,
+    bold: false,
+    italic: false,
+    underline: false,
+    strike: false,
+    highlight: null,
+    color: { hex: "111827", alpha: 1 },
+  };
+  const paras = parseInlineRuns(
+    "Hello <strong>world</strong> and <span style=\"color:#e11d48;background:#fef08a\"><em>note</em></span><br><u>Next</u> <s>old</s>",
+    base,
+  );
+  assert.equal(paras.length, 2);
+  assert.equal(paras[0]!.find((r) => r.text === "world")?.style.bold, true);
+  const noteRun = paras[0]!.find((r) => r.text === "note");
+  assert.ok(noteRun);
+  assert.equal(noteRun.style.italic, true);
+  assert.equal(noteRun.style.color?.hex, "E11D48");
+  assert.equal(noteRun.style.highlight?.hex, "FEF08A");
+  assert.equal(paras[1]!.find((r) => r.text === "Next")?.style.underline, true);
+  assert.equal(paras[1]!.find((r) => r.text === "old")?.style.strike, true);
+});
+
+test("deckToPptx exports dynamic A4 slide size, rich inline runs, arrow labels, borders, radial gradients, and native groups", async () => {
+  const deck = emptyDeck("A4 Hardening");
+  deck.width = 794;
+  deck.height = 1123;
+  const slide = deck.slides[0]!;
+  slide.width = 794;
+  slide.height = 1123;
+
+  const richText = defaultComponent("text", 40, 40);
+  richText.text = "Bold and Highlight";
+  richText.html = "<strong>Bold</strong> and <mark>Highlight</mark>";
+  richText.paddingTop = 10;
+  richText.paddingLeft = 14;
+  richText.verticalAlign = "middle";
+  richText.rotation = 12;
+
+  const card = defaultComponent("container", 40, 200);
+  card.width = 300;
+  card.height = 160;
+  card.background = "radial-gradient(circle, #3b82f6 0%, #1e3a8a 100%)";
+  card.borderWidth = 2;
+  card.borderColor = "#93c5fd";
+  card.groupId = "grp-card-1";
+
+  const label = defaultComponent("text", 60, 230);
+  label.text = "Grouped label";
+  label.fontStyle = "italic";
+  label.textDecoration = "underline";
+  label.groupId = "grp-card-1";
+
+  const arrow = defaultComponent("arrow", 400, 220);
+  arrow.text = "Next step";
+  arrow.x1 = 400;
+  arrow.y1 = 260;
+  arrow.x2 = 640;
+  arrow.y2 = 260;
+
+  slide.components.push(richText, card, label, arrow);
+
+  const bytes = await deckToPptx(deck);
+  const zip = await JSZip.loadAsync(bytes);
+  const presXml = await zip.file("ppt/presentation.xml")!.async("string");
+  const slideXml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+
+  // Dynamic A4 slide size: 794 * 6350 = 5041900, 1123 * 6350 = 7131050
+  assert.match(presXml, /<p:sldSz cx="5041900" cy="7131050"/);
+  // Rich inline runs + directional insets + vertical anchor + rotation
+  assert.match(slideXml, /b="1"/);
+  assert.match(slideXml, /<a:highlight>/);
+  assert.match(slideXml, /anchor="ctr"/);
+  assert.match(slideXml, /rot="720000"/);
+  // Radial gradient + border stroke + native group + arrow pill label
+  assert.match(slideXml, /<a:path path="circle">/);
+  assert.match(slideXml, /<a:ln w="12700">/);
+  assert.match(slideXml, /<p:grpSp>/);
+  assert.match(slideXml, />Next step</);
+  // Plain text component-level italic + underline
+  assert.match(slideXml, /i="1"/);
+  assert.match(slideXml, /u="sng"/);
 });

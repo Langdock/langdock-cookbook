@@ -161,6 +161,7 @@ import {
   FONT_OPTIONS,
   collectDeckCustomFonts,
   ensureDeckFontImports,
+  extractImportUrls,
   getCspResourceDomains,
   getCustomFontUrls,
   getExtraFontHosts,
@@ -363,4 +364,88 @@ test("CUSTOM_FONT_URLS and EXTRA_FONT_HOSTS configure allowed font hosts, import
     if (prevHosts === undefined) delete process.env.EXTRA_FONT_HOSTS;
     else process.env.EXTRA_FONT_HOSTS = prevHosts;
   }
+});
+
+test("isAllowedFontUrl and extractImportUrls support Google Fonts CSS2 semicolons and reject unsafe URLs", () => {
+  const poppinsUrl = "https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600&display=swap";
+  const multiFamilyUrl =
+    "https://fonts.googleapis.com/css2?family=Lato:ital,wght@0,400;0,700;1,400&family=Merriweather:wght@300;700&display=swap";
+
+  assert.equal(isAllowedFontUrl(poppinsUrl), true);
+  assert.equal(isAllowedFontUrl(multiFamilyUrl), true);
+  assert.equal(isAllowedFontUrl("https://evil.example.com/css2?family=Poppins:wght@300;400"), false);
+  assert.equal(isAllowedFontUrl("https://fonts.googleapis.com/css2?family=Poppins\");body{color:red}"), false);
+  assert.equal(isAllowedFontUrl("https://fonts.googleapis.com/css2?family=Poppins\nfoo"), false);
+
+  const css = [
+    `@import url("${poppinsUrl}");`,
+    `@import '${multiFamilyUrl}';`,
+    "@import url(https://fonts.googleapis.com/css2?family=Roboto:wght@400);",
+  ].join("\n");
+
+  assert.deepEqual(extractImportUrls(css), [
+    poppinsUrl,
+    multiFamilyUrl,
+    "https://fonts.googleapis.com/css2?family=Roboto:wght@400",
+  ]);
+
+  const extracted = extractFontCssFromHtml(
+    `<html><head><link rel="stylesheet" href="${poppinsUrl}"></head><body><h1>Hello</h1></body></html>`,
+  );
+  assert.ok(extracted);
+  assert.ok(extracted!.includes(poppinsUrl), "extractFontCssFromHtml should preserve CSS2 semicolon URLs");
+});
+
+test("prepareDeckFonts and fontFamilyForWeight preserve @import-loaded fonts without inline @font-face blocks", () => {
+  const poppinsImport =
+    "@import url(\"https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600&display=swap\");";
+  const deck: Deck = {
+    id: "import-only-font",
+    title: "Import Only Font",
+    width: SLIDE_WIDTH,
+    height: SLIDE_HEIGHT,
+    mode: "free",
+    revision: 1,
+    source: "user",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    fontCss: poppinsImport,
+    slides: [
+      {
+        id: "s1",
+        name: "Page 1",
+        background: "#ffffff",
+        components: [
+          {
+            id: "t1",
+            type: "text",
+            name: "Heading",
+            x: 40,
+            y: 40,
+            width: 600,
+            height: 60,
+            opacity: 1,
+            text: "Light heading with bold lead",
+            html: "Light heading with <strong style=\"font-weight:600\">bold lead</strong>",
+            fontFamily: "Poppins, Arial, sans-serif",
+            fontWeight: 300,
+            fontSize: 40,
+          },
+        ],
+      },
+    ],
+  };
+
+  prepareDeckFonts(deck);
+  const comp = deck.slides[0]!.components[0]!;
+  assert.equal(comp.fontFamily, "Poppins, Arial, sans-serif");
+  assert.ok(!comp.fontFamily?.includes("Poppins-300"), "must not rewrite @import-only Google Font to synthetic weight family");
+  assert.ok(!comp.html?.includes("Poppins-600"), "must not rewrite inline bold to synthetic weight family");
+
+  // Direct call with empty availableWeightsByBase map also skips synthetic renaming
+  const emptyWeights = new Map<string, Set<number>>();
+  assert.equal(fontFamilyForWeight("Poppins, sans-serif", 300, emptyWeights), "Poppins, sans-serif");
+  assert.equal(
+    rewriteInlineHtmlFonts("<b>Hi</b>", "Poppins, sans-serif", 400, emptyWeights),
+    "<b>Hi</b>",
+  );
 });

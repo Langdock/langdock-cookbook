@@ -12,7 +12,83 @@ export type ArrowStyle = "straight" | "curved" | "elbow";
 export type ArrowHeads = "end" | "both" | "none";
 export type ArrowDash = "solid" | "dashed" | "dotted";
 
-export type SlideComponent = {
+export type LinkTarget = "_blank" | "_self";
+export type ComponentInteraction =
+  | { kind: "link"; href: string; target?: LinkTarget }
+  | { kind: "scroll"; targetAnchor: string }
+  | { kind: "slide"; slideIndex: number }
+  | { kind: "copy"; text: string; feedback?: string }
+  | { kind: "toggle"; targetIds: string[]; open?: boolean; labelOpen?: string; labelClosed?: string }
+  | { kind: "tab"; tabGroup: string; tabId: string; active?: boolean; panelIds?: string[] }
+  | { kind: "button"; actionLabel?: string };
+
+export type ControlMeta = {
+  controlKind: "text" | "password" | "checkbox" | "radio" | "select" | "textarea" | "range" | "color";
+  options?: string[];
+  optionValues?: string[];
+  value?: string;
+  placeholder?: string;
+  checked?: boolean;
+  name?: string;
+  disabled?: boolean;
+  readOnly?: boolean;
+  min?: string;
+  max?: string;
+  step?: string;
+};
+
+export type InteractiveFields = {
+  anchorId?: string;
+  anchorAliases?: string[];
+  href?: string;
+  linkTarget?: LinkTarget;
+  interaction?: ComponentInteraction;
+  /** Shared by the painted pieces of one clickable element. */
+  interactionId?: string;
+  disclosure?: { toggleId: string; hiddenWhenClosed?: boolean };
+  tabPanel?: { tabGroup: string; tabId: string; active?: boolean };
+  hidden?: boolean;
+  /** Measured vertical space added to the document when opening a disclosure. */
+  flow?: { height: number; top: number; frameIds?: string[] };
+  controlMeta?: ControlMeta;
+  controlDecoration?: boolean;
+};
+
+/** A single allowlist for imports, the editor and both export formats. */
+export function safeHref(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return;
+  const href = raw.trim();
+  if (/[\x00-\x1f\x7f]/.test(href)) return;
+  if (/^#[^#]+$/.test(href)) return href;
+  if (!/^(?:https?:\/\/|mailto:|tel:)\S/i.test(href)) return;
+  try {
+    new URL(href);
+    return href;
+  } catch {
+    return;
+  }
+}
+
+export function linkFields(raw: unknown, target?: string | null): InteractiveFields {
+  const href = safeHref(raw);
+  if (!href) return {};
+  const linkTarget = target === "_self" ? "_self" : "_blank";
+  return {
+    href,
+    linkTarget,
+    interaction: href.startsWith("#")
+      ? { kind: "scroll", targetAnchor: href.slice(1) }
+      : { kind: "link", href, target: linkTarget },
+  };
+}
+
+export function componentAction(layer: InteractiveFields): ComponentInteraction | undefined {
+  const action = layer.interaction;
+  if (action?.kind === "link") return linkFields(action.href, action.target ?? layer.linkTarget).interaction;
+  return action ?? linkFields(layer.href, layer.linkTarget).interaction;
+}
+
+export type SlideComponent = InteractiveFields & {
   id: string;
   type: ComponentType;
   name: string;
@@ -35,19 +111,43 @@ export type SlideComponent = {
   lineHeight?: number;
   /** px */
   letterSpacing?: number;
+  /** px */
+  wordSpacing?: number;
+  /** Optional numeric figure style (e.g. "tabular-nums"). */
+  fontVariantNumeric?: string;
+  /** Optional line-breaking rule. */
+  wordBreak?: "normal" | "break-word" | "break-all";
+  /** Optional vertical alignment inside the layer box. */
+  verticalAlign?: "top" | "middle" | "bottom";
+  /** Optional text overflow mode (e.g. "ellipsis" for clipped single-line controls). */
+  textOverflow?: "clip" | "ellipsis";
+  /** Optional text wrapping mode (e.g. "nowrap" for single-line buttons/pills). */
+  whiteSpace?: "normal" | "pre-wrap" | "nowrap";
   /** Entrance animation, preserved from the imported deck and re-emitted on export. */
   animation?: LayerAnimation;
   src?: string;
   objectFit?: ObjectFit;
   background?: string;
   borderRadius?: number;
+  /** Optional multi-corner CSS border-radius (e.g. "12px 12px 0px 0px"). */
+  borderRadiusCss?: string;
   border?: string;
   borderWidth?: number;
   borderStyle?: BorderStyle;
   borderColor?: string;
   padding?: number;
+  paddingTop?: number;
+  paddingRight?: number;
+  paddingBottom?: number;
+  paddingLeft?: number;
   margin?: number;
   boxShadow?: string;
+  /** Optional CSS clip-path inset(...) derived from ancestor overflow clipping. */
+  clipInset?: string;
+  /** Optional 2D rotation in degrees around the layer center. */
+  rotation?: number;
+  /** Optional backdrop filter (e.g. "blur(12px)"). */
+  backdropFilter?: string;
   html?: string;
   /** Optional group identifier so grouped items select and move together. */
   groupId?: string;
@@ -94,6 +194,15 @@ export type Slide = {
   components: SlideComponent[];
 };
 
+export interface CompiledHtmlBlock {
+  components: SlideComponent[];
+  width: number;
+  height: number;
+  fontUrls?: string[];
+  compiler: "chromium" | "fallback";
+  warnings?: string[];
+}
+
 export type Deck = {
   /** Server-assigned. Every tool call and save is scoped to this id; there is
    *  no global "current deck", so sessions never see each other's work. */
@@ -103,16 +212,31 @@ export type Deck = {
   height: number;
   /** `free` (default) allows unboxed, arbitrary HTML sizing and overflow; `slide` clips to slide bounds. */
   mode?: CanvasMode;
-  /** Monotonically increasing revision number, incremented on each create or save. */
+  /** Monotonically increasing revision number, incremented on each saved change. */
   revision?: number;
   slides: Slide[];
   source: DeckSource;
   updatedAt: string;
   rawHtml?: string;
+  /**
+   * Whether the layers on this canvas have been measured yet. `provisional`
+   * means freshly imported HTML that still has to be laid out by the editor;
+   * the outline of a provisional canvas is not trustworthy. Derived by the store.
+   */
+  layoutState?: "provisional" | "ready";
   /** `@import`/`@font-face` CSS the slides' text depends on. Carried along so
    *  the editor and the export wrap text exactly like the original did. */
   fontCss?: string;
+  customFontUrls?: string[];
 };
+
+/** Pure check: does this deck still hold imported HTML that has not been laid out into layers? */
+export function deckHasUnmeasuredLayout(deck: Pick<Deck, "rawHtml" | "slides">): boolean {
+  return (
+    Boolean(deck.rawHtml) ||
+    deck.slides.some((slide) => slide.components.length === 1 && slide.components[0]?.type === "html")
+  );
+}
 
 export function uid(prefix = "id"): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
@@ -176,6 +300,28 @@ export function syncArrowBounds(comp: SlideComponent): SlideComponent {
     y: minY,
     width: Math.max(48, maxX - minX),
     height: Math.max(48, maxY - minY),
+  };
+}
+
+/** A single editable label and hit area, shared by the editor and both exports. */
+export function buttonPreset(): SlideComponent {
+  return {
+    ...defaultComponent("text", 0, 0),
+    name: "Button",
+    text: "Learn more",
+    width: 168,
+    height: 52,
+    fontSize: 20,
+    fontWeight: 600,
+    textAlign: "center",
+    verticalAlign: "middle",
+    whiteSpace: "nowrap",
+    padding: 12,
+    background: "#2563eb",
+    color: "#ffffff",
+    borderRadius: 26,
+    boxShadow: "0 2px 5px rgba(15, 23, 42, 0.16)",
+    interaction: { kind: "button" },
   };
 }
 
@@ -277,7 +423,7 @@ export function defaultComponent(
       height: SLIDE_HEIGHT,
       x: 0,
       y: 0,
-      html: "<div>Imported HTML</div>",
+      html: "<div>Imported content</div>",
     };
   }
 
@@ -529,4 +675,59 @@ export function renderArrowSvgMarkup(comp: SlideComponent): {
     : "";
 
   return { svg, labelHtml, midLocalX, midLocalY };
+}
+
+/**
+ * Return all higher-z-index layers spatially enclosed within `container`
+ * (within `tolerance` px), plus any group siblings of enclosed atomic groups.
+ * Used when dragging a container card/banner so its interior headings, body
+ * text, images, and buttons move cleanly with it (unless Alt is held to detach).
+ */
+export function findEnclosedHigherZLayers(
+  components: SlideComponent[],
+  container: SlideComponent,
+  tolerance = 8,
+): SlideComponent[] {
+  const containerIdx = components.findIndex((c) => c.id === container.id);
+  if (containerIdx < 0) return [];
+  const left = container.x - tolerance;
+  const top = container.y - tolerance;
+  const right = container.x + container.width + tolerance;
+  const bottom = container.y + container.height + tolerance;
+
+  const enclosedIds = new Set<string>();
+  const enclosedGroups = new Set<string>();
+
+  for (let i = containerIdx + 1; i < components.length; i++) {
+    const c = components[i]!;
+    if (c.id === container.id) continue;
+    const cRight = c.x + c.width;
+    const cBottom = c.y + c.height;
+    let isEnclosed = c.x >= left && c.y >= top && cRight <= right && cBottom <= bottom;
+    if (!isEnclosed && c.type === "text" && c.width > 0 && c.height > 0) {
+      const cx = c.x + c.width / 2;
+      const cy = c.y + c.height / 2;
+      if (cx >= left && cx <= right && cy >= top && cy <= bottom) {
+        const ix = Math.max(0, Math.min(cRight, right) - Math.max(c.x, left));
+        const iy = Math.max(0, Math.min(cBottom, bottom) - Math.max(c.y, top));
+        const overlapRatio = (ix * iy) / (c.width * c.height);
+        if (overlapRatio >= 0.85) isEnclosed = true;
+      }
+    }
+    if (isEnclosed) {
+      enclosedIds.add(c.id);
+      if (c.groupId) enclosedGroups.add(c.groupId);
+    }
+  }
+
+  if (enclosedGroups.size > 0) {
+    for (let i = containerIdx + 1; i < components.length; i++) {
+      const c = components[i]!;
+      if (c.groupId && enclosedGroups.has(c.groupId)) {
+        enclosedIds.add(c.id);
+      }
+    }
+  }
+
+  return components.filter((c) => enclosedIds.has(c.id));
 }

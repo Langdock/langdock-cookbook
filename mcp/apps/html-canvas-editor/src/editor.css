@@ -131,7 +131,7 @@ textarea:focus-visible {
   border-bottom: 1px solid var(--line);
   background: var(--bg);
   position: relative;
-  z-index: 20;
+  z-index: 40; /* Keep Export above the pinned Style panel. */
 }
 
 .topbar-left {
@@ -951,9 +951,6 @@ button.btn.play:disabled {
   height: 13px;
   flex-shrink: 0;
 }
-#app[data-canvas-mode="free"] #present-btn {
-  display: none;
-}
 
 #app[data-narrow="1"] #present-btn,
 #app[data-narrow="1"] #play-btn {
@@ -1048,6 +1045,14 @@ button.btn.play:disabled {
   overflow: visible;
 }
 
+.el[data-type="text"][data-ellipsis="true"]:not(.editing) {
+  overflow: hidden;
+}
+
+.el[data-valign] .text {
+  height: auto;
+}
+
 .el img {
   width: 100%;
   height: 100%;
@@ -1110,7 +1115,7 @@ button.btn.play:disabled {
 .el.editing .text {
   user-select: text;
   cursor: text;
-  caret-color: var(--accent);
+  caret-color: currentColor;
 }
 
 .image-ph {
@@ -1630,7 +1635,7 @@ button.btn.play:disabled {
   font-weight: 500;
 }
 
-.props input:not([type="color"]):not([type="range"]),
+.props input:not([type="color"]):not([type="range"]):not([type="checkbox"]):not([type="radio"]),
 .props select,
 .props textarea {
   width: 100%;
@@ -1655,6 +1660,74 @@ button.btn.play:disabled {
 .props select:hover,
 .props textarea:hover {
   border-color: var(--line-hover);
+}
+
+.props label.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 6px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 450;
+  line-height: 1.3;
+  cursor: pointer;
+  user-select: none;
+}
+
+.props input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--panel);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.props input[type="checkbox"]:hover {
+  border-color: var(--line-hover);
+}
+
+.props input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.props input[type="checkbox"]:checked:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.props input[type="checkbox"]::after {
+  content: "";
+  width: 4.5px;
+  height: 8.5px;
+  border: solid var(--on-accent);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.props input[type="checkbox"]:checked::after {
+  opacity: 1;
+}
+
+.props input[type="checkbox"]:focus-visible {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--accent);
 }
 
 .props .btn.wide {
@@ -2130,8 +2203,10 @@ button.btn:disabled {
   top: calc(100% + 8px);
   left: 0;
   z-index: 90;
-  width: 296px;
+  width: 352px;
   max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
   padding: 10px;
   border-radius: 12px;
   background: var(--panel);
@@ -2169,6 +2244,23 @@ button.btn:disabled {
   text-align: left;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease, transform 0.08s ease;
+}
+
+/* Give the final unpaired tile the whole row. */
+.add-tile:last-child:nth-child(odd),
+.preset-grid-2 [data-quick-add]:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 480px) {
+  /* Anchor to the top bar rather than the offset Add button. */
+  .add-menu-wrap { position: static; }
+  .add-popover { left: 8px; top: 100%; }
+}
+
+@media (max-width: 360px) {
+  .add-tile { gap: 6px; padding: 7px 6px; }
+  .add-tile-text small { display: none; }
 }
 
 .add-tile:hover {
@@ -2527,9 +2619,126 @@ button.btn:disabled {
   }
 }
 
+@media (max-width: 355px) {
+  #mode-btn-label { display: none; }
+  #mode-btn { width: 26px; padding: 0; }
+  .topbar { padding: 0 5px; }
+}
+
 @media (max-width: 300px) {
   #app,
   #app[data-props="compact"] {
     --props-w: calc(100vw - 20px);
   }
 }
+
+/* Hosted loading & empty-state overlay (never shows sample content while waiting) */
+.hosted-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: radial-gradient(circle at 50% 45%, var(--canvas-glow) 0%, var(--canvas) 75%);
+}
+.hosted-loading[hidden] {
+  display: none;
+}
+.hosted-loading-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 340px;
+  padding: 24px 28px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+.hosted-loading-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2.5px solid var(--line-strong);
+  border-top-color: var(--accent);
+  animation: hosted-spin 0.8s linear infinite;
+}
+.hosted-loading-spinner[hidden] {
+  display: none;
+}
+@keyframes hosted-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.hosted-loading-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.hosted-loading-detail {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.hosted-loading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.hosted-loading-action[hidden] {
+  display: none;
+}
+
+.action-badge {
+  position: absolute; right: 6px; top: -21px; z-index: 2;
+  border: none; border-radius: 6px; background: #4469fc; color: white;
+  padding: 0; width: 20px; height: 20px; text-align: center;
+  font: 600 14px/20px system-ui; pointer-events: none;
+}
+button.action-badge { pointer-events: auto; cursor: pointer; }
+.action-fields label { display: block; margin: 6px 0; }
+.action-fields label.checkbox-row { display: flex; margin: 8px 0 6px; }
+.action-fields input:not([type=checkbox]), .action-fields select, .action-fields textarea { width: 100%; margin-top: 4px; }
+.el[hidden] { display: none !important; }
+.preview-viewport { position: absolute; inset: 0 0 54px; overflow: auto; display: flex; }
+.interactive-preview .presenter-slide {
+  position: relative; left: auto; top: auto; flex: none; margin: auto;
+}
+.interactive-preview [data-click] { cursor: pointer; }
+.interactive-preview [data-click]:hover { filter: brightness(.92); }
+.interactive-preview [aria-selected=true] { outline: 2px solid #4469fc; outline-offset: 1px; }
+@media (prefers-reduced-motion:no-preference) {
+  .interactive-preview .el { transition: top .18s, height .18s; }
+}
+
+.save-recovery {
+  position: absolute;
+  z-index: 4;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 13px;
+  text-align: center;
+}
+.save-recovery[hidden] { display: none; }

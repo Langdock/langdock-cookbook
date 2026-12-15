@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>HTML Canvas Editor</title>
+    <title>Canvas Editor</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -57,6 +57,10 @@
                   <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M3 14h18M9 4v16M15 4v16" /></svg></span>
                   <span class="add-tile-text"><strong>Table</strong><small>Rows &amp; columns</small></span>
                 </button>
+                <button class="add-tile" type="button" role="menuitem" data-insert-kind="button">
+                  <span class="add-tile-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M9 16H7a5.5 5.5 0 0 1 0-11h10a5.5 5.5 0 0 1 4.8 8.2"/><path d="m12 11 9 4-4 1.5-1.5 4.5z"/></svg></span>
+                  <span class="add-tile-text"><strong>Button</strong><small>Open a link or choose an action</small></span>
+                </button>
               </div>
             </div>
           </div>
@@ -89,9 +93,9 @@
             <svg class="icon-stop" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" /></svg>
             <span>Play</span>
           </button>
-          <button class="btn" id="present-btn" type="button" title="Present full screen" aria-label="Present">
+          <button class="btn" id="present-btn" type="button" title="Preview" aria-label="Preview">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18M5 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4M12 15v5M8 20h8" /></svg>
-            <span>Present</span>
+            <span>Preview</span>
           </button>
 
           <details class="export-menu" id="export-menu">
@@ -102,19 +106,19 @@
             <div class="export-popover" role="menu">
               <button class="menu-item download" id="download-btn" type="button" role="menuitem">
                 <svg class="dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 19h16" /></svg>
-                <span>Download HTML</span>
+                <span>Download web page</span>
               </button>
               <button class="menu-item download" id="pptx-btn" type="button" role="menuitem">
                 <svg class="dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 19h16" /></svg>
-                <span>Download PowerPoint (.pptx)</span>
+                <span>Download PowerPoint</span>
               </button>
               <button class="menu-item download" id="pdf-btn" type="button" role="menuitem">
                 <svg class="dl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 19h16" /></svg>
-                <span>Download PDF (.pdf)</span>
+                <span>Download PDF</span>
               </button>
               <button class="menu-item" id="copy-btn" type="button" role="menuitem">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
-                <span>Copy HTML</span>
+                <span>Copy web page</span>
               </button>
               <button class="menu-item" id="import-btn" type="button" role="menuitem">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M7 9l5-5 5 5M4 19h16" /></svg>
@@ -165,6 +169,25 @@
             <div id="stage">
               <div id="slide"></div>
               <div id="overlay"></div>
+            </div>
+          </div>
+          <div id="save-recovery" class="save-recovery" hidden>
+            <span id="save-recovery-message" role="status" aria-live="polite"></span>
+            <button id="save-recovery-btn" class="btn" type="button">Save as a new canvas</button>
+          </div>
+          <div id="hosted-loading" class="hosted-loading" role="status" aria-live="polite" hidden>
+            <div class="hosted-loading-card">
+              <div id="hosted-loading-spinner" class="hosted-loading-spinner" aria-hidden="true"></div>
+              <p id="hosted-loading-title" class="hosted-loading-title">Opening your page…</p>
+              <p id="hosted-loading-detail" class="hosted-loading-detail">Getting everything ready for you</p>
+              <div class="hosted-loading-actions">
+                <button id="hosted-retry-btn" class="btn primary hosted-loading-action" type="button" hidden>
+                  Try again
+                </button>
+                <button id="hosted-start-blank-btn" class="btn hosted-loading-action" type="button" hidden>
+                  Start blank page
+                </button>
+              </div>
             </div>
           </div>
         </div>

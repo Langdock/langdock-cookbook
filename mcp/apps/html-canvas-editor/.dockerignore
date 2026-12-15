@@ -4,3 +4,11 @@ data
 .git
 .env
 .env.*
+.DS_Store
+*.log
+coverage
+src/*.test.ts
+tests/
+scripts/
+skills/
+README.md
