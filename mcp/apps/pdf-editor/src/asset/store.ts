@@ -5,12 +5,12 @@ import { PDFDocument } from "pdf-lib";
 import { docStore, MAX_PDF_BYTES, titleFromFileName } from "../store.ts";
 import { getFontRegistry } from "./fonts.ts";
 import { applyOps as runOps, applyOpsWithPlan, type DecodedOpImage } from "./ops.ts";
+import { resolveRetentionConfig } from "../retention.ts";
 import { exportAssetPdf, readEmbeddedSource } from "./pdf-export.ts";
 import { importPdf } from "./pdf-import.ts";
 import type { AssetDoc, AssetOp, AssetPage, ImportReport, OpResult } from "./types.ts";
 import { MAX_ASSET_PAGES, validatePages } from "./validate.ts";
 
-const DOC_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MM2PT = 72 / 25.4;
 
 /** Default total byte cap across stored docs (including embedded image data URLs) and backgrounds. */
@@ -68,7 +68,7 @@ export function changedBlocks(before: AssetDoc, after: AssetDoc) {
 }
 
 function put(doc: AssetDoc, background?: Uint8Array): AssetDoc {
-  const expires = Date.now() + DOC_TTL_MS;
+  const expires = Date.now() + resolveRetentionConfig().documentRetentionMs;
   pruneAll();
 
   const bg = background ?? backgrounds.get(doc.id)?.value;
@@ -140,6 +140,8 @@ function uniqueBlockName(baseName: string, used: Set<string>): string {
 }
 
 export const assetStore = {
+  /** Remove everything that has expired. Safe to call at any time; never extends a lifetime. */
+  sweep: () => pruneAll(),
   touchViewer(id: string) {
     docs.get(id)?.versions.touchViewer();
   },
@@ -254,7 +256,7 @@ export const assetStore = {
 
     const nextPages = structuredClone(pages);
     if (isDeepStrictEqual(existing.pages, nextPages)) {
-      return { ok: true, doc: put(existing) };
+      return { ok: true, doc: structuredClone(existing) };
     }
 
     const updated: AssetDoc = {

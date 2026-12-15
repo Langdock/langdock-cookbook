@@ -1,9 +1,25 @@
+import { preserveGroupPositions, expandGroups, freshGroups, setGroup, translation } from "./grouping.ts";
 import type { Font, Schema, Template } from "@pdfme/common";
 import { barcodes, checkbox, date, ellipse, image, line, radioGroup, rectangle, svg, table, text, time } from "@pdfme/schemas";
 import { Designer } from "@pdfme/ui";
 import { canonical, describeAssetChanges } from "./asset-context.ts";
-import { closeContextMenu, isTextInputTarget, modKeyLabel, showContextMenu, type ContextMenuItem } from "./context-menu.ts";
-import type { AssetDoc, AssetPage, BarcodeBlock, BarcodeType, Block, BlockAlignment, DistributeAxis } from "./asset/types.ts";
+import {
+  groupingActions,
+  closeContextMenu,
+  isTextInputTarget,
+  modKeyLabel,
+  showContextMenu,
+  type ContextMenuItem,
+} from "./context-menu.ts";
+import type {
+  AssetDoc,
+  AssetPage,
+  BarcodeBlock,
+  BarcodeType,
+  Block,
+  BlockAlignment,
+  DistributeAxis,
+} from "./asset/types.ts";
 import { validateBarcodeContent } from "./asset/validate.ts";
 import { openBarcodeModal, type BarcodeDialogFormat } from "./doc-dialogs.ts";
 import type { ModelContextPayload, ModelContextSelection } from "./model-context.ts";
@@ -400,6 +416,33 @@ export class AssetEditor {
     this.syncSnapButton();
     this.syncZoomControls();
 
+    // Keep the secondary button from replacing a marquee selection. Shift
+    // toggles a whole group, including when its selection frame is on top.
+    this.stage.addEventListener(
+      "mousedown",
+      (event) => {
+        if (!this.designer || (event.button !== 2 && !(event.button === 0 && event.shiftKey))) return;
+        const hit = this.resolveCanvasHit(event);
+        if (!hit?.block) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.button === 2) return;
+        const pageIndex = hit.pageIndex;
+        const selected = new Set(
+          this.selectedBlocks()
+            .filter((s) => s.pageIndex === pageIndex)
+            .map((s) => s.block.name),
+        );
+        const removing = selected.has(hit.block.name);
+        for (const b of this.local[pageIndex].blocks) {
+          if (b.name !== hit.block.name && !(hit.block.groupId && b.groupId === hit.block.groupId)) continue;
+          if (removing) selected.delete(b.name);
+          else selected.add(b.name);
+        }
+        this.designer.selectSchemas([...selected], { pageIndex, scroll: false });
+      },
+      true,
+    );
     this.stage.addEventListener("contextmenu", (event) => this.onContextMenu(event));
     this.stage.addEventListener("dblclick", (event) => this.onStageDoubleClick(event), true);
     this.el<HTMLInputElement>("design-image-file").addEventListener("change", (event) => {
@@ -600,7 +643,21 @@ export class AssetEditor {
         this.syncPageControls();
         this.shareChanges();
       });
-      this.designer.onChangeSelection(() => {
+      this.designer.onChangeSelection(({ schemas, pageIndex }) => {
+        const page = this.local[pageIndex];
+        if (page && schemas.length && !this.applying) {
+          const names = new Set(schemas.map((s) => s.name));
+          const members = expandGroups(
+            page.blocks,
+            page.blocks.filter((b) => names.has(b.name)),
+          );
+          if (members.length > names.size) {
+            this.designer?.selectSchemas(
+              members.map((b) => b.name),
+              { pageIndex, scroll: false },
+            );
+          }
+        }
         this.scheduleBarcodeSidebarSync();
         this.shareChanges();
       });
@@ -846,6 +903,12 @@ export class AssetEditor {
       return;
     }
     if (!(event.ctrlKey || event.metaKey)) return;
+    if (!event.altKey && event.key.toLowerCase() === "g") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.changeGroup(event.shiftKey);
+      return;
+    }
     if (event.code === "BracketLeft" || event.code === "BracketRight") {
       const sel = this.selectedBlock();
       if (!sel) return;
@@ -922,9 +985,12 @@ export class AssetEditor {
       return;
     }
     let nextPages = this.pagesOf(template);
-    if (this.snapToGrid && !this.isEditing()) {
+    // A drag can start before the designer finishes expanding a single hit.
+    // Apply the same displacement to all peers, including on the first drag.
+    const corrected = preserveGroupPositions(this.local, nextPages);
+    if ((corrected || this.snapToGrid) && !this.isEditing()) {
       const { pages: snappedPages, snapped } = this.snapChangedPages(nextPages);
-      if (snapped) {
+      if (snapped || corrected) {
         const prevSelected = this.designer?.getSelectedSchemas() ?? [];
         nextPages = snappedPages;
         this.local = nextPages;
@@ -2458,6 +2524,7 @@ export class AssetEditor {
     const out = pages.map((page) => {
       let pageChanged = false;
       const blocks = page.blocks.map((block) => {
+        if (block.groupId || !this.snapToGrid) return block;
         const prev = prevByName.get(block.name);
         const xMoved = !prev || Math.abs(block.position.x - prev.position.x) > 1e-6;
         const yMoved = !prev || Math.abs(block.position.y - prev.position.y) > 1e-6;
@@ -2498,6 +2565,76 @@ export class AssetEditor {
 
   // ---- context menu & block actions ----
 
+  private changeGroup(ungroup: boolean) {
+    if (!this.designer) return;
+    const selected = this.selectedBlocks();
+    if (!selected.length || selected.some((s) => s.pageIndex !== selected[0].pageIndex)) return;
+    const pages = this.pagesOf(this.designer.getTemplate());
+    const blocks = selected.map((s) => pages[s.pageIndex].blocks[s.blockIndex]);
+    if (!setGroup(blocks, ungroup ? undefined : crypto.randomUUID())) return;
+    this.applySelection(pages, selected[0].pageIndex, blocks);
+  }
+
+  private applySelection(pages: AssetPage[], pageIndex: number, blocks: Block[]) {
+    this.local = pages;
+    this.syncLinksFromPages(pages);
+    this.record();
+    this.show(pages, pageIndex);
+    this.selectAfterUpdate(blocks.map((b) => ({ name: b.name, pageIndex })));
+    this.changed();
+  }
+
+  // The designer's shared selection frame intercepts double clicks. Edit the
+  // targeted line in place without reducing the designer selection to one item.
+  private editGroupedText(pageIndex: number, block: Block) {
+    if (block.type !== "text") return;
+    const node = this.stage.querySelector<HTMLElement>(`[title="${CSS.escape(block.name)}"]`);
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    const input = document.createElement("textarea");
+    input.value = block.content;
+    input.setAttribute("aria-label", "Edit text");
+    Object.assign(input.style, {
+      position: "fixed",
+      zIndex: "1000",
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      width: `${rect.width}px`,
+      height: `${Math.max(26, rect.height)}px`,
+      padding: "0",
+      fontSize: `${(((block.fontSize * 25.4) / 72) * rect.width) / block.width}px`,
+      textAlign: block.alignment,
+      lineHeight: String(block.lineHeight),
+      resize: "none",
+      background: "var(--panel)",
+      color: "var(--text)",
+      border: "1px solid var(--handle)",
+    });
+    input.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        input.value = block.content;
+        input.blur();
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        input.blur();
+      }
+    };
+    input.onblur = () => {
+      input.remove();
+      if (!this.designer || input.value === block.content) return;
+      const pages = this.pagesOf(this.designer.getTemplate());
+      const target = pages[pageIndex]?.blocks.find((b) => b.name === block.name);
+      if (target?.type !== "text") return;
+      target.content = input.value;
+      this.applySelection(pages, pageIndex, expandGroups(pages[pageIndex].blocks, [target]));
+    };
+    this.stage.append(input);
+    input.focus();
+    input.select();
+  }
+
   private selectedBlocks(): Array<{ pageIndex: number; block: Block; blockIndex: number }> {
     if (!this.designer) return [];
     const selected = this.designer.getSelectedSchemas();
@@ -2514,6 +2651,13 @@ export class AssetEditor {
       if (blockIndex < 0) continue;
       seen.add(key);
       out.push({ pageIndex: item.pageIndex, block: page.blocks[blockIndex]!, blockIndex });
+    }
+    for (const [pageIndex, page] of pages.entries()) {
+      const groups = new Set(out.filter((s) => s.pageIndex === pageIndex).map((s) => s.block.groupId));
+      page.blocks.forEach((block, blockIndex) => {
+        if (block.groupId && groups.has(block.groupId) && !seen.has(`${pageIndex}:${block.name}`))
+          out.push({ pageIndex, blockIndex, block });
+      });
     }
     return out;
   }
@@ -2567,6 +2711,11 @@ export class AssetEditor {
     if (selected.length === 0) return;
     const pages = this.pagesOf(this.designer.getTemplate());
     const created: Array<{ name: string; pageIndex: number }> = [];
+    const copies: Block[] = [];
+    const offsets = pages.map((page, i) => {
+      const boxes = selected.filter((s) => s.pageIndex === i).map((s) => ({ ...s.block, ...s.block.position }));
+      return boxes.length ? translation(boxes, page, 8, 8) : { dx: 0, dy: 0 };
+    });
     for (const item of selected) {
       const page = pages[item.pageIndex];
       const block = page?.blocks.find((b) => b.name === item.block.name);
@@ -2576,10 +2725,16 @@ export class AssetEditor {
         : clampPosition(block.position.x + 8, block.position.y + 8, block.width, block.height, page);
       const name = this.nextNameIn(pages, item.pageIndex + 1);
       const copy = { ...structuredClone(block), name, position } as Block;
+      if (block.groupId) {
+        const { dx, dy } = offsets[item.pageIndex];
+        copy.position = { x: block.position.x + dx, y: block.position.y + dy };
+      }
+      copies.push(copy);
       pages[item.pageIndex] = { ...page, blocks: [...page.blocks, copy] };
       created.push({ name, pageIndex: item.pageIndex });
     }
     if (created.length === 0) return;
+    freshGroups(copies, () => crypto.randomUUID());
     this.syncLinksFromPages(pages);
     this.local = pages;
     this.record();
@@ -2595,6 +2750,7 @@ export class AssetEditor {
     const page = pages[pageIndex];
     if (!page) return;
     const base = structuredClone(this.clipboard);
+    delete base.groupId;
     const rawX = target?.x !== undefined ? target.x - base.width / 2 : base.position.x + 8;
     const rawY = target?.y !== undefined ? target.y - base.height / 2 : base.position.y + 8;
     const position = this.snapToGrid
@@ -2900,6 +3056,12 @@ export class AssetEditor {
   private onStageDoubleClick(event: MouseEvent) {
     if (!this.designer || this.isModalOpen()) return;
     const hit = this.resolveCanvasHit(event, true);
+    if (hit?.block?.groupId && hit.block.type === "text" && !isTextInputTarget(event.target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.editGroupedText(hit.pageIndex, hit.block);
+      return;
+    }
     if (!hit?.block || !isBarcodeType(hit.block.type)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -2924,7 +3086,16 @@ export class AssetEditor {
 
     if (hit.block) {
       const block = hit.block;
-      const selectedBlocks = this.selectedBlocks();
+      let selectedBlocks = this.selectedBlocks();
+      if (block.groupId && !selectedBlocks.some((s) => s.block.name === block.name)) {
+        selectedBlocks = page.blocks.flatMap((b, blockIndex) =>
+          b.groupId === block.groupId ? [{ block: b, blockIndex, pageIndex: hit.pageIndex }] : [],
+        );
+        this.designer.selectSchemas(
+          selectedBlocks.map((s) => s.block.name),
+          { pageIndex: hit.pageIndex, scroll: false },
+        );
+      }
       const inMultiSelection =
         selectedBlocks.length > 1 &&
         selectedBlocks.some((s) => s.pageIndex === hit.pageIndex && s.block.name === block.name);
@@ -2933,6 +3104,12 @@ export class AssetEditor {
         const samePage = new Set(selectedBlocks.map((s) => s.pageIndex)).size === 1;
         const items: ContextMenuItem[] = [{ kind: "label", text: `${selectedBlocks.length} blocks selected` }];
         if (samePage) {
+          items.push(
+            ...groupingActions(
+              selectedBlocks.map((s) => s.block),
+              (u) => this.changeGroup(u),
+            ),
+          );
           items.push(
             { kind: "item", id: "align-left", label: "Align left", action: () => this.alignSelectedBlocks("left") },
             { kind: "item", id: "align-center", label: "Align center", action: () => this.alignSelectedBlocks("center") },
@@ -2969,6 +3146,7 @@ export class AssetEditor {
         (typeof block.link === "string" && block.link.trim()) || this.linkByBlockName.get(block.name),
       );
       const items: ContextMenuItem[] = [{ kind: "label", text: `${kind} · ${block.name}` }];
+      if (block.groupId) items.push(...groupingActions([block], (u) => this.changeGroup(u)));
       if (isBarcodeType(block.type)) {
         items.push({
           kind: "item",

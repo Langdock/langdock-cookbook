@@ -1,3 +1,4 @@
+import { validGroupId } from "../grouping.ts";
 import type { BarcodeType } from "./types.ts";
 
 const IMAGE_DATA_URL_RE = /^data:(image\/(?:jpeg|jpg|png));base64,([A-Za-z0-9+/=\r\n]+)$/i;
@@ -456,6 +457,7 @@ export function validatePages(
         return { ok: false, error: `Page ${pageNum}, block ${blockIdx + 1} must be an object.` };
       }
       const block = rawBlock as Record<string, unknown>;
+      if (!validGroupId(block.groupId)) return { ok: false, error: "Invalid group name." };
 
       if (typeof block.name !== "string" || block.name.trim().length === 0) {
         return { ok: false, error: `Page ${pageNum}, block ${blockIdx + 1} must have a non-empty string name.` };

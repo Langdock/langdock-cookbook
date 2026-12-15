@@ -77,6 +77,9 @@ test("exportAssetPdf embeds editable source that readEmbeddedSource restores los
     },
   ];
 
+  const first = pages[0].blocks[0] as TextBlock;
+  first.groupId = "pair";
+  pages[0].blocks.push({ ...first, name: "p1-t2", position: { x: 15, y: 45 }, content: "Second grouped line" });
   const exported = await exportAssetPdf({ title: "Roundtrip Doc", version: 3, pages }, background);
   const restored = await readEmbeddedSource(exported);
 
@@ -89,6 +92,7 @@ test("exportAssetPdf embeds editable source that readEmbeddedSource restores los
   // Extract text via pdf.js and verify umlauts, Euro sign, and Eszett survived subset embedding.
   const extracted = await extractTextWithPdfjs(exported);
   assert.ok(extracted.includes("Präzise schneiden für 100 €"), `extracted text was: ${extracted}`);
+  assert.ok(extracted.includes("Second grouped line"));
   assert.ok(extracted.includes("ß"));
   assert.ok(extracted.includes("ä ö ü ß €"));
 });

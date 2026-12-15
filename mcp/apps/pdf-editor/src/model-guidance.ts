@@ -4,6 +4,7 @@ import { assetStore } from "./asset/store.ts";
 import { describeAsset } from "./asset/describe.ts";
 import { GUIDE_TOPICS, GUIDE_URIS, GUIDES, PROMPTS, guideText } from "./model-guides.ts";
 import { componentSummary, toolMeta } from "./model-protocol.ts";
+import { describeRetention, resolveRetentionConfig } from "./retention.ts";
 import { docStore } from "./store.ts";
 
 const size = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
@@ -99,7 +100,7 @@ export function registerModelGuidance(server: McpServer) {
     },
     async (uri, { docId }) => {
       const outline = docOutline(String(docId));
-      if (!outline) throw new Error("Unknown document. Check the docId from open_asset_editor or open_pdf_editor (documents expire after 7 days).");
+      if (!outline) throw new Error(`Unknown document. Check the docId from open_asset_editor or open_pdf_editor (documents expire after ${describeRetention(resolveRetentionConfig().documentRetentionMs)}).`);
       return { contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(outline) }] };
     },
   );

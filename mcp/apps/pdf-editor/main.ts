@@ -31,6 +31,7 @@ import type { PdfDoc } from "./src/types.ts";
 import { fileSlug } from "./src/types.ts";
 import type { VersionEvent } from "./src/versions.ts";
 import { shutdownSnapshotPool } from "./src/visual-snapshot.ts";
+import { formatRetentionDuration, resolveRetentionConfig, startCleanup, stopCleanup } from "./src/retention.ts";
 import { createServer, readEditorHtml } from "./server.ts";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
@@ -102,7 +103,7 @@ export function publicBaseUrl(req: Pick<Request, "headers"> & { protocol?: strin
 
 const EDITOR_BASE_SCRIPT_HASH = createHash("sha256").update('window.__CANVAS_BASE__="";').digest("base64");
 const EDITOR_CSP =
-  `default-src 'none'; script-src 'self' 'sha256-${EDITOR_BASE_SCRIPT_HASH}' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
+  `default-src 'none'; script-src 'self' 'sha256-${EDITOR_BASE_SCRIPT_HASH}' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
 const API_CSP = "default-src 'none'; frame-ancestors 'none'";
 const SSE_KEEPALIVE_MS = 25_000;
 
@@ -333,41 +334,6 @@ function readPositiveIntEnv(name: string, fallback: number): number {
   return fallback;
 }
 
-const SNAPSHOT_OPTIONS_TTL_MS = 15 * 60 * 1000;
-type SnapshotOptionsEntry = { options: ExportPdfOptions; expires: number; bytes: number };
-const snapshotOptions = new Map<string, SnapshotOptionsEntry>();
-
-function pruneSnapshotOptions() {
-  const now = Date.now();
-  for (const [key, entry] of snapshotOptions) {
-    if (entry.expires < now) snapshotOptions.delete(key);
-  }
-}
-
-function setSnapshotOptionsBounded(id: string, options: ExportPdfOptions, bytes: number) {
-  pruneSnapshotOptions();
-  snapshotOptions.set(id, {
-    options,
-    expires: Date.now() + SNAPSHOT_OPTIONS_TTL_MS,
-    bytes,
-  });
-
-  const maxCount = readPositiveIntEnv("MAX_SNAPSHOT_COUNT", DEFAULT_MAX_SNAPSHOT_COUNT);
-  const maxBytes = readPositiveIntEnv("SNAPSHOT_STORE_MAX_BYTES", DEFAULT_SNAPSHOT_STORE_MAX_BYTES);
-  let totalBytes = 0;
-  for (const entry of snapshotOptions.values()) {
-    totalBytes += entry.bytes;
-  }
-  if (snapshotOptions.size > maxCount || totalBytes > maxBytes) {
-    for (const [key, entry] of snapshotOptions) {
-      if (snapshotOptions.size <= maxCount && totalBytes <= maxBytes) break;
-      if (key === id) continue;
-      snapshotOptions.delete(key);
-      totalBytes -= entry.bytes;
-    }
-  }
-}
-
 function hasPngMagic(bytes: Uint8Array): boolean {
   if (bytes.length < PNG_MAGIC.length) return false;
   for (let i = 0; i < PNG_MAGIC.length; i++) {
@@ -477,8 +443,19 @@ export function createApp(options?: { requireEditorHtml?: boolean }): express.Ex
   const heavyLimiter = createRateLimiter(60);
   const mcpLimiter = createRateLimiter(240);
 
-  app.get("/health", (_req, res) => {
-    res.type("text/plain").send("ok\n");
+  app.get("/health", (req, res) => {
+    {
+      const { documentRetentionMs, downloadRetentionMs } = resolveRetentionConfig();
+      res.json({
+        status: "ok",
+        retention: {
+          document: formatRetentionDuration(documentRetentionMs),
+          documentMs: documentRetentionMs,
+          download: formatRetentionDuration(downloadRetentionMs),
+          downloadMs: downloadRetentionMs,
+        },
+      });
+    }
   });
 
   // ---- Design-mode asset API ----
@@ -1058,17 +1035,18 @@ export function createApp(options?: { requireEditorHtml?: boolean }): express.Ex
       }
 
       const flatten = Boolean(body?.flatten);
-      const id = docStore.snapshot(doc);
-      if (redactedPagePngs || flatten) {
-        setSnapshotOptionsBounded(
-          id,
-          {
-            ...(redactedPagePngs ? { redactedPagePngs } : {}),
-            ...(flatten ? { flatten: true } : {}),
-          },
-          redactedTotalBytes + 64,
-        );
-      }
+      const id = docStore.snapshot(
+        doc,
+        redactedPagePngs || flatten
+          ? {
+              options: {
+                ...(redactedPagePngs ? { redactedPagePngs } : {}),
+                ...(flatten ? { flatten: true } : {}),
+              },
+              optionsBytes: redactedTotalBytes + 64,
+            }
+          : undefined,
+      );
       res.json({ id, url: `${publicBaseUrl(req)}/download/${id}` });
     } catch (error) {
       fail(res, error);
@@ -1082,8 +1060,7 @@ export function createApp(options?: { requireEditorHtml?: boolean }): express.Ex
       res.status(404).type("text/plain").send("This download link has expired. Press Download in the editor again.\n");
       return;
     }
-    pruneSnapshotOptions();
-    const cachedOptions = snapshotOptions.get(snapshotId)?.options;
+    const cachedOptions = docStore.readSnapshotOptions(snapshotId);
     try {
       const bytes = "pdfBytes" in snapshot ? snapshot.pdfBytes : await docToPdf(snapshot.doc, snapshot.source, cachedOptions);
       res.setHeader("Content-Disposition", `attachment; filename="${fileSlug(snapshot.doc.title)}.pdf"`);
@@ -1169,7 +1146,13 @@ async function start() {
   if (!process.env.MCP_AUTH_TOKEN) {
     console.warn("Warning: MCP_AUTH_TOKEN is not set; /mcp endpoint is unauthenticated");
   }
+  // Fail fast on a mistyped DOCUMENT_RETENTION before the port is opened.
+  const retention = resolveRetentionConfig();
+  console.log(
+    `Document retention: ${formatRetentionDuration(retention.documentRetentionMs)} (download links: ${formatRetentionDuration(retention.downloadRetentionMs)})`,
+  );
   const app = createApp({ requireEditorHtml: true });
+  startCleanup([() => docStore.sweep(), () => assetStore.sweep()]);
   const server = app.listen(port, "0.0.0.0", () => {
     console.log(`PDF editor on http://0.0.0.0:${port}`);
     console.log(`Editor: http://localhost:${port}/editor`);
@@ -1180,6 +1163,7 @@ async function start() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`Received ${signal}, shutting down cleanly…`);
+    stopCleanup();
     void gracefulShutdown(server).finally(() => process.exit(0));
   };
   process.on("SIGTERM", onSignal);

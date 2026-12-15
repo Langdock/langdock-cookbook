@@ -1,8 +1,11 @@
+import { validGroupId } from "./grouping.ts";
 import { isDeepStrictEqual } from "node:util";
 export { VersionConflictError, MissingVersionError } from "./versions.ts";
 import { Versions, type RollbackOptions, type VersionEvent, checkVersion, clientId } from "./versions.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { PDFDocument, PDFName, PDFNumber } from "pdf-lib";
+import { resolveRetentionConfig } from "./retention.ts";
+import type { ExportPdfOptions } from "./pdf-export.ts";
 import { validateImageDataUrl, validateLinkUrl } from "./asset/validate.ts";
 import { extractPages, mergePdfs, pdfPageCount } from "./pdf-pages.ts";
 import type { DocSource, Page, PdfDoc } from "./types.ts";
@@ -19,8 +22,6 @@ import { blankPage, emptyDoc, uid } from "./types.ts";
  * fetches them once for rendering and the export reads them for the copy.
  */
 
-const DOC_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SNAPSHOT_TTL_MS = 15 * 60 * 1000;
 export const MAX_PDF_BYTES = 40 * 1024 * 1024;
 export const DEFAULT_DOC_STORE_MAX_BYTES = 512 * 1024 * 1024;
 export const DEFAULT_SNAPSHOT_STORE_MAX_BYTES = 256 * 1024 * 1024;
@@ -47,7 +48,8 @@ type Entry<T> = { value: T; expires: number; bytes: number };
 const docs = new Map<string, Entry<PdfDoc> & { versions: Versions<PdfDoc> }>();
 const sources = new Map<string, Entry<Uint8Array>>();
 type Snapshot = { doc: PdfDoc; source: Uint8Array | null } | { doc: { title: string }; pdfBytes: Uint8Array };
-const snapshots = new Map<string, Entry<Snapshot>>();
+// Export options live inside the snapshot record so they expire and are evicted together with it.
+const snapshots = new Map<string, Entry<Snapshot> & { options?: ExportPdfOptions }>();
 
 function readPositiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -288,6 +290,8 @@ export function validatePdfDoc(doc: unknown): asserts doc is PdfDoc {
         }
         if (
           (comp.replaces !== undefined && typeof comp.replaces !== "string") ||
+          !validGroupId(comp.groupId) ||
+          (comp.coverFor && comp.groupId !== undefined) ||
           (comp.coverFor !== undefined && typeof comp.coverFor !== "string") ||
           (comp.redact !== undefined && typeof comp.redact !== "boolean")
         )
@@ -360,7 +364,7 @@ function normalize(doc: PdfDoc, id: string, source: DocSource, hasSource: boolea
 }
 
 function put(doc: PdfDoc, nextSource?: Uint8Array | null): PdfDoc {
-  const expires = Date.now() + DOC_TTL_MS;
+  const expires = Date.now() + resolveRetentionConfig().documentRetentionMs;
   pruneExpired();
 
   const src = nextSource === null ? undefined : (nextSource ?? sources.get(doc.id!)?.value);
@@ -565,19 +569,25 @@ export const docStore = {
   },
 
   /** Immutable copy for a one-off download link. */
-  snapshot(doc: PdfDoc): string {
+  snapshot(doc: PdfDoc, extra?: { options?: ExportPdfOptions; optionsBytes?: number }): string {
     validatePdfDoc(doc);
     pruneExpired();
     const source = this.getSource(doc.id) ?? null;
     const cloned = structuredClone(doc);
-    return this.storeSnapshot({ doc: cloned, source });
+    return this.storeSnapshot({ doc: cloned, source }, extra);
   },
 
-  storeSnapshot(value: Snapshot): string {
-    const bytes = "pdfBytes" in value ? value.pdfBytes.byteLength : estimateDocBytes(value.doc, value.source);
+  storeSnapshot(value: Snapshot, extra?: { options?: ExportPdfOptions; optionsBytes?: number }): string {
+    const bytes =
+      ("pdfBytes" in value ? value.pdfBytes.byteLength : estimateDocBytes(value.doc, value.source)) + (extra?.optionsBytes ?? 0);
     pruneExpired();
     const id = randomUUID();
-    snapshots.set(id, { value, expires: Date.now() + SNAPSHOT_TTL_MS, bytes });
+    snapshots.set(id, {
+      value,
+      expires: Date.now() + resolveRetentionConfig().downloadRetentionMs,
+      bytes,
+      ...(extra?.options ? { options: extra.options } : {}),
+    });
 
     const maxCount = maxSnapshotCount();
     const maxBytes = maxSnapshotStoreBytes();
@@ -601,6 +611,15 @@ export const docStore = {
     pruneExpired();
     return snapshots.get(id)?.value;
   },
+
+  /** Export options saved with a download snapshot (they share its lifetime). */
+  readSnapshotOptions(id: string): ExportPdfOptions | undefined {
+    pruneExpired();
+    return snapshots.get(id)?.options;
+  },
+
+  /** Remove everything that has expired. Safe to call at any time; never extends a lifetime. */
+  sweep: () => pruneExpired(),
 };
 
 export function titleFromFileName(fileName: string): string {

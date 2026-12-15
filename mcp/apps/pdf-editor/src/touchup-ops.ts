@@ -376,6 +376,7 @@ export async function applyTouchupOps(
           if (op.op === "duplicate_component") {
             const c = structuredClone(found.component);
             id = c.id = uid(c.type);
+            delete c.groupId;
             delete c.replaces;
             delete c.coverFor;
             c.x += op.dx ?? 0;

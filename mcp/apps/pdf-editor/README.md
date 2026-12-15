@@ -17,6 +17,7 @@ An interactive PDF editor built as an MCP App and standalone web application. Us
 - **Clean or editable export**: Exports with embedded font subsets and editable-source attachment by default, or `clean: true` to omit the source attachment.
 
 ### Touch-Up Mode
+- **Edit a paragraph together**: When Touch-Up suggests a paragraph, you can select the suggestion to make its lines move together while keeping each line individually editable.
 - **Inline text rewrite**: Click any original text line to cover it with a page-colored patch and edit an aligned overlay text layer (supports bundled Regular/Bold fonts as well as standard Helvetica).
 - **Annotations & markup**: Text boxes, images, rectangles (with optional rounded corners), highlights (multiply blend), whiteouts, true redactions (rasterizing underlying page content via `pdftoppm` or client snapshots), stamps, arrows, freehand pen strokes, QR/barcodes, and clickable links.
 - **Signatures**: Draw a signature or type your name in cursive styles (Dancing Script, Caveat, Great Vibes) in black or blue ink, saved for one-click reuse.
@@ -24,6 +25,10 @@ An interactive PDF editor built as an MCP App and standalone web application. Us
 - **AcroForm support**: Inspect interactive PDF form fields (`text`, `checkbox`, `radio`, `dropdown`, `list`) and fill or flatten them via the UI or `apply_pdf_edits`.
 - **OCR (`ocr_pdf`)**: Detect scanned pages and run OCR (PP-OCR ONNX models in isolated worker processes, with Tesseract as fallback) to embed an invisible searchable text layer while keeping page visuals untouched (with auto-orientation support).
 - **Split, merge & compress**: Split by page cut or ranges (`"1-3"`, `"4-"`), merge multiple PDFs while preserving staged edits, and compress images inside PDFs (`light`, `medium`, `strong`).
+
+### Group items in either mode
+
+Shift-click or drag to select multiple items on the same page. Right-click and choose **Group** to move them together, or **Ungroup** to move them separately again. Double-click to edit one line or item inside a group.
 
 ## Prerequisites
 
@@ -93,10 +98,11 @@ Configure behavior via environment variables (see `.env.example`):
 | `ALLOWED_HOSTS` | unset | Comma-separated allowlist of `Host[:port]` values accepted when deriving `PUBLIC_URL` from request headers |
 | `ALLOWED_ORIGINS` | unset | Comma-separated allowlist of additional CORS origins permitted for `/api` and `/mcp` (the server origin and `"null"` for sandboxed MCP iframes are always allowed) |
 | `RATE_LIMIT_MAX` | `60` (`/api` heavy) / `240` (`/mcp`) | Overrides the per-IP requests-per-minute limit on rate-limited endpoints |
+| `DOCUMENT_RETENTION` | `7d` | How long documents are kept after the last edit. Use a whole number followed by `m` (minutes), `h` (hours), or `d` (days), from `1m` to `365d`. Opening a document does not reset this time. Invalid values stop the server at startup. Download links expire after 15 minutes or sooner if retention is shorter |
 | `DOC_STORE_MAX_BYTES` | `536870912` (512 MiB) | Max total memory for stored touch-up documents before oldest-first eviction |
 | `ASSET_STORE_MAX_BYTES` | `536870912` (512 MiB) | Max total memory for stored design-mode assets before oldest-first eviction |
 | `SNAPSHOT_STORE_MAX_BYTES` | `268435456` (256 MiB) | Max total memory for temporary download snapshots |
-| `MAX_SNAPSHOT_COUNT` | `200` | Max number of cached download snapshots (15-minute TTL) |
+| `MAX_SNAPSHOT_COUNT` | `200` | Max number of cached download snapshots |
 
 ## OCR
 
@@ -164,7 +170,7 @@ To bundle custom or corporate brand fonts in your own deployment, add the `.ttf`
 - Guide text lives in `src/model-guides.ts`; run `pnpm sync:guides` after editing it to refresh `skills/pdf-editor/`.
 
 ### Key HTTP Routes
-- `GET /health` — Health check (`ok`)
+- `GET /health` — Health check (`status: "ok"` plus the current retention settings)
 - `GET /`, `GET /editor` — Standalone editor UI (`?asset=<id>` or `?doc=<id>`)
 - `POST /mcp`, `GET /mcp`, `DELETE /mcp` — MCP Streamable HTTP transport
 - `/api/assets/*` — Design-mode REST API (`POST /api/assets`, `GET /api/assets/:id`, `GET /api/assets/:id/version`, `GET /api/assets/:id/events` (SSE), `GET /api/assets/:id/background.pdf`, `PUT /api/assets/:id`, `POST /api/assets/:id/pages`, `GET /api/assets/:id/export.pdf`)
@@ -174,7 +180,7 @@ To bundle custom or corporate brand fonts in your own deployment, add the `.ttf`
 
 ## Limits
 
-- **In-memory storage**: Documents and assets expire after 7 days (15 minutes for download snapshots) and are bounded by the configured `*_MAX_BYTES` / `MAX_SNAPSHOT_COUNT` caps; restarting the server clears state.
+- **In-memory storage**: Documents and assets expire after the configured retention period without edits (7 days by default). Download snapshots expire after 15 minutes or sooner if retention is shorter. Storage is bounded by the configured `*_MAX_BYTES` / `MAX_SNAPSHOT_COUNT` caps; restarting the server clears state.
 - **File size caps**: 40 MB max per input/exported PDF; in `apply_asset_edits`, up to 10 MB per image, 20 images per call, and 40 MB total per call.
 - **OCR limits**: Up to 25 pages per call (`MAX_OCR_PAGES`), up to 200 pages inspected by `detectScannedPages` (`MAX_SCAN_INSPECT_PAGES`), no handwriting, non-Latin scripts are omitted, and complex multi-column newspaper layouts may be weaker.
 - **Design mode**:

@@ -122,6 +122,8 @@ function mergePlainObjects(
   conflicts: string[],
   maxDepth = 4,
 ): Record<string, unknown> {
+  // Include optional groupId even when only one side added it, and omit
+  // deleted keys on ungroup. Membership is independent of text and position.
   const keys = new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]);
   const out: Record<string, unknown> = {};
   for (const key of keys) {
@@ -574,6 +576,8 @@ function mergeComponentThreeWay(
     3,
   );
   merged.id = baseComp.id;
+  // A concurrently paired cover must never join the movable selection.
+  if (merged.coverFor) delete merged.groupId;
   return merged as unknown as Component;
 }
 

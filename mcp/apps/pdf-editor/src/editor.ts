@@ -1,3 +1,6 @@
+import { bounds, freshGroups, removeSelection, setGroup, translation, visibleSelection } from "./grouping.ts";
+import { paragraphAt } from "./paragraph-detect.ts";
+import { pageAppearance } from "./paragraph-appearance.ts";
 import {
   BARCODE_DEFAULT_SIZES,
   BARCODE_DEFAULT_VALUES,
@@ -16,8 +19,21 @@ import {
   rgbToHex,
   type ColorControl,
 } from "./color-picker.ts";
-import { closeContextMenu, isTextInputTarget, modKeyLabel, showContextMenu, type ContextMenuItem } from "./context-menu.ts";
-import { openBarcodeModal, openCropModal, openHeaderFooterModal, openLinkModal, openMetadataModal } from "./doc-dialogs.ts";
+import {
+  groupingActions,
+  closeContextMenu,
+  isTextInputTarget,
+  modKeyLabel,
+  showContextMenu,
+  type ContextMenuItem,
+} from "./context-menu.ts";
+import {
+  openBarcodeModal,
+  openCropModal,
+  openHeaderFooterModal,
+  openLinkModal,
+  openMetadataModal,
+} from "./doc-dialogs.ts";
 import { bitmapScaleFor, PdfSource, toPngDataUrl } from "./pdf-render.ts";
 import type { PageBitmap, TextItem } from "./pdf-render.ts";
 import type { ModelContextSelection } from "./model-context.ts";
@@ -310,6 +326,7 @@ export class PdfEditor {
         currentPt: Point;
         additive: boolean;
         baseIds: Set<string>;
+        baseLines: Set<TextItem>;
         clickTextItem?: TextItem;
         moved: boolean;
       }
@@ -353,6 +370,7 @@ export class PdfEditor {
     this.doc = structuredClone(doc);
     this.committed = structuredClone(doc);
     this.pageIndex = 0;
+    this.originals.clear();
     this.selectedId = null;
     this.selectedIds.clear();
     this.selectedPages.clear();
@@ -482,10 +500,81 @@ export class PdfEditor {
     return this.doc.pages[this.pageIndex] ?? this.doc.pages[0]!;
   }
 
+  // Original lines are transient selections until Group is explicitly chosen.
+  private originals = new Set<TextItem>();
+
+  private lines() {
+    return this.textItems.get(this.pageKey()) ?? [];
+  }
+
+  private replacement(line: TextItem) {
+    const components = this.current().components;
+    const cover = components.find(
+      (c) =>
+        c.coverFor &&
+        Math.abs(c.x - Math.max(0, line.x - 1.5)) < 3 &&
+        Math.abs(c.y - Math.max(0, line.y - 1.5)) < 3 &&
+        components.some((t) => t.id === c.coverFor && t.replaces === line.text),
+    );
+    return cover && components.find((c) => c.id === cover.coverFor);
+  }
+
+  private suggestion(line?: TextItem) {
+    const selected = this.selected();
+    if (!line && selected?.replaces && !selected.groupId && this.selectedIds.size === 1 && !this.originals.size) {
+      line = this.lines().find((l) => l.text === selected.replaces && this.replacement(l) === selected);
+    }
+    if (!line && this.originals.size === 1 && !this.selectedIds.size) line = [...this.originals][0];
+    if (!line) return [];
+    const page = this.current();
+    const bitmap = this.source?.cached(page.sourceIndex, page.rotation);
+    const appearance = bitmap && pageAppearance(bitmap.canvas, page.width);
+    const lines = paragraphAt(this.lines(), line, appearance?.divided);
+    return lines.some((l) => this.replacement(l)?.groupId) ? [] : lines;
+  }
+
+  private groupSelection(ungroup: boolean, paragraph?: TextItem[]) {
+    const lines = paragraph ?? [...this.originals];
+    const items = paragraph ? [] : this.selectedComponents();
+    if (lines.some((l) => !this.lines().includes(l) || this.replacement(l)?.groupId)) return;
+    if ((ungroup && lines.length) || (!ungroup && items.length + lines.length < 2)) return;
+    const page = this.current();
+    const bitmap = this.source?.cached(page.sourceIndex, page.rotation);
+    const appearance = bitmap && pageAppearance(bitmap.canvas, page.width);
+    for (const line of lines) {
+      const existing = this.replacement(line);
+      if (existing) items.push(existing);
+      else {
+        const text = this.addReplacement(line);
+        text.opacity = 1;
+        text.fontWeight = line.bold ? 700 : 400;
+        const ink = appearance?.color(line);
+        if (ink) text.color = "#" + ink.map((c) => c.toString(16).padStart(2, "0")).join("");
+        items.push(text);
+      }
+    }
+    if (!setGroup(items, ungroup ? undefined : crypto.randomUUID())) return;
+    this.originals.clear();
+    this.selectedIds = new Set(items.map((i) => i.id));
+    this.selectedId = items[0].id;
+    this.tool = "select";
+    this.commit(ungroup ? "Ungrouped" : "Grouped");
+  }
+
+  private toggleMember(item: Component) {
+    const remove = this.selectedIds.has(item.id);
+    for (const member of visibleSelection(this.current().components, new Set([item.id]))) {
+      if (remove) this.selectedIds.delete(member.id);
+      else this.selectedIds.add(member.id);
+    }
+    this.selectedId = remove ? ([...this.selectedIds].pop() ?? null) : item.id;
+  }
+
   private selectSingle(id: string | null) {
+    this.originals.clear();
     this.selectedIds.clear();
     if (id) {
-      this.selectedIds.add(id);
+      for (const c of visibleSelection(this.current().components, new Set([id]))) this.selectedIds.add(c.id);
       this.selectedId = id;
     } else {
       this.selectedId = null;
@@ -613,8 +702,7 @@ export class PdfEditor {
     this.clearHoverState();
     if (tool !== "stamp") this.closeStampPicker();
     if (tool !== "select") {
-      this.selectedIds.clear();
-      this.selectedId = null;
+      this.selectSingle(null);
     }
     this.tool = tool;
     const hints: Record<Tool, string> = {
@@ -705,7 +793,7 @@ export class PdfEditor {
    * third of the viewport as current (thumbs, status, props).
    */
   private syncPageFromView() {
-    if (this.selectedId || this.drag?.kind === "move" || this.drag?.kind === "resize") return;
+    if (this.originals.size || this.selectedId || this.drag?.kind === "move" || this.drag?.kind === "resize") return;
     const viewport = this.el("viewport");
     const vrect = viewport.getBoundingClientRect();
     if (vrect.height < 1) return;
@@ -801,6 +889,7 @@ export class PdfEditor {
   private focusPage(index: number) {
     if (index === this.pageIndex || index < 0 || index >= this.doc.pages.length) return;
     this.pageIndex = index;
+    this.selectSingle(null);
     this.renderThumbs();
     this.renderStatus();
     this.renderLayers();
@@ -812,16 +901,34 @@ export class PdfEditor {
    *  page) get a grab area of at least ~20 screen px so they stay draggable. */
   private hit(x: number, y: number, page = this.current()): Component | undefined {
     const minSize = 20 / this.zoom;
-    return [...page.components].reverse().find((c) => {
-      const padX = Math.max(0, (minSize - c.width) / 2);
-      const padY = Math.max(0, (minSize - c.height) / 2);
-      return x >= c.x - padX && y >= c.y - padY && x <= c.x + c.width + padX && y <= c.y + c.height + padY;
-    });
+    const visible = [...page.components].reverse().filter((c) => !c.coverFor);
+    return (
+      visible.find((c) => x >= c.x && x <= c.x + c.width && y >= c.y && y <= c.y + c.height) ??
+      visible.find((c) => {
+        const padX = Math.max(0, (minSize - c.width) / 2);
+        const padY = Math.max(0, (minSize - c.height) / 2);
+        return x >= c.x - padX && y >= c.y - padY && x <= c.x + c.width + padX && y <= c.y + c.height + padY;
+      })
+    );
   }
 
   private hitText(x: number, y: number, page = this.current()): TextItem | undefined {
     const items = this.textItems.get(this.pageKey(page)) ?? [];
-    return items.find((t) => x >= t.x - 2 && y >= t.y - 2 && x <= t.x + t.width + 2 && y <= t.y + t.height + 2);
+    return items.find(
+      (t) =>
+        !page.components.some(
+          (c) =>
+            c.coverFor &&
+            t.x + 2 >= c.x &&
+            t.x + 2 <= c.x + c.width &&
+            t.y + t.height / 2 >= c.y &&
+            t.y + t.height / 2 <= c.y + c.height,
+        ) &&
+        x >= t.x - 2 &&
+        y >= t.y - 2 &&
+        x <= t.x + t.width + 2 &&
+        y <= t.y + t.height + 2,
+    );
   }
 
   private onPointerDown(event: PointerEvent) {
@@ -961,13 +1068,7 @@ export class PdfEditor {
     const prevKey = [...this.selectedIds].sort().join(",");
     if (hit) {
       if (event.shiftKey) {
-        if (this.selectedIds.has(hit.id)) {
-          this.selectedIds.delete(hit.id);
-          this.selectedId = [...this.selectedIds].pop() ?? null;
-        } else {
-          this.selectedIds.add(hit.id);
-          this.selectedId = hit.id;
-        }
+        this.toggleMember(hit);
         if (this.selectedIds.has(hit.id)) {
           const origins = new Map<string, Component>();
           for (const c of this.selectedComponents()) origins.set(c.id, structuredClone(c));
@@ -1008,7 +1109,8 @@ export class PdfEditor {
         currentPt: { x: point.x, y: point.y },
         additive: event.shiftKey,
         baseIds: new Set(this.selectedIds),
-        clickTextItem: !event.shiftKey ? this.hitText(point.x, point.y) : undefined,
+        baseLines: new Set(this.originals),
+        clickTextItem: this.hitText(point.x, point.y),
         moved: false,
       };
     } else {
@@ -1172,8 +1274,19 @@ export class PdfEditor {
             nextIds.add(c.id);
           }
         }
-        this.selectedIds = nextIds;
-        this.selectedId = [...nextIds].pop() ?? null;
+        this.originals = new Set(this.drag.additive ? this.drag.baseLines : []);
+        for (const line of this.lines()) {
+          if (
+            line.x < rx + rw &&
+            line.x + line.width > rx &&
+            line.y < ry + rh &&
+            line.y + line.height > ry &&
+            !this.replacement(line)
+          )
+            this.originals.add(line);
+        }
+        this.selectedIds = new Set(visibleSelection(page.components, nextIds).map((i) => i.id));
+        this.selectedId = [...this.selectedIds].pop() ?? null;
       }
       this.renderOverlay();
       return;
@@ -1193,10 +1306,17 @@ export class PdfEditor {
     const dy = ((event.clientY - this.drag.startY) / rect.height) * page.height;
 
     if (this.drag.kind === "move") {
+      const primary = this.drag.origins.get(this.drag.primaryId)!;
+      const delta = translation(
+        [...this.drag.origins.values()],
+        page,
+        snap(primary.x + dx, useGrid) - primary.x,
+        snap(primary.y + dy, useGrid) - primary.y,
+      );
       for (const [id, origin] of this.drag.origins) {
         const index = page.components.findIndex((c) => c.id === id);
         if (index < 0) continue;
-        const next = { ...origin, x: snap(origin.x + dx, useGrid), y: snap(origin.y + dy, useGrid) };
+        const next = { ...origin, x: origin.x + delta.dx, y: origin.y + delta.dy };
         const updated = clampComponent(next, page);
         page.components[index] = updated;
         const node = this.root.querySelector<HTMLElement>(`.el[data-id="${updated.id}"]`);
@@ -1240,13 +1360,12 @@ export class PdfEditor {
       return;
     }
     if (drag.kind === "marquee") {
-      if (!drag.moved && !drag.additive && drag.clickTextItem) {
-        this.root.querySelectorAll(".marquee-box").forEach((node) => node.remove());
-        this.clearHoverState();
-        this.editExistingText(drag.clickTextItem);
-        return;
-      }
       if (!drag.moved && !drag.additive) this.selectSingle(null);
+      if (!drag.moved && drag.clickTextItem) {
+        this.clearHoverState();
+        if (this.originals.has(drag.clickTextItem)) this.originals.delete(drag.clickTextItem);
+        else this.originals.add(drag.clickTextItem);
+      }
       this.renderOverlay();
       this.renderLayers();
       this.renderProps();
@@ -1265,6 +1384,7 @@ export class PdfEditor {
         return;
       }
       if (drag.moved) this.commit(drag.origins.size > 1 ? "Moved items" : "Moved");
+      else this.renderOverlay();
       return;
     }
     if (drag.moved) this.commit("Resized");
@@ -1275,7 +1395,10 @@ export class PdfEditor {
     const point = this.clientToPage(event);
     this.focusPage(point.pageIndex);
     const hit = this.hit(point.x, point.y);
-    if (hit?.type === "text") {
+    if (!hit && this.tool === "select") {
+      const line = this.hitText(point.x, point.y);
+      if (line) this.editExistingText(line);
+    } else if (hit?.type === "text") {
       this.selectSingle(hit.id);
       this.startTextEdit();
     } else if (hit?.type === "barcode") {
@@ -1514,7 +1637,7 @@ export class PdfEditor {
    * top. The PDF's own text stays in the file underneath (searchable), which
    * is how every web PDF editor does this.
    */
-  private editExistingText(item: TextItem) {
+  private addReplacement(item: TextItem) {
     const page = this.current();
     const pad = 1.5;
     const d = this.toolDefaults.edittext;
@@ -1540,7 +1663,15 @@ export class PdfEditor {
       background: page.background || "#ffffff",
       coverFor: text.id,
     };
-    page.components.push(clampComponent(cover, page), clampComponent(text, page));
+    // Keep every mask below every replacement, including earlier edits.
+    page.components.unshift(clampComponent(cover, page));
+    const placed = clampComponent(text, page);
+    page.components.push(placed);
+    return placed;
+  }
+
+  private editExistingText(item: TextItem) {
+    const text = this.addReplacement(item);
     this.selectSingle(text.id);
     this.commit("Editing original text");
     window.setTimeout(() => this.startTextEdit(), 0);
@@ -1624,7 +1755,7 @@ export class PdfEditor {
   private removeSelected() {
     if (!this.selectedIds.size) return;
     const count = this.selectedIds.size;
-    this.current().components = this.current().components.filter((component) => !this.selectedIds.has(component.id));
+    this.current().components = removeSelection(this.current().components, this.selectedIds);
     this.selectSingle(null);
     this.commit(count > 1 ? `Deleted ${count} items` : "Deleted");
   }
@@ -1727,7 +1858,7 @@ export class PdfEditor {
   private copySelected() {
     const selected = this.selected();
     if (!selected) return;
-    const { replaces: _replaces, coverFor: _coverFor, ...rest } = structuredClone(selected);
+    const { replaces: _replaces, coverFor: _coverFor, groupId: _group, ...rest } = structuredClone(selected);
     this.clipboard = rest;
     this.status = "Copied";
     this.renderStatus();
@@ -1771,6 +1902,18 @@ export class PdfEditor {
     const mod = modKeyLabel();
     const hit = this.hit(point.x, point.y);
 
+    const raw = !hit && this.hitText(point.x, point.y);
+    if (
+      this.originals.size &&
+      (hit ? this.selectedIds.has(hit.id) : raw && this.originals.has(raw)) &&
+      this.originals.size + this.selectedIds.size > 1
+    ) {
+      showContextMenu(event.clientX, event.clientY, [
+        { kind: "label", text: `${this.originals.size + this.selectedIds.size} selected` },
+        { kind: "item", label: "Group", shortcut: `${mod}G`, action: () => this.groupSelection(false) },
+      ]);
+      return;
+    }
     if (hit) {
       if (!this.selectedIds.has(hit.id)) {
         this.selectSingle(hit.id);
@@ -1783,6 +1926,9 @@ export class PdfEditor {
       if (this.selectedIds.size > 1) {
         const items: ContextMenuItem[] = [
           { kind: "label", text: `${this.selectedIds.size} selected` },
+          ...groupingActions(this.selectedComponents(), (u) => this.groupSelection(u)),
+          { kind: "item", label: "Duplicate", shortcut: `${mod}D`, action: () => this.duplicate() },
+          { kind: "separator" },
           { kind: "item", id: "align-left", label: "Align left", action: () => this.alignSelected("left") },
           { kind: "item", id: "center-h", label: "Align center", action: () => this.alignSelected("center-h") },
           { kind: "item", id: "align-right", label: "Align right", action: () => this.alignSelected("right") },
@@ -1811,6 +1957,14 @@ export class PdfEditor {
       const kind = hit.role ?? hit.type;
       const kindLabel = hit.type === "barcode" ? "QR / Barcode" : kind.charAt(0).toUpperCase() + kind.slice(1);
       const items: ContextMenuItem[] = [{ kind: "label", text: kindLabel }];
+      const paragraph = this.suggestion();
+      if (paragraph.length)
+        items.push({
+          kind: "item",
+          label: "Select whole paragraph",
+          action: () => this.groupSelection(false, paragraph),
+        });
+      if (hit.groupId) items.push(...groupingActions([hit], (u) => this.groupSelection(u)));
       if (hit.type === "text") {
         items.push({ kind: "item", id: "edit-text", label: "Edit text", primary: true, shortcut: "Enter", action: () => this.startTextEdit() });
       } else if (hit.type === "barcode") {
@@ -1869,7 +2023,7 @@ export class PdfEditor {
 
     await this.ensureTextItems(page);
     const textItem = this.hitText(point.x, point.y);
-    if (this.selectedIds.size) {
+    if (this.selectedIds.size || this.originals.size) {
       this.selectSingle(null);
       this.renderOverlay();
       this.renderLayers();
@@ -1877,9 +2031,28 @@ export class PdfEditor {
     }
 
     if (textItem) {
+      this.selectSingle(null);
+      this.originals.add(textItem);
+      this.renderOverlay();
+      const paragraph = this.suggestion(textItem);
       const items: ContextMenuItem[] = [
         { kind: "label", text: "PDF text" },
-        { kind: "item", id: "edit-pdf-text", label: "Edit this text", primary: true, action: () => this.editExistingText(textItem) },
+        ...(paragraph.length
+          ? [
+              {
+                kind: "item" as const,
+                label: "Select whole paragraph",
+                action: () => this.groupSelection(false, paragraph),
+              },
+            ]
+          : []),
+        {
+          kind: "item",
+          id: "edit-pdf-text",
+          label: "Edit this text",
+          primary: true,
+          action: () => this.editExistingText(textItem),
+        },
         {
           kind: "item",
           id: "highlight-pdf-text",
@@ -1993,6 +2166,7 @@ export class PdfEditor {
       id: ids.get(c.id)!,
       ...(c.coverFor ? { coverFor: ids.get(c.coverFor) } : {}),
     }));
+    freshGroups(copy.components, () => crypto.randomUUID());
     this.doc.pages.splice(this.pageIndex + 1, 0, copy);
     this.pageIndex += 1;
     this.selectSingle(null);
@@ -2148,6 +2322,11 @@ export class PdfEditor {
           return;
       }
     }
+    if (meta && !event.altKey && event.key.toLowerCase() === "g") {
+      event.preventDefault();
+      this.groupSelection(event.shiftKey);
+      return;
+    }
     if (meta && event.key.toLowerCase() === "z") {
       event.preventDefault();
       if (event.shiftKey) this.redo();
@@ -2185,6 +2364,11 @@ export class PdfEditor {
       const nextTool = TOOL_KEYS[event.key.toLowerCase()]!;
       if (nextTool === "stamp") this.toggleStampPicker();
       else this.setTool(nextTool);
+      return;
+    }
+    if (event.key === "Enter" && this.originals.size === 1 && !this.selectedIds.size) {
+      event.preventDefault();
+      this.editExistingText([...this.originals][0]);
       return;
     }
     if (event.key === "Enter" && this.selected()?.type === "text") {
@@ -2246,10 +2430,11 @@ export class PdfEditor {
     if (dx !== 0 || dy !== 0) {
       event.preventDefault();
       const page = this.current();
-      for (let i = 0; i < page.components.length; i++) {
-        const c = page.components[i]!;
-        if (!this.selectedIds.has(c.id)) continue;
-        page.components[i] = clampComponent({ ...c, x: c.x + dx, y: c.y + dy }, page);
+      const delta = translation(items, page, dx, dy);
+      if (!delta.dx && !delta.dy) return;
+      for (const c of items) {
+        c.x += delta.dx;
+        c.y += delta.dy;
       }
       this.commit("Nudged");
     }
@@ -2266,15 +2451,23 @@ export class PdfEditor {
   }
 
   private duplicate() {
-    const selected = this.selected();
-    if (!selected) return;
-    const { replaces: _replaces, coverFor: _coverFor, ...rest } = structuredClone(selected);
-    const copy = clampComponent(
-      { ...rest, id: uid(selected.type), x: selected.x + 12, y: selected.y + 12, name: `${selected.name} copy` },
-      this.current(),
-    );
-    this.current().components.push(copy);
-    this.selectSingle(copy.id);
+    const items = this.selectedComponents();
+    if (!items.length) return;
+    const { dx, dy } = translation(items, this.current(), 12, 12);
+    const copies = structuredClone(items);
+    freshGroups(copies, () => crypto.randomUUID());
+    for (const c of copies) {
+      delete c.replaces;
+      delete c.coverFor;
+      c.id = uid(c.type);
+      c.x += dx;
+      c.y += dy;
+      c.name += " copy";
+    }
+    this.current().components.push(...copies);
+    this.originals.clear();
+    this.selectedIds = new Set(copies.map((c) => c.id));
+    this.selectedId = copies[0].id;
     this.commit("Duplicated");
   }
 
@@ -2311,11 +2504,9 @@ export class PdfEditor {
 
   private clampSelection() {
     this.pageIndex = Math.min(this.pageIndex, this.doc.pages.length - 1);
-    const validIds = new Set(this.current().components.map((c) => c.id));
-    for (const id of [...this.selectedIds]) {
-      if (!validIds.has(id)) this.selectedIds.delete(id);
-    }
-    if (this.selectedId && !validIds.has(this.selectedId)) {
+    this.originals.clear();
+    this.selectedIds = new Set(visibleSelection(this.current().components, this.selectedIds).map((i) => i.id));
+    if (this.selectedId && !this.selectedIds.has(this.selectedId)) {
       this.selectedId = [...this.selectedIds].pop() ?? null;
     }
     for (const idx of [...this.selectedPages]) {
@@ -2570,6 +2761,7 @@ export class PdfEditor {
       const text = document.createElement("div");
       text.className = "text";
       text.textContent = component.text ?? "";
+      if (component.replaces && component.replaces === component.text) text.style.whiteSpace = "pre";
       text.style.fontSize = `${component.fontSize ?? 12}px`;
       text.style.fontWeight = String(component.fontWeight ?? 400);
       text.style.fontFamily = touchUpCssFontFamily(component.fontFamily);
@@ -2748,8 +2940,31 @@ export class PdfEditor {
     const overlay = this.overlayNode();
     if (!overlay) return;
     const items = this.selectedComponents();
-    if (items.length > 1) {
-      for (const item of items) {
+    const boxes = [...items, ...this.originals];
+    if (boxes.length === 1 && !this.drag) {
+      const paragraph = this.suggestion();
+      if (paragraph.length) {
+        const anchor = boxes[0];
+        const pill = document.createElement("button");
+        pill.className = "paragraph-action";
+        pill.textContent = `Select whole paragraph (${paragraph.length} lines)`;
+        pill.style.left = `${Math.max(0, Math.min(anchor.x, this.current().width - 226 / this.zoom))}px`;
+        pill.style.top = `${anchor.y > 36 / this.zoom ? anchor.y - 35 / this.zoom : anchor.y + anchor.height + 4}px`;
+        pill.style.transform = `scale(${1 / this.zoom})`;
+        pill.onpointerdown = (e) => e.stopPropagation();
+        pill.onclick = () => this.groupSelection(false, paragraph);
+        overlay.append(pill);
+      }
+    }
+    if (boxes.length > 1 || this.originals.size) {
+      if (items.length > 1 && items[0].groupId && items.every((i) => i.groupId === items[0].groupId)) {
+        const b = bounds(items);
+        const outline = document.createElement("div");
+        outline.className = "sel";
+        outline.style.cssText = `left:${b.x - 2}px;top:${b.y - 2}px;width:${b.width + 4}px;height:${b.height + 4}px`;
+        overlay.append(outline);
+      }
+      for (const item of boxes) {
         const box = document.createElement("div");
         box.className = "sel-multi";
         box.style.left = `${item.x}px`;
@@ -2781,6 +2996,7 @@ export class PdfEditor {
     const layers = this.el("layers");
     layers.replaceChildren();
     for (const component of [...this.current().components].reverse()) {
+      if (component.coverFor) continue;
       const button = document.createElement("button");
       button.type = "button";
       button.className = "layer";
@@ -2789,13 +3005,7 @@ export class PdfEditor {
       button.addEventListener("click", (event) => {
         if (this.editing) this.finishTextEdit();
         if (event.shiftKey) {
-          if (this.selectedIds.has(component.id)) {
-            this.selectedIds.delete(component.id);
-            this.selectedId = [...this.selectedIds].pop() ?? null;
-          } else {
-            this.selectedIds.add(component.id);
-            this.selectedId = component.id;
-          }
+          this.toggleMember(component);
         } else {
           this.selectSingle(component.id);
         }

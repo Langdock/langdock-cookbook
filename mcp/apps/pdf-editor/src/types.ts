@@ -21,6 +21,7 @@ export type Point = {
 };
 
 export type Component = {
+  groupId?: string;
   id: string;
   type: ComponentType;
   name: string;

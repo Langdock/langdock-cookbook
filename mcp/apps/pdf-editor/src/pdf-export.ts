@@ -1028,11 +1028,13 @@ async function drawComponent(
   const pad = component.padding ?? 0;
   const color = parseColor(component.color ?? "#111111") ?? { r: 0.07, g: 0.07, b: 0.07, a: 1 };
   if (component.replaces !== undefined) checkRewriteGlyphs(component.text ?? "", component.fontFamily, component.fontWeight);
-  const lines = wrap(sanitize(component.text ?? "", font), font, size, Math.max(1, width - 2 * pad));
-  const extraY =
-    component.role === "stamp"
-      ? Math.max(0, (height - 2 * pad - lines.length * lineHeight) / 2)
-      : 0;
+  // An untouched source line must not acquire a new break in a substitute font.
+  const content = sanitize(component.text ?? "", font);
+  const lines =
+    component.replaces && component.replaces === component.text
+      ? content.split("\n")
+      : wrap(content, font, size, Math.max(1, width - 2 * pad));
+  const extraY = component.role === "stamp" ? Math.max(0, (height - 2 * pad - lines.length * lineHeight) / 2) : 0;
   // Baseline sits at half-leading + ascent inside each line box; 0.93em is
   // where Helvetica/Arial land in browsers at the editor's line-height.
   lines.forEach((line, index) => {
@@ -1112,7 +1114,7 @@ export function touchupTextOverflows(c: Component) {
     const face = bundledFace(font.fontKey);
     metrics = { widthOfTextAtSize: (s, pt) => face.layout(s).glyphs.reduce((n, g) => n + g.advanceWidth, 0) * pt / face.unitsPerEm };
   }
-  const lines = wrap(text, metrics, size, width);
+  const lines = c.replaces && c.replaces === c.text ? text.split("\n") : wrap(text, metrics, size, width);
   return lines.length * size * (c.lineHeight ?? 1.25) + 2 * pad > c.height + 0.01 ||
     lines.some(line => metrics.widthOfTextAtSize(line, size) > width + 0.01);
 }

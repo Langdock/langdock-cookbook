@@ -1,4 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { describeRetention, resolveRetentionConfig } from "./src/retention.ts";
 import { budgeted, closed, closedShape, toolMeta, touchupSummary, toolFailure } from "./src/model-protocol.ts";
 import { designEditInputSchema, invalidArgs, normalizeDesignInput, normalizeTouchupInput, normalizeUndoInput, touchupEditInputSchema, undoInputSchema } from "./src/edit-contract.ts";
 import { SERVER_INSTRUCTIONS } from "./src/model-guides.ts";
@@ -208,13 +209,13 @@ function errorResult(message: string) {
 
 function unknownDoc(docId: string) {
   return errorResult(
-    `No document with id "${docId}" (never created, or expired after 7 days). Call open_asset_editor or open_pdf_editor to start a new one.`,
+    `No document with id "${docId}" (never created, or expired after ${describeRetention(resolveRetentionConfig().documentRetentionMs)}). Call open_asset_editor or open_pdf_editor to start a new one.`,
   );
 }
 
 function unknownAsset(docId: string) {
   return errorResult(
-    `No design-mode asset with id "${docId}" (never created, or expired after 7 days). Call open_asset_editor first.`,
+    `No design-mode asset with id "${docId}" (never created, or expired after ${describeRetention(resolveRetentionConfig().documentRetentionMs)}). Call open_asset_editor first.`,
   );
 }
 

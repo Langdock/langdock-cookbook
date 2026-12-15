@@ -631,6 +631,7 @@ test("App-only load_asset/load_doc/load_doc_file, PUBLIC_URL connectDomains, and
     const hash = createHash("sha256").update(inline).digest("base64");
     assert.ok(editorRes.headers.get("content-security-policy")?.includes(`'sha256-${hash}'`));
     const editorCsp = editorRes.headers.get("content-security-policy") ?? "";
+    assert.ok(editorCsp.includes("connect-src 'self' blob:;"));
     assert.match(editorCsp, /script-src 'self'/);
     assert.match(editorCsp, /'sha256-/);
     assert.doesNotMatch(editorCsp, /frame-ancestors 'none'/);
@@ -828,5 +829,42 @@ test("both SSE routes share the stream cap and send gone on eviction or expiry",
     else process.env.DOC_STORE_MAX_BYTES = prevCap;
     closeAllSseStreams();
     app.close();
+  }
+});
+
+test("Design group and Touch-Up ungroup merge with unrelated edits in either direction", async () => {
+  const { validatePages } = await import("./asset/validate.ts");
+  const pages = [assetPage([textBlock("a", "A"), textBlock("b", "B")])];
+  const grouped = structuredClone(pages);
+  grouped[0].blocks.forEach((b) => (b.groupId = "pair"));
+  const expect = { pageSizes: pages, fonts: new Set(["Inter-Regular"]) };
+  assert.ok(validatePages(grouped, expect).ok);
+  const changed = structuredClone(pages);
+  changed[0].blocks[0].position.x = 36;
+  for (const [local, remote] of [
+    [grouped, changed],
+    [changed, grouped],
+  ]) {
+    const m = mergeAssetPagesThreeWay(pages, local, remote, { preferLocalOnConflict: true });
+    assert.deepEqual(m.conflicts, []);
+    assert.equal(m.pages[0].blocks[0].position.x, 36);
+    assert.ok(m.pages[0].blocks.every((b) => b.groupId === "pair"));
+  }
+  grouped[0].blocks[0].groupId = "";
+  assert.equal(validatePages(grouped, expect).ok, false);
+  const base = makeTouchupDoc();
+  base.pages[0].components.forEach((c) => (c.groupId = "pair"));
+  const ungrouped = structuredClone(base),
+    edited = structuredClone(base);
+  ungrouped.pages[0].components.forEach((c) => delete c.groupId);
+  edited.pages[0].components[0].text = "Updated";
+  for (const [local, remote] of [
+    [ungrouped, edited],
+    [edited, ungrouped],
+  ]) {
+    const m = mergePdfDocsThreeWay(base, local, remote, { preferLocalOnConflict: true });
+    assert.deepEqual(m.conflicts, []);
+    assert.equal(m.doc.pages[0].components[0].text, "Updated");
+    assert.ok(m.doc.pages[0].components.every((c) => !("groupId" in c)));
   }
 });

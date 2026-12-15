@@ -20,6 +20,7 @@ export type Alignment = "left" | "center" | "right" | "justify";
 export type VerticalAlignment = "top" | "middle" | "bottom";
 
 export interface BlockBase {
+  groupId?: string;
   /** Block id, unique in the document, e.g. "p1-t3" or "p1-img1". */
   name: string;
   position: { x: number; y: number };

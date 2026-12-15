@@ -977,6 +977,7 @@ function applySingleOp(
       const page = pages[dest - 1];
       if (!page) return fail("Target page out of range.");
       const copy = structuredClone(from.block);
+      delete copy.groupId;
       copy.name = op.name ?? uniqueBlockName(copy.name, new Set(allBlockNames(pages)));
       if (!copy.name.trim() || findBlock(pages, copy.name)) return fail("Choose a new, unique block name.");
       copy.position.x += op.dx ?? 0;

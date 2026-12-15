@@ -33,6 +33,7 @@ export type TextItem = {
   /** pt */
   fontSize: number;
   bold: boolean;
+  fontFamily?: string;
 };
 
 export type PageBitmap = { url: string; width: number; height: number; scale: number; canvas: HTMLCanvasElement };
@@ -184,6 +185,7 @@ export class PdfSource {
         width: Math.max(...xs) - x,
         height: Math.max(...ys) - y,
         fontSize: h,
+        fontFamily: style?.fontFamily ?? raw.fontName,
         bold: /bold|black|heavy|semibold|demi/i.test(`${style?.fontFamily ?? ""} ${raw.fontName}`),
       });
     }
@@ -210,7 +212,11 @@ function mergeLines(items: TextItem[]): TextItem[] {
         last.y = top;
         last.height = bottom - top;
         last.fontSize = Math.max(last.fontSize, item.fontSize);
-        last.bold = last.bold || item.bold;
+        // Preserve the dominant style rather than promoting one emphasized word.
+        if (item.width > last.width / 2) {
+          last.bold = item.bold;
+          last.fontFamily = item.fontFamily;
+        }
         continue;
       }
     }
