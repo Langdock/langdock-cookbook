@@ -125,6 +125,7 @@ export type HeaderFooterConfig = {
 };
 
 export type PdfDoc = {
+  supersededBy?: string;
   version: number;
   lastEditedBy: "user" | "agent" | "import" | "ui-action";
   lastEditedClientId?: string;

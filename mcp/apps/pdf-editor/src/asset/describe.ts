@@ -219,6 +219,10 @@ export type DescribedBlock =
   | DescribedSvgBlock;
 
 export interface DescribedPage {
+  blockCount: number;
+  shown: number;
+  total: number;
+  omitted: number;
   page: number;
   width: number;
   height: number;
@@ -599,6 +603,7 @@ function describeBlock(block: Block): { line: string; structured: DescribedBlock
 
 /** Complete, compact description of an asset for `get_asset` (never includes base64). */
 export type InspectOptions = {
+  detail?: "outline" | "full";
   mode?: "outline" | "full";
   pages?: number[];
   blockTypes?: string[];
@@ -609,9 +614,10 @@ export type InspectOptions = {
 };
 export function describeAsset(doc: AssetDoc, options: InspectOptions = {}): { text: string; structured: DescribedAsset } {
   const { pages: filter, blockTypes, blockNames, query } = options;
-  const filtered = filter?.length || blockTypes?.length || blockNames?.length || query;
+  const selected = doc.pages.filter((_, i) => !filter?.length || filter.includes(i + 1));
+  const dense = selected.length > 5 || selected.reduce((n, p) => n + p.blocks.length, 0) > 50;
   const count = doc.pages.reduce((n, p) => n + p.blocks.length, 0);
-  const detail = options.mode ?? (!filtered && (doc.pages.length > 5 || count > 60) ? "outline" : "full");
+  const detail = options.detail ?? options.mode ?? (!blockNames?.length && !query && dense ? "outline" : "full");
   const lines = [`docId: ${doc.id} | title: ${doc.title} | version: ${doc.version} | ${detail} (mm, top-left)`];
   const pages: DescribedPage[] = [];
   const diagnostics: Diagnostic[] = [];
@@ -655,7 +661,8 @@ export function describeAsset(doc: AssetDoc, options: InspectOptions = {}): { te
       lines.push(detail === "outline" ? `${name} [${type}] ${outline.text ?? ""}` : line);
     }
     if (options.includeDiagnostics !== false) diagnostics.push(...diagnoseAssetPage(p, page));
-    pages.push({ page, width: round1(p.width), height: round1(p.height), blocks });
+    pages.push({ page, width: round1(p.width), height: round1(p.height), blocks,
+      blockCount: p.blocks.length, total: blocks.length, shown: blocks.length, omitted: 0 });
   }
   return {
     text: lines.join("\n"),
@@ -672,6 +679,7 @@ export function describeAsset(doc: AssetDoc, options: InspectOptions = {}): { te
       assetOrigin: doc.origin,
       pageCount: doc.pages.length,
       blockCount: count,
+      recentBlockNames: doc.recentBlockNames,
       designTokens: { fonts: [...fonts], colors: [...colors], fontSizes: [...sizes] },
       freeSlots,
       availableFonts: options.includeFonts === false ? undefined : getFontRegistry().entries.map((e) => e.key),
@@ -693,6 +701,14 @@ export function describeOpenAsset(doc: AssetDoc, report?: ImportReport, reopened
     lines.push(`Opened "${doc.title}" in design mode.`);
   }
   lines.push(`docId: ${doc.id} | mode: design | version: ${doc.version}`);
+
+  const byName = new Map(doc.pages.flatMap((p, i) => p.blocks.map(b => [b.name, { block: b, page: i + 1 }] as const)));
+  const recent = doc.recentBlockNames ?? [...byName.keys()].slice(-5);
+  for (const name of recent.filter(n => byName.has(n)).slice(0, 10)) {
+    const { block, page } = byName.get(name)!;
+    const preview = block.type === "text" ? " " + JSON.stringify(block.content.slice(0, 60)) : "";
+    lines.push(`${doc.recentBlockNames ? "Recent" : "Block"} on page ${page}: ${name} [${block.type}]${preview}`);
+  }
 
   for (let index = 0; index < doc.pages.length; index++) {
     const page = doc.pages[index]!;
@@ -764,18 +780,16 @@ export function describeTouchupFallback(docId: string, title: string, pageCount:
 }
 
 /** Per-op report for `apply_asset_edits`. */
-export function describeApplyResults(doc: AssetDoc, results: OpResult[], changed: boolean): string {
+export function describeApplyResults(doc: AssetDoc, results: OpResult[], changed: boolean, visibility?: string): string {
   const applied = results.filter((r) => r.ok).length;
   const rejected = results.length - applied;
   const lines: string[] = [`version: ${doc.version} (${applied} applied, ${rejected} rejected)`];
+  lines.push(changed ? visibility ?? `Saved (v${doc.version}).` : "No effective changes were made.");
   for (const r of results) {
     const target = r.block ? ` ${r.block}` : r.page !== undefined ? ` page ${r.page}` : "";
     lines.push(
       r.ok ? `${r.index}. ${r.op}${target}: applied` : `${r.index}. ${r.op}${target}: rejected: ${r.message ?? "invalid op"}`,
     );
   }
-  lines.push(
-    changed ? "The user sees the change live in the open editor." : "No effective changes were made; the open editor is unchanged.",
-  );
   return lines.join("\n");
 }

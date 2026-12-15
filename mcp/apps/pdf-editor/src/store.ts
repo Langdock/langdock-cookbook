@@ -338,6 +338,7 @@ function normalize(doc: PdfDoc, id: string, source: DocSource, hasSource: boolea
   doc = structuredClone(doc);
   // Do not let a client-supplied Design discriminator change the tool route.
   if ("origin" in doc) delete doc.origin;
+  delete doc.supersededBy;
   return {
     ...doc,
     version: 1,
@@ -364,6 +365,7 @@ function put(doc: PdfDoc, nextSource?: Uint8Array | null): PdfDoc {
 
   const src = nextSource === null ? undefined : (nextSource ?? sources.get(doc.id!)?.value);
   const previous = docs.get(doc.id!);
+  if (previous?.value.supersededBy) throw new Error("This document has switched to editable layout view.");
   const versions = previous?.versions ?? new Versions<PdfDoc>();
   const changed = previous && previous.value.version !== doc.version;
   if (changed) versions.push(previous.value, sources.get(doc.id!)?.value);
@@ -417,6 +419,22 @@ export async function pagesFromPdf(bytes: Uint8Array): Promise<Page[]> {
 }
 
 export const docStore = {
+  // Switch is routing state, not an undoable edit. Only the server may set it.
+  switchToDesign(id: string, expectedVersion: number, target: string) {
+    const entry = docs.get(id);
+    if (!entry) throw new UnknownDocumentError(id);
+    checkVersion(entry.value, expectedVersion);
+    if (entry.value.supersededBy) throw new Error("Already switched to editable layout view.");
+    entry.value = { ...entry.value, supersededBy: target };
+    entry.versions.emit(entry.value);
+  },
+  touchViewer(id: string) {
+    docs.get(id)?.versions.touchViewer();
+  },
+  hasActiveViewer(id: string) {
+    const entry = docs.get(id);
+    return !!entry && entry.expires >= Date.now() && entry.versions.hasActiveViewer();
+  },
   subscribe(id: string, fn: (event: VersionEvent) => void) {
     return docs.get(id)?.versions.subscribe(fn) ?? (() => {});
   },

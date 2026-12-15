@@ -19,7 +19,8 @@ import sharp from "sharp";
 import { z } from "zod/v4";
 import { describeApplyResults, describeAsset, describeOpenAsset, describeTouchupFallback } from "./src/asset/describe.ts";
 import { MAX_OP_IMAGE_BYTES, MAX_OP_IMAGES_PER_CALL, MAX_OP_IMAGES_TOTAL_BYTES, type DecodedOpImage } from "./src/asset/ops.ts";
-import { assetStore } from "./src/asset/store.ts";
+import { isDeepStrictEqual } from "node:util";
+import { assetStore, changedBlocks } from "./src/asset/store.ts";
 import type { AssetDoc, OpResult } from "./src/asset/types.ts";
 import { base64DecodedLength } from "./src/asset/validate.ts";
 
@@ -65,10 +66,11 @@ const docSchema = z.object({
  * reaches us (docs: "File Input in MCP Tools").
  */
 const fileSchema = z
-  .object({
+  .strictObject({
     fileName: z.string(),
     mimeType: z.string(),
     base64: z.string(),
+    size: z.number().optional(),
   })
   .meta({ format: "file" });
 
@@ -86,7 +88,7 @@ function chunk(bytes: Uint8Array, offset = 0, length = 4 * 1024 * 1024) {
 const inspection = {
   docId: docIdSchema,
   mode: z.enum(["outline", "full"]).optional(),
-  pages: z.array(z.number().int().positive()).optional().describe("1-based pages"),
+  pages: z.array(z.number().int().positive()).optional(),
   query: z.string().optional(),
 };
 
@@ -318,13 +320,27 @@ export async function readEditorHtml(baseUrl: string, options?: { injectBaseGlob
   return html;
 }
 
+// IDs grant document access. Stateless hosts provide no per-user session;
+// never enumerate other users' open IDs to guess which editor belongs to this chat.
+function viewerStatus(doc: AssetDoc | PdfDoc, viewerDocId?: string) {
+  if (("origin" in doc ? assetStore : docStore).hasActiveViewer(doc.id!))
+    return "The user sees the change live in the open editor.";
+  for (const id of [viewerDocId, "origin" in doc ? doc.sourceDocId : doc.supersededBy]) {
+    if (!id || id === doc.id) continue;
+    const mode = assetStore.hasActiveViewer(id) ? "Design" : docStore.hasActiveViewer(id) ? "Touch-Up" : null;
+    if (mode) return `Note: No editor is currently viewing this document (${doc.id}). The user is viewing ${mode} document ${id}, so they will not see these edits unless you edit ${id} or switch their view.`;
+  }
+  return `Saved (v${doc.version}). No editor window is currently connected.`;
+}
+
 async function batchResult(
   doc: PdfDoc | AssetDoc,
-  baseVersion: number,
+  previous: AssetDoc | PdfDoc,
   results: { ok: boolean; message?: string; index: number }[],
-  input: { atomic?: boolean; dryRun?: boolean; preview?: boolean; previewPage?: number },
+  input: { viewerDocId?: string; atomic?: boolean; dryRun?: boolean; preview?: boolean; previewPage?: number },
   source?: Uint8Array,
 ): Promise<CallToolResult> {
+  const baseVersion = previous.version;
   const failed = results.filter((r) => !r.ok);
   const rejected = !!failed.length && input.atomic !== false;
   const design = "origin" in doc;
@@ -337,8 +353,19 @@ async function batchResult(
   const content: CallToolResult["content"] = [
     { type: "text", text: [summary, ...failed.map((r) => `op[${r.index}]: ${r.message}`), hint].filter(Boolean).join("\n") },
   ];
-  if (design && !rejected && !input.dryRun)
-    content[0] = { type: "text", text: describeApplyResults(doc, results as OpResult[], doc.version !== baseVersion) };
+  const changed = doc.version !== baseVersion;
+  const touchedBlocks = design && "origin" in previous ? changedBlocks(previous, doc) : undefined;
+  const modified = doc.pages.flatMap((p, i) => isDeepStrictEqual(p, previous.pages[i]) ? [] : [i + 1]);
+  // Document-wide operations (e.g. watermarks) may affect every page.
+  const verify = changed ? (modified.length ? modified : doc.pages.map((_, i) => i + 1))
+    .map(page => ({ tool: "snapshot_pdf", docId: doc.id, page })) : undefined;
+  if (!rejected && !input.dryRun) {
+    const status = changed ? viewerStatus(doc, input.viewerDocId) : "No effective changes were made.";
+    const text = design ? describeApplyResults(doc, results as OpResult[], changed, status)
+      : [summary, status, ...failed.map(r => `op[${r.index}]: ${r.message}`), hint].filter(Boolean).join("\n");
+    content[0] = { type: "text", text: verify?.length
+      ? `Verify: snapshot_pdf { docId: "${doc.id}", page: ${verify[0]!.page} } for each modified page.\n${text}` : text };
+  }
   const diagnostics = design
     ? doc.pages.flatMap((p, i) => diagnoseAssetPage(p, i + 1))
     : doc.pages.flatMap((p, i) => diagnoseTouchupPage(p, i + 1));
@@ -349,6 +376,7 @@ async function batchResult(
         origin: "top-left",
         pages: doc.pages.map((p, i) => ({
           page: i + 1,
+          blockCount: p.blocks.length, total: p.blocks.length, shown: p.blocks.length, omitted: 0,
           blocks: p.blocks.map((b) => ({ name: b.name, ...b.position, w: b.width, h: b.height })),
         })),
       }
@@ -369,7 +397,9 @@ async function batchResult(
     structuredContent: {
       docId: doc.id,
       version: doc.version,
-      changed: doc.version !== baseVersion,
+      changed,
+      touchedBlocks,
+      verify,
       dryRun: !!input.dryRun,
       results,
       hint,
@@ -395,7 +425,7 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("Read PDF", "read"),
       description:
-        "Read version, pages, components and source lines (Touch-up, pt) or blocks (Design, mm).",
+        "Read version, lines and components (pt) or Design blocks (mm).",
       inputSchema: closed({
         ...inspection,
         includeText: z.boolean().optional(),
@@ -424,7 +454,7 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("Preview PDF page", "read"),
       description:
-        "Preview with diagnostics. Zoom via region, blockNames (Design) or componentIds (Touch-up).",
+        "Zoomable preview and diagnostics.",
       inputSchema: snapshotSchema,
     },
     budgeted(async (input) => {
@@ -437,7 +467,7 @@ export function createServer(baseUrl = ""): McpServer {
     "undo_pdf",
     {
       ...toolMeta("Undo PDF changes", "write"),
-      description: "Restore steps or targetVersion as a new version. Requires baseVersion.",
+      description: "Undo steps or restore targetVersion. Pass baseVersion.",
       inputSchema: undoInputSchema,
     },
     budgeted(async (raw) => {
@@ -475,6 +505,7 @@ export function createServer(baseUrl = ""): McpServer {
     },
     async ({ docId }) => {
       const doc = docStore.get(docId);
+      docStore.touchViewer(docId);
       return doc ? { content: [], structuredContent: { doc, version: doc.version } } : unknownDoc(docId);
     },
   );
@@ -489,6 +520,7 @@ export function createServer(baseUrl = ""): McpServer {
     async ({ docId, includeBackground, offset, length }) => {
       const doc = assetStore.get(docId);
       if (!doc) return unknownDoc(docId);
+      assetStore.touchViewer(docId);
       const bg = includeBackground === false ? undefined : assetStore.getBackground(docId);
       const { base64: backgroundBase64, ...range } = bg ? chunk(bg, offset, length) : { base64: undefined };
       return {
@@ -529,11 +561,12 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("Open design editor", "create"),
       description:
-        "Design: edit PDF blocks (file or docId). Scans open in Touch-up.",
+        "Design: file or docId. convert:true switches Touch-up on request.",
       inputSchema: closedShape({
         file: fileSchema.optional(),
         docId: docIdSchema.optional(),
         title: z.string().optional(),
+        convert: z.boolean().optional(),
       }),
       _meta: { ui: { resourceUri: EDITOR_URI } },
     },
@@ -546,7 +579,8 @@ export function createServer(baseUrl = ""): McpServer {
         }
 
         if (input.docId) {
-          const asset = assetStore.get(input.docId);
+          const overlayDoc = docStore.get(input.docId);
+          const asset = assetStore.get(overlayDoc?.supersededBy ?? input.docId);
           if (asset) {
             return {
               content: [{ type: "text" as const, text: describeOpenAsset(asset, asset.importReport, true) }],
@@ -558,13 +592,20 @@ export function createServer(baseUrl = ""): McpServer {
               },
             };
           }
-          const overlayDoc = docStore.get(input.docId);
-          if (overlayDoc) {
-            return docResult(overlayDoc, "Reopened in touch-up mode.");
-          }
-          return unknownDoc(input.docId);
+          if (!overlayDoc) return unknownDoc(input.docId);
+          if (overlayDoc.supersededBy) return unknownAsset(overlayDoc.supersededBy);
+          if (!input.convert) return docResult(overlayDoc, "Reopened in touch-up mode.");
+          const current = await docToPdf(overlayDoc, docStore.getSource(input.docId));
+          const { doc, report } = await assetStore.createFromPdf(current, overlayDoc.fileName ?? "document.pdf",
+            input.title ?? overlayDoc.title, { sourceDocId: input.docId, version: overlayDoc.version });
+          if (!doc) return docResult(overlayDoc, report.reason ?? "No editable layout found. Continue in Touch-up.");
+          return {
+            content: [{ type: "text", text: describeOpenAsset(doc, report) }],
+            structuredContent: { docId: doc.id, mode: "design", version: doc.version, sourceDocId: input.docId, report },
+          };
         }
 
+        if (input.convert) return errorResult("To switch views, pass the open docId instead of a file.");
         const file = input.file!;
         const bytes = decodePdfFile(file);
         const imported = await assetStore.createFromPdf(bytes, file.fileName, input.title);
@@ -609,9 +650,10 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("Get design blocks", "read"),
       description:
-        "Read Design version and blocks (mm) before apply_asset_edits.",
+        "Read Design version and blocks (mm).",
       inputSchema: closed({
         ...inspection,
+        detail: inspection.mode,
         blockTypes: z.array(z.string()).optional(),
         blockNames: z.array(z.string()).optional(),
         includeDiagnostics: z.boolean().optional(),
@@ -620,6 +662,8 @@ export function createServer(baseUrl = ""): McpServer {
     },
     budgeted(async (options) => {
       const { docId } = options;
+      if (options.mode && options.detail && options.mode !== options.detail)
+        return errorResult("Choose one detail level: outline or full.");
       const doc = assetStore.get(docId);
       if (!doc) {
         if (docStore.get(docId)) {
@@ -642,7 +686,7 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("Edit design asset", "write"),
       description:
-        "Ordered Design edits (mm). See pdf://guide/design-editing.",
+        "Batch Design edits (mm).",
       inputSchema: designEditInputSchema,
     },
     budgeted(async (raw) => {
@@ -683,7 +727,7 @@ export function createServer(baseUrl = ""): McpServer {
         }
         return batchResult(
           result.doc,
-          current.version,
+          current,
           result.results,
           result.rejected ? { ...input, atomic: true } : input,
           result.background ?? assetStore.getBackground(input.docId),
@@ -699,7 +743,7 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("Export design PDF", "read"),
       description:
-        "Export Design PDF on request (clean: omit editable source).",
+        "Export Design PDF (clean omits source).",
       inputSchema: closed({ docId: docIdSchema, clean: z.boolean().optional() }),
     },
     budgeted(async ({ docId, clean }) => {
@@ -723,7 +767,7 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("Open touch-up editor", "create"),
       description:
-        "Touch-up: annotate, sign, redact or fill forms (file, docId or blank).",
+        "Touch-up: rewrite text, add text, images, QR codes, barcodes, sign, redact, fill forms.",
       inputSchema: closedShape({
         file: fileSchema.optional(),
         docId: docIdSchema.optional(),
@@ -736,13 +780,19 @@ export function createServer(baseUrl = ""): McpServer {
         if (input.docId) {
           const existing = docStore.get(input.docId);
           if (!existing) return unknownDoc(input.docId);
+          if (existing.supersededBy) {
+            const asset = assetStore.get(existing.supersededBy);
+            if (!asset) return unknownAsset(existing.supersededBy);
+            return { content: [{ type: "text", text: describeOpenAsset(asset, asset.importReport, true) }],
+              structuredContent: { docId: asset.id, mode: "design", version: asset.version } };
+          }
           return docResult(existing, "Reopened the editor.");
         }
         if (input.file) {
           const doc = await docStore.createFromPdf(decodePdfFile(input.file), input.file.fileName, "agent", input.title);
           return docResult(
             doc,
-            `Opened ${input.file.fileName} in the editor. The user edits it directly; you do not need to do anything else.`,
+            `Opened ${input.file.fileName} in the editor. Use read_pdf then apply_pdf_edits on this docId for live edits.`,
           );
         }
         return docResult(docStore.createBlank(input.title), "Opened a blank document.");
@@ -864,7 +914,7 @@ export function createServer(baseUrl = ""): McpServer {
     "merge_pdfs",
     {
       ...toolMeta("Merge PDFs", "create"),
-      description: "Merge 2+ PDFs in order (files, then docIds) into one Touch-up document.",
+      description: "Merge PDFs (files then docIds) into Touch-up.",
       inputSchema: closedShape({
         files: z.array(fileSchema).optional(),
         docIds: z.array(docIdSchema).optional(),
@@ -941,11 +991,11 @@ export function createServer(baseUrl = ""): McpServer {
     "compress_pdf",
     {
       ...toolMeta("Compress PDF", "create"),
-      description: "Re-encode images in file or docId; returns a new PDF.",
+      description: "Compress images in a new PDF.",
       inputSchema: closed({
         file: fileSchema.optional(),
         docId: docIdSchema.optional(),
-        level: z.enum(["light", "medium", "strong"]).optional().describe("Default medium"),
+        level: z.enum(["light", "medium", "strong"]).optional(),
       }),
     },
     budgeted(async (input) => {
@@ -1003,7 +1053,7 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("OCR PDF", "create"),
       description:
-        "Make scans searchable (file or docId). New Touch-up docId; check pagesNotProcessed.",
+        "Searchable copy. Check pagesNotProcessed.",
       inputSchema: closed({
         file: fileSchema.optional(),
         docId: docIdSchema.optional(),
@@ -1085,7 +1135,7 @@ export function createServer(baseUrl = ""): McpServer {
     "get_pdf_forms",
     {
       ...toolMeta("Get PDF form fields", "read"),
-      description: "List AcroForm fields and options from file or docId.",
+      description: "List form fields and options.",
       inputSchema: closed({ file: fileSchema.optional(), docId: docIdSchema.optional() }),
     },
     budgeted(async (input) => {
@@ -1140,7 +1190,7 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("Edit touch-up PDF", "write"),
       description:
-        "Ordered Touch-up edits (pt). See pdf://guide/touchup-editing.",
+        "Touch-up (pt): rewrite text, add text, images, QR codes and barcodes.",
       inputSchema: touchupEditInputSchema,
     },
     budgeted(async (raw) => {
@@ -1177,6 +1227,8 @@ export function createServer(baseUrl = ""): McpServer {
           return unknownDoc(input.docId);
         }
 
+        if (existing.supersededBy)
+          return errorResult(`Switched to Design. Use get_asset and apply_asset_edits on ${existing.supersededBy}.`);
         const version = input.baseVersion;
         checkVersion(existing, version, !input.dryRun);
         const source = docStore.getSource(input.docId);
@@ -1191,7 +1243,7 @@ export function createServer(baseUrl = ""): McpServer {
               last.ok = false;
               last.message = String(error);
             }
-            return batchResult(existing, existing.version, results, { ...input, atomic: true }, source);
+            return batchResult(existing, existing, results, { ...input, atomic: true }, source);
           }
         }
         const saved = failed
@@ -1199,7 +1251,7 @@ export function createServer(baseUrl = ""): McpServer {
           : input.dryRun
             ? nextDoc
             : docStore.save(nextDoc, "agent", { expectedVersion: version, requireVersion: true });
-        return batchResult(saved, existing.version, results, input, source);
+        return batchResult(saved, existing, results, input, source);
       } catch (error) {
         return toolFailure(error);
       }
@@ -1269,7 +1321,7 @@ export function createServer(baseUrl = ""): McpServer {
     {
       ...toolMeta("Save document", "write"),
       inputSchema: closedShape({
-        doc: z.looseObject({ title: z.string(), pages: z.array(z.unknown()) }),
+        doc: z.unknown(), // Private editor state is parsed by docSchema below.
         baseVersion: z.number().int().positive().optional(),
         expectedVersion: z.number().int().positive().optional(),
         clientId: z.string().optional(),

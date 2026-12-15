@@ -55,6 +55,9 @@ const walk = (node: unknown, visit: (n: Record<string, any>, path: string) => vo
 // ── Published schema shape ─────────────────────────────────────────────────
 test("tools/list stays compact and portable (no $ref, oneOf, anyOf, allOf or const)", () => {
   const bytes = Buffer.byteLength(JSON.stringify({ tools }));
+  const visible = tools.filter(t => !(t._meta?.ui as { visibility?: string[] } | undefined)?.visibility?.includes("app"));
+  assert.equal(visible.length, 16);
+  console.log(`tools/list: ${bytes} bytes; model-visible: ${Buffer.byteLength(JSON.stringify({ tools: visible }))} bytes`);
   assert.ok(bytes <= 22000, `tools/list is ${bytes} bytes`);
   const text = JSON.stringify(tools);
   for (const keyword of ["$ref", "oneOf", "anyOf", "allOf", "const"]) {
@@ -62,16 +65,10 @@ test("tools/list stays compact and portable (no $ref, oneOf, anyOf, allOf or con
   }
   assert.equal(tools.length, 20);
 });
-test("apply_* schemas are closed at every object level; other tools are closed at the top", () => {
+test("all published objects are closed, including file arguments and nested ops", () => {
   for (const t of tools) {
-    assert.equal(t.inputSchema.additionalProperties, false, `${t.name} top level`);
-  }
-  for (const name of ["apply_asset_edits", "apply_pdf_edits"]) {
-    const schema = tools.find((t) => t.name === name)!.inputSchema;
-    walk(schema, (node, path) => {
-      if (node.type !== "object" || node.format === "file") return;
-      if (node.properties) assert.equal(node.additionalProperties, false, `${name}${path} must be closed`);
-      else assert.equal(typeof node.additionalProperties, "object", `${name}${path} must be a typed open map`);
+    walk(t.inputSchema, (node, path) => {
+      if (node.type === "object") assert.equal(node.additionalProperties, false, `${t.name}${path} must be closed`);
     });
   }
 });

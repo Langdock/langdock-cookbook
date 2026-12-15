@@ -186,6 +186,7 @@ function openVersionSse(
     if (closed || res.writableEnded) return;
     try {
       if (event.gone) res.write("event: gone\n");
+      else if (event.supersededBy) res.write("event: switched\n");
       res.write(`data: ${JSON.stringify(event)}\n\n`);
       if (event.gone) close();
     } catch {
@@ -521,7 +522,8 @@ export function createApp(options?: { requireEditorHtml?: boolean }): express.Ex
       res.status(404).json({ error: "Unknown asset" });
       return;
     }
-    res.json({ version: doc.version, lastEditedBy: doc.lastEditedBy, lastEditedClientId: doc.lastEditedClientId });
+    assetStore.touchViewer(doc.id);
+    res.json({ supersededBy: doc.supersededBy, version: doc.version, lastEditedBy: doc.lastEditedBy, lastEditedClientId: doc.lastEditedClientId });
   });
 
   app.get("/api/assets/:id/events", (req, res) => {
@@ -536,6 +538,7 @@ export function createApp(options?: { requireEditorHtml?: boolean }): express.Ex
       res,
       {
         docId: id,
+        supersededBy: doc.supersededBy,
         version: doc.version,
         source: doc.lastEditedBy,
         clientId: doc.lastEditedClientId,
@@ -722,7 +725,8 @@ export function createApp(options?: { requireEditorHtml?: boolean }): express.Ex
       res.status(404).json({ error: "Unknown document" });
       return;
     }
-    res.json({ version: doc.version, lastEditedBy: doc.lastEditedBy, lastEditedClientId: doc.lastEditedClientId, updatedAt: doc.updatedAt });
+    docStore.touchViewer(doc.id!);
+    res.json({ supersededBy: doc.supersededBy, version: doc.version, lastEditedBy: doc.lastEditedBy, lastEditedClientId: doc.lastEditedClientId, updatedAt: doc.updatedAt });
   });
 
   app.get("/api/docs/:id/events", (req, res) => {
@@ -737,6 +741,7 @@ export function createApp(options?: { requireEditorHtml?: boolean }): express.Ex
       res,
       {
         docId: id,
+        supersededBy: doc.supersededBy,
         version: doc.version,
         source: doc.lastEditedBy,
         clientId: doc.lastEditedClientId,

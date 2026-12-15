@@ -6,9 +6,9 @@
  */
 type Example = { op: string } & Record<string, unknown>;
 
-export const SERVER_INSTRUCTIONS = `PDF editor with two editing modes plus file tools.
+export const SERVER_INSTRUCTIONS = `Always edit the document the user currently has open: use the editor context docId and mode. Never create, re-upload or import a second document unless the user explicitly asks to switch modes or make a copy. Pass the context docId as viewerDocId on edits. To switch Touch-up to Design on request use open_asset_editor {docId, convert:true}, never the file. Wait for pending saves first.
 1. Design mode (open_asset_editor): edit the content and layout of generated PDFs as named blocks (text, tables, barcodes, shapes, images; mm, top-left origin). Inspect with get_asset, change with apply_asset_edits.
-2. Touch-up mode (open_pdf_editor): annotate, sign, highlight, white out or redact, fill forms, watermark, add headers/footers, crop, rotate and reorder pages of any PDF (pt, top-left origin). Inspect with read_pdf, change with apply_pdf_edits. A PDF that cannot be imported into Design mode, such as a scan, opens here; run ocr_pdf first for searchable text.
+2. Touch-up mode (open_pdf_editor): rewrite text (rewrite_text), add text, images, QR codes and barcodes, annotate, sign, highlight, redact, fill forms, watermark, add headers/footers, crop, rotate and reorder pages of any PDF (pt, top-left origin). Inspect with read_pdf, change with apply_pdf_edits. A PDF that cannot be imported into Design mode, such as a scan, opens here; run ocr_pdf first for searchable text.
 3. File tools: split_pdf, merge_pdfs, compress_pdf, ocr_pdf, get_pdf_forms, export_pdf / export_asset. Read the returned resource link to attach a file.
 Rules:
 - Pass attached PDFs in \`file\`; never read them first. Never call save_doc or load_doc (editor only).
@@ -16,7 +16,7 @@ Rules:
 - Every real edit needs baseVersion = the current version. On version_conflict, re-read, reconcile, then retry with currentVersion.
 - Put related edits in one ops array. It is atomic by default: if any op fails, nothing is saved. Rehearse big changes with dryRun: true (preview: true adds a picture).
 - Prefer text-anchored ops (rewrite_text, highlight_text, redact_text, link_text) and relative place (below, above, left_of, right_of) over guessed coordinates.
-- Check the picture with snapshot_pdf and the returned diagnostics (overflow, overlap, out_of_bounds, low_contrast). Roll back with undo_pdf.
+- Verify visual/layout edits yourself with snapshot_pdf {docId, page}. Never ask the user to check if a block appeared or offer export_pdf just to see changes. Check diagnostics (overflow, overlap, out_of_bounds, low_contrast). Roll back with undo_pdf.
 - Misspelled or unknown fields are rejected with a suggestion; correct them and resend.
 Guides on demand: pdf://guide/design-editing, pdf://guide/touchup-editing, pdf://guide/file-operations. Without resource support, call get_pdf_guide.`;
 
@@ -53,6 +53,7 @@ export const OP_EXAMPLES: { design: Example[]; touchup: Example[] } = {
   ],
   touchup: [
     { op: "rewrite_text", page: 1, query: "Invoice 1001", text: "Invoice 1002", fontFamily: "NotoSans" },
+    { op: "add_component", page: 1, type: "barcode", barcodeFormat: "qrcode", barcodeValue: "https://example.com", x: 72, y: 180, width: 72, height: 72 },
     { op: "highlight_text", page: 1, query: "Total due", color: "#fff176" },
     { op: "redact_text", page: 1, query: "123-45-6789", all: true },
     { op: "link_text", page: 1, query: "our website", link: "https://example.com" },
@@ -80,9 +81,9 @@ export const DESIGN_GUIDE_MD = `# Design mode: edit generated PDFs by block
 Use open_asset_editor when the PDF was generated from data or templates and its text, tables and images should stay editable. Units are millimetres, origin top-left; font sizes are points.
 
 ## Workflow
-1. open_asset_editor with the attached file, once. It returns docId and version.
-2. get_asset {docId} lists every block: name, type, x, y, width, height, text, font, colour. Large documents return an outline; filter with pages, blockNames, blockTypes or query. includeFonts lists usable fonts.
-3. apply_asset_edits {docId, baseVersion, ops}. The result returns the new version, per-op results, post-edit geometry and diagnostics. Reuse the new version for the next call.
+1. Keep the open docId. Switch from Touch-up only on explicit request with open_asset_editor {docId, convert:true}. For a new document use open_asset_editor with the attached file, once. It returns docId and version.
+2. get_asset {docId} lists blocks (check shown/total/omitted per page): name, type, x, y, width, height, text, font, colour. Dense pages stay in outline even with pages. Use detail: "full", blockNames or query for detail. includeFonts lists usable fonts.
+3. apply_asset_edits {docId, baseVersion, ops}. The result returns the new version, touchedBlocks, per-op results, geometry, diagnostics and verify hints. Reuse the new version for the next call.
 4. snapshot_pdf {docId, page} to look at the page, then export_asset (or export_pdf) only when the user wants the file.
 
 ${fence("json", J({ docId: "asset-1", baseVersion: 3, ops: [OP_EXAMPLES.design[1], OP_EXAMPLES.design[5]] }))}
@@ -111,10 +112,10 @@ ${fence("jsonl", OP_EXAMPLES.design.map((op) => J(op)).join("\n"))}
 - undo_pdf {docId, baseVersion, steps} restores an earlier version as a new version (up to 20 are kept).`;
 
 export const TOUCHUP_GUIDE_MD = `# Touch-up mode: annotate, sign and correct any PDF
-Use open_pdf_editor for arbitrary PDFs: marking up, signing, whiting out, redacting, form filling, watermarks, headers and footers, and page operations. Units are points, origin top-left of the displayed page (rotation is already applied).
+Stay in Touch-up to rewrite text and add text, images, QR codes (barcode defaults to qrcode), barcodes, shapes and links. Use open_pdf_editor for arbitrary PDFs: marking up, signing, whiting out, redacting, form filling, watermarks, headers and footers, and page operations. Units are points, origin top-left of the displayed page (rotation is already applied).
 
 ## Workflow
-1. open_pdf_editor with the attached file (or no input for a blank page). It returns docId and version.
+1. Use the open docId; only for a new document call open_pdf_editor with the attached file (or no input for a blank page). It returns docId and version.
 2. read_pdf {docId} returns per-page size, existing staged components (id, type, x, y, w, h, text) and the source text lines. Use query to find text, pages to narrow, mode "full" for everything. A scanned page has no text: run ocr_pdf first.
 3. apply_pdf_edits {docId, baseVersion, ops}. Reuse the returned version.
 4. snapshot_pdf {docId, page} to verify; export_pdf when the user wants the file.
@@ -210,11 +211,13 @@ description: Edit, annotate, sign, redact, fill, OCR, split, merge and compress 
 
 # Edit PDFs in the shared editor
 
-1. Choose the mode. Generated documents whose text and tables should stay editable use \`open_asset_editor\` (Design, mm). Everything else (annotating, signing, redacting, forms, watermarks, page operations, scans) uses \`open_pdf_editor\` (Touch-up, pt). Pass attachments as \`file\`; never read the PDF first. See [Design editing](references/design-editing.md) and [Touch-up editing](references/touchup-editing.md).
+Always edit the open document using the editor context docId and mode; pass that id as viewerDocId. Never create, re-upload or import another copy unless explicitly requested. Stay in Touch-up for rewriting text, adding text, images, QR codes and barcodes. Only on an explicit switch request, wait for saves then use open_asset_editor {docId, convert:true}.
+
+1. For a new document choose the mode. Generated documents whose text and tables should stay editable use \`open_asset_editor\` (Design, mm). Everything else (annotating, signing, redacting, forms, watermarks, page operations, scans) uses \`open_pdf_editor\` (Touch-up, pt). Pass attachments as \`file\`; never read the PDF first. See [Design editing](references/design-editing.md) and [Touch-up editing](references/touchup-editing.md).
 2. Inspect before editing with \`get_asset\` (Design) or \`read_pdf\` (Touch-up), or the \`pdf://doc/{docId}/outline\` resource. Use exact block names, component ids and text from the result.
 3. Batch related edits in one \`apply_asset_edits\` / \`apply_pdf_edits\` call with \`baseVersion\` = current version. Batches are atomic. Rehearse larger changes with \`dryRun: true\` (add \`preview: true\` for a picture). On \`version_conflict\`, re-read and retry with the current version.
 4. Prefer text-anchored ops (\`rewrite_text\`, \`highlight_text\`, \`redact_text\`, \`link_text\`) and relative \`place\` over guessed coordinates. Use \`redact_text\` for anything sensitive: \`whiteout\` covers are only visual.
-5. Verify with \`snapshot_pdf\` and the returned diagnostics (overflow, overlap, out_of_bounds, low_contrast). Roll back with \`undo_pdf\`. Fix unknown-field errors using the returned suggestion.
+5. Verify visual edits yourself; never ask the user to check for a block or offer export_pdf just to view changes. Verify with \`snapshot_pdf\` and the returned diagnostics (overflow, overlap, out_of_bounds, low_contrast). Roll back with \`undo_pdf\`. Fix unknown-field errors using the returned suggestion.
 6. Use the file tools for the rest: \`split_pdf\`, \`merge_pdfs\`, \`compress_pdf\`, \`ocr_pdf\`, \`get_pdf_forms\`. See [File operations](references/file-operations.md). Export (\`export_pdf\` / \`export_asset\`) only when the user asks for the file, and read the returned resource link to attach it.
 7. Summarize what changed in plain language. Never claim an edit succeeded without a successful result.
 `;

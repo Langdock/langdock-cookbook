@@ -27,6 +27,7 @@ export interface AssetEditorHost {
   /** Open a URL the way the surface allows (link click standalone, host otherwise). */
   openUrl(url: string): Promise<boolean>;
   /** App-only fallback hydration when the direct server URL is unavailable. */
+  switchToTouchup?(sourceId: string, target: string): Promise<void>;
   loadAsset?(docId: string, includeBackground?: boolean): Promise<{ doc: AssetDoc; background?: Uint8Array<ArrayBuffer> } | null>;
 }
 
@@ -621,7 +622,7 @@ export class AssetEditor {
       this.syncPageControls();
       this.syncZoomControls();
       this.connectSse(docId);
-      this.setStatus(SYNC_COPY.saved);
+      this.setStatus(doc.sourceDocId ? "Switched to editable layout view" : SYNC_COPY.saved);
       this.shareChanges();
     } catch (error) {
       this.fontKeys.clear();
@@ -1206,6 +1207,11 @@ export class AssetEditor {
     this.sseDisconnected = false;
   }
 
+  private followSwitch(docId: string, target: string) {
+    if (this.docId !== docId || this.isEditing() || this.isModalOpen() || this.hasUnsaved()) return;
+    void this.host.switchToTouchup?.(docId, target).catch(() => this.setStatus(SYNC_COPY.couldNotOpen));
+  }
+
   private connectSse(docId: string) {
     this.disconnectSse();
     if (!this.host.serverBase || typeof EventSource === "undefined") {
@@ -1226,10 +1232,11 @@ export class AssetEditor {
           this.setStatus(SYNC_COPY.reconnected);
         }
       };
-      es.onmessage = (event) => {
+      const receive = (event: MessageEvent) => {
         if (this.eventSource !== es || this.docId !== docId) return;
         try {
-          const data = JSON.parse(String(event.data)) as { version?: number; clientId?: string };
+          const data = JSON.parse(String(event.data)) as { version?: number; clientId?: string; supersededBy?: string };
+          if (data.supersededBy) return this.followSwitch(docId, data.supersededBy);
           if (typeof data.version !== "number" || data.version <= this.version) return;
           if (data.clientId && data.clientId === this.clientId) return;
           void this.handleRemoteVersion(docId, data.version);
@@ -1237,6 +1244,8 @@ export class AssetEditor {
           // ignore malformed SSE frames
         }
       };
+      es.onmessage = receive;
+      es.addEventListener("switched", receive);
       es.addEventListener("gone", () => {
         if (this.eventSource !== es) return;
         this.disconnectSse();
@@ -1294,7 +1303,8 @@ export class AssetEditor {
         return;
       }
       if (!response.ok) return;
-      const { version, lastEditedClientId } = (await response.json()) as { version: number; lastEditedClientId?: string };
+      const { version, lastEditedClientId, supersededBy } = (await response.json()) as AssetDoc;
+      if (docId && supersededBy) return this.followSwitch(docId, supersededBy);
       if (version <= this.version) return;
       if (lastEditedClientId && lastEditedClientId === this.clientId && version <= this.version) return;
       if (this.hasUnsaved()) {

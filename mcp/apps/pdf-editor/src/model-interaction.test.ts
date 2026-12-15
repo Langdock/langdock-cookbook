@@ -549,3 +549,149 @@ test("undo rejects invalid ranges in the contract and the version store", async 
     assert.equal((await call("undo_pdf", { docId: doc.id, baseVersion: 2, ...opts }, true)).code, "invalid_args");
   }
 });
+
+async function receipt(name: string, args: Record<string, unknown>) {
+  const res = await client.callTool({ name, arguments: args });
+  const text = (res.content as { text: string }[])[0].text;
+  assert.ok(!res.isError, text);
+  assert.ok(Buffer.byteLength(JSON.stringify(res)) < 48000);
+  return { text, data: res.structuredContent as Record<string, any> };
+}
+
+test("160 dense blocks + QR and caption survive apply, page-only inspection, full and reopen", async () => {
+  const asset = await design();
+  const docId = asset.id;
+  const page = asset.pages[0];
+  const seed = page.blocks.find(b => b.type === "text")!;
+  page.blocks = Array.from({ length: 160 }, (_, i) => ({
+    ...seed, name: `label-${i}`, content: "Dense example ".repeat(8), width: 15, height: 5,
+    position: { x: (i % 10) * 16, y: Math.floor(i / 10) * 6 },
+  }));
+  const saved = assetStore.saveFromUser(docId, 1, [page]);
+  assert.ok(saved.ok, JSON.stringify(!saved.ok && saved.error));
+  const { data, text } = await receipt("apply_asset_edits", { docId, baseVersion: 2, ops: [
+    { op: "set_text", block: "label-73", text: "Revised" },
+    { op: "add_block", page: 1, type: "qrcode", name: "scan-code", x: 25, y: 100, width: 20, height: 20, text: "https://example.org" },
+    { op: "add_block", page: 1, type: "text", name: "scan-caption", x: 25, y: 122, width: 50, height: 8, text: "Scan to learn more" },
+  ] });
+  assert.match(text, /Verify: snapshot_pdf/);
+  assert.deepEqual(data.verify, [{ tool: "snapshot_pdf", docId, page: 1 }]);
+  assert.deepEqual(data.touchedBlocks.map((b: any) => b.name), ["label-73", "scan-code", "scan-caption"]);
+  assert.equal(data.touchedBlocks[2].text, "Scan to learn more");
+  for (const mode of [undefined, "full"]) {
+    const result = await call("get_asset", { docId, pages: [1], detail: mode });
+    assert.equal(result.detail, mode ?? "outline");
+    const [p] = result.pages;
+    assert.equal(result.blockCount, 162);
+    assert.equal(p.blockCount, 162);
+    assert.equal(p.total, 162);
+    assert.equal(p.shown, p.blocks.length);
+    assert.equal(p.shown + p.omitted, p.total);
+    if (mode) assert.ok(p.omitted > 0 && p.omittedTailNames.length > 0);
+    for (const b of data.touchedBlocks) assert.ok(p.blocks.some((block: any) => block.name === b.name), b.name);
+  }
+  const reopened = await receipt("open_asset_editor", { docId });
+  assert.match(reopened.text, /scan-code/);
+  assert.match(reopened.text, /scan-caption.*Scan to learn more/);
+  assert.match(reopened.text, /label-73.*Revised/);
+});
+
+test("budget drops verbose metadata before blocks, preserves tail without priority and reports exact omissions", () => {
+  const blocks = Array.from({ length: 500 }, (_, i) => ({ name: `block-${i}`, text: "a".repeat(250) }));
+  const compact = (n: number) => budgetToolResult({ content: [], structuredContent: {
+    availableFonts: Array(600).fill("font".repeat(30)), freeSlots: Array(600).fill({ x: 100 }),
+    diagnostics: Array(800).fill({ message: "overflow".repeat(10) }), pages: [{ page: 1, blocks: blocks.slice(0, n) }],
+  } }).structuredContent as any;
+  assert.equal(compact(100).pages[0].blocks.length, 100);
+  const [p] = compact(500).pages;
+  assert.equal(p.total, 500);
+  assert.equal(p.shown + p.omitted, 500);
+  assert.equal(p.shown, p.blocks.length);
+  assert.deepEqual(p.blocks.slice(-2).map((b: any) => b.name), ["block-498", "block-499"]);
+});
+
+test("both edit modes report exact viewer, scoped mismatch and disconnection without disclosing unrelated IDs", async t => {
+  const asset = await design();
+  const touch = docStore.createBlank();
+  const block = asset.pages[0].blocks.find(b => b.type === "text")!.name;
+  const designEdit = (v: number, viewerDocId?: string) => receipt("apply_asset_edits", { docId: asset.id, viewerDocId,
+    baseVersion: v, ops: [{ op: "set_text", block, text: `Report ${v}` }] });
+  const touchEdit = (v: number, viewerDocId?: string) => receipt("apply_pdf_edits", { docId: touch.id, viewerDocId,
+    baseVersion: v, ops: [{ op: "add_component", page: 1, type: "text", x: 40, y: 40, text: `Note ${v}` }] });
+  const live = /The user sees the change live/;
+  const off = docStore.subscribe(touch.id!, () => {});
+  assert.match((await touchEdit(1)).text, live);
+  const mismatch = await designEdit(1, touch.id);
+  assert.match(mismatch.text, new RegExp(`viewing Touch-Up document ${touch.id}`));
+  assert.doesNotMatch(mismatch.text, live);
+  assert.ok(!(await designEdit(2)).text.includes(touch.id!));
+  off();
+  assert.match((await touchEdit(2)).text, /Saved \(v3\). No editor window is currently connected/);
+  const clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  assetStore.touchViewer(asset.id);
+  assert.match((await designEdit(3)).text, live);
+  assert.match((await touchEdit(3, asset.id)).text, new RegExp(`viewing Design document ${asset.id}`));
+  t.mock.method(Date, "now", () => clock + 21_000);
+  assert.equal(assetStore.hasActiveViewer(asset.id), false);
+  assert.match((await designEdit(4)).text, /No editor window is currently connected/);
+});
+
+test("Touch-up rewrites, adds a QR and caption 3/3 in place, verifies a rendered snapshot", async () => {
+  const docId = (await docStore.createFromPdf(await sample(), "invoice.pdf", "agent")).id!;
+  const { text, data } = await receipt("apply_pdf_edits", { docId, baseVersion: 1, ops: [
+    { op: "rewrite_text", page: 1, query: "December", text: "January" },
+    { op: "add_component", type: "barcode", page: 1, x: 50, y: 160, width: 80, height: 80, barcodeValue: "https://example.org" },
+    { op: "add_component", type: "text", page: 1, x: 50, y: 250, width: 160, text: "Scan for details" },
+  ] });
+  assert.match(text, /Accepted 3\/3/);
+  assert.match(text, /Verify: snapshot_pdf/);
+  assert.deepEqual(data.verify, [{ tool: "snapshot_pdf", docId, page: 1 }]);
+  assert.equal(docStore.get(docId)!.pages[0].components.find(c => c.type === "barcode")?.barcodeFormat, "qrcode");
+  const image = await call("snapshot_pdf", { docId, page: 1 });
+  const { data: pixels, info } = await sharp(Buffer.from(image.image, "base64")).resize(400, 500).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const ink = (start: number, end: number) => pixels.subarray(start * info.width, end * info.width).filter(p => p < 100).length;
+  assert.ok(ink(160, 240) > 500 && ink(250, 290) > 30, "QR and caption are visible in their respective bands");
+});
+
+test("Touch-up reopen preserves mode; explicit conversion imports current edits, switches via SSE + polling and reuses the link", async () => {
+  const app = createApp().listen(0, "127.0.0.1");
+  await new Promise<void>(resolve => app.once("listening", resolve));
+  const controller = new AbortController();
+  try {
+    const addr = app.address();
+    assert.ok(addr && typeof addr === "object");
+    const docId = (await docStore.createFromPdf(await sample(), "test.pdf", "agent")).id!;
+    const base = `http://127.0.0.1:${addr.port}/api/docs/${docId}`;
+    const stream = await fetch(`${base}/events`, { signal: controller.signal });
+    const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+    await reader.read();
+    assert.equal((await call("open_asset_editor", { docId })).mode, "touchup");
+    await call("apply_pdf_edits", { docId, baseVersion: 1, ops: [
+      { op: "add_component", type: "text", page: 1, x: 50, y: 240, text: "Fresh caption" },
+    ] });
+    const converted = await call("open_asset_editor", { docId, convert: true });
+    assert.equal(converted.mode, "design");
+    assert.equal(assetStore.get(converted.docId)?.sourceDocId, docId);
+    assert.equal(converted.sourceDocId, docId);
+    assert.match(JSON.stringify(assetStore.get(converted.docId)?.pages), /Fresh caption/);
+    let events = "";
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      while (!events.includes(converted.docId)) {
+        const next = await reader.read();
+        assert.ok(!next.done, "stream closed before the switch");
+        events += next.value;
+      }
+    } finally { clearTimeout(timeout); }
+    assert.match(events, /event: switched\ndata: /);
+    assert.equal((await (await fetch(`${base}/version`)).json()).supersededBy, converted.docId);
+    assert.equal((await call("load_doc", { docId })).doc.supersededBy, converted.docId);
+    for (const name of ["open_asset_editor", "open_pdf_editor"]) assert.equal((await call(name, { docId })).docId, converted.docId);
+    assert.equal((await call("open_asset_editor", { docId, convert: true })).docId, converted.docId);
+    assert.throws(() => docStore.save({ ...docStore.get(docId)!, title: "Stale" }), /switched/);
+    const blank = docStore.createBlank();
+    assert.equal((await call("open_asset_editor", { docId: blank.id, convert: true })).docId, blank.id);
+    assert.equal(docStore.get(blank.id)?.supersededBy, undefined);
+  } finally { controller.abort(); app.close(); }
+});

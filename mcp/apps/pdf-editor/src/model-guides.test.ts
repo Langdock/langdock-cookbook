@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createServer } from "../server.ts";
+import { buildModelContext } from "./model-context.ts";
 import { assetStore } from "./asset/store.ts";
 import { docStore } from "./store.ts";
 import { GUIDES, GUIDE_TOPICS, GUIDE_URIS, PROMPTS, SKILL_FILES, SERVER_INSTRUCTIONS, guideText } from "./model-guides.ts";
@@ -91,5 +92,23 @@ test("companion skill is generated from the guides and in sync", async () => {
   assert.equal(run.status, 0, run.stderr + run.stdout);
   for (const [name, content] of Object.entries(SKILL_FILES)) {
     assert.equal(await readFile(`skills/pdf-editor/${name}`, "utf8"), content.endsWith("\n") ? content : content + "\n");
+  }
+});
+
+test("editor guides and context keep edits on the active PDF, including QR codes, and require self-verification", async () => {
+  assert.match(SERVER_INSTRUCTIONS, /^Always edit the document the user currently has open/);
+  assert.match(SERVER_INSTRUCTIONS, /Never ask the user to check.*export_pdf/);
+  assert.match(SKILL_FILES["SKILL.md"], /convert:true/);
+  assert.match(SKILL_FILES["references/touchup-editing.md"], /"barcodeFormat":"qrcode"/);
+  const { tools } = await client.listTools();
+  for (const name of ["open_pdf_editor", "apply_pdf_edits"]) {
+    assert.match(tools.find(t => t.name === name)!.description!, /rewrite text.*add text.*images.*QR codes.*barcodes/);
+  }
+  for (const mode of ["touchup", "design"] as const) {
+    const context = buildModelContext({ mode, docId: "open-id", version: 2, activePage: 1, pageCount: 1,
+      recentEdits: "data:image/jpeg;base64," + "A".repeat(5000) + " " + "🙂".repeat(2000) });
+    assert.match(context.text, mode === "touchup" ? /Touch-up mode.*apply_pdf_edits.*open-id/ : /Design mode.*apply_asset_edits.*open-id/);
+    assert.doesNotMatch(context.text, /base64/);
+    assert.ok(context.byteLength < 4096);
   }
 });

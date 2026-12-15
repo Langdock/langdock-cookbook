@@ -200,7 +200,7 @@ export const TOUCHUP_OP_ITEM_SCHEMA = obj("Only fields for this op", {
     headerLeft: str(), headerCenter: str(), headerRight: str(), footerLeft: str(), footerCenter: str(), footerRight: str(),
     pageNumbers: bool(), startPage: int(), fontSize: num(), color: str(),
   }),
-  values: { type: "object", description: "Field name → text, true/false or null", additionalProperties: {} },
+  values: { type: "object", patternProperties: { "^.+$": { type: ["string", "boolean", "null"] } }, additionalProperties: false },
   flatten: bool(),
   by: enumOf([90, -90, 180, 270]),
   cropBox: obj(undefined, { x: num(), y: num(), width: num(), height: num() }),
@@ -211,10 +211,11 @@ export const TOUCHUP_OP_ITEM_SCHEMA = obj("Only fields for this op", {
 const FILE_ITEM = {
   type: "object",
   format: "file",
-  description: "JPEG or PNG",
-  properties: { fileName: str(), mimeType: str(), base64: str() },
+  additionalProperties: false,
+  properties: { fileName: str(), mimeType: str(), base64: str(), size: num() },
 };
 const common = {
+  viewerDocId: str(),
   baseVersion: int("Required unless dryRun"),
   dryRun: bool("Validate without saving"),
   atomic: bool("Default true"),
@@ -259,7 +260,7 @@ const VERSION_ALIASES = {
 };
 const DOC_ALIASES = { doc_id: "docId", documentId: "docId", document_id: "docId", assetId: "docId", asset_id: "docId", id: "docId", docID: "docId" };
 const EDIT_TOP: TopSpec = {
-  keys: ["docId", "baseVersion", "dryRun", "atomic", "preview", "previewPage", "images", "ops"],
+  keys: ["docId", "viewerDocId", "baseVersion", "dryRun", "atomic", "preview", "previewPage", "images", "ops"],
   aliases: {
     ...VERSION_ALIASES, ...DOC_ALIASES,
     operations: "ops", edits: "ops", changes: "ops", actions: "ops", patches: "ops", operation: "ops", edit: "ops",
@@ -338,6 +339,8 @@ function normalizeTop(raw: unknown, spec: TopSpec, notes: string[]): { input: Js
 }
 
 function coerceTop(input: Json): InputIssue | undefined {
+  if (input.viewerDocId !== undefined && typeof input.viewerDocId !== "string")
+    return { field: "viewerDocId", message: "Expected a document ID.", hint: "Use the docId from the editor context." };
   for (const key of ["dryRun", "atomic", "preview"]) {
     if (input[key] === undefined) continue;
     const b = asBool(input[key]);
@@ -757,6 +760,7 @@ const imageFileSchema = z.looseObject({ fileName: z.string(), mimeType: z.string
 export interface EditRequest<Op> {
   docId: string;
   baseVersion?: number;
+  viewerDocId?: string;
   dryRun?: boolean;
   atomic?: boolean;
   preview?: boolean;
@@ -809,6 +813,7 @@ function normalizeEdit<Op>(mode: EditMode, raw: unknown): { request: EditRequest
   return {
     request: {
       docId: input.docId,
+      ...(typeof input.viewerDocId === "string" ? { viewerDocId: input.viewerDocId } : {}),
       ...(input.baseVersion !== undefined ? { baseVersion: input.baseVersion as number } : {}),
       ...(input.dryRun !== undefined ? { dryRun: input.dryRun as boolean } : {}),
       ...(input.atomic !== undefined ? { atomic: input.atomic as boolean } : {}),

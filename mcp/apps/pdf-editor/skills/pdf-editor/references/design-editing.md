@@ -2,9 +2,9 @@
 Use open_asset_editor when the PDF was generated from data or templates and its text, tables and images should stay editable. Units are millimetres, origin top-left; font sizes are points.
 
 ## Workflow
-1. open_asset_editor with the attached file, once. It returns docId and version.
-2. get_asset {docId} lists every block: name, type, x, y, width, height, text, font, colour. Large documents return an outline; filter with pages, blockNames, blockTypes or query. includeFonts lists usable fonts.
-3. apply_asset_edits {docId, baseVersion, ops}. The result returns the new version, per-op results, post-edit geometry and diagnostics. Reuse the new version for the next call.
+1. Keep the open docId. Switch from Touch-up only on explicit request with open_asset_editor {docId, convert:true}. For a new document use open_asset_editor with the attached file, once. It returns docId and version.
+2. get_asset {docId} lists blocks (check shown/total/omitted per page): name, type, x, y, width, height, text, font, colour. Dense pages stay in outline even with pages. Use detail: "full", blockNames or query for detail. includeFonts lists usable fonts.
+3. apply_asset_edits {docId, baseVersion, ops}. The result returns the new version, touchedBlocks, per-op results, geometry, diagnostics and verify hints. Reuse the new version for the next call.
 4. snapshot_pdf {docId, page} to look at the page, then export_asset (or export_pdf) only when the user wants the file.
 
 ```json

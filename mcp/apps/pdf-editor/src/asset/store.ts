@@ -2,7 +2,7 @@ import { Versions, type RollbackOptions, type VersionEvent, checkVersion, client
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { PDFDocument } from "pdf-lib";
-import { MAX_PDF_BYTES, titleFromFileName } from "../store.ts";
+import { docStore, MAX_PDF_BYTES, titleFromFileName } from "../store.ts";
 import { getFontRegistry } from "./fonts.ts";
 import { applyOps as runOps, applyOpsWithPlan, type DecodedOpImage } from "./ops.ts";
 import { exportAssetPdf, readEmbeddedSource } from "./pdf-export.ts";
@@ -58,6 +58,15 @@ function newId(): string {
   return randomBytes(16).toString("hex");
 }
 
+/** Compare final state, including generated names and indirect multi-block edits. */
+export function changedBlocks(before: AssetDoc, after: AssetDoc) {
+  const previous = new Map(before.pages.flatMap(p => p.blocks.map(b => [b.name, b] as const)));
+  return after.pages.flatMap((p, i) => p.blocks
+    .filter(b => !isDeepStrictEqual(previous.get(b.name), b))
+    .map(b => ({ page: i + 1, name: b.name, type: b.type,
+      ...(b.type === "text" ? { text: b.content.slice(0, 80) } : {}) })));
+}
+
 function put(doc: AssetDoc, background?: Uint8Array): AssetDoc {
   const expires = Date.now() + DOC_TTL_MS;
   pruneAll();
@@ -66,7 +75,11 @@ function put(doc: AssetDoc, background?: Uint8Array): AssetDoc {
   const previous = docs.get(doc.id!);
   const versions = previous?.versions ?? new Versions<AssetDoc>();
   const changed = previous && previous.value.version !== doc.version;
-  if (changed) versions.push(previous.value, backgrounds.get(doc.id!)?.value);
+  if (changed) {
+    versions.push(previous.value, backgrounds.get(doc.id!)?.value);
+    const names = changedBlocks(previous.value, doc).map(b => b.name);
+    doc = { ...doc, recentBlockNames: [...new Set([...names, ...(previous.value.recentBlockNames ?? [])])].slice(0, 32) };
+  }
   const liveBytes = estimateEntryBytes(doc, bg);
   const bytes = liveBytes + versions.bytes(bg, maxStoreBytes() - liveBytes);
 
@@ -127,6 +140,13 @@ function uniqueBlockName(baseName: string, used: Set<string>): string {
 }
 
 export const assetStore = {
+  touchViewer(id: string) {
+    docs.get(id)?.versions.touchViewer();
+  },
+  hasActiveViewer(id: string) {
+    const entry = docs.get(id);
+    return !!entry && entry.expires >= Date.now() && entry.versions.hasActiveViewer();
+  },
   subscribe(id: string, fn: (event: VersionEvent) => void) {
     return docs.get(id)?.versions.subscribe(fn) ?? (() => {});
   },
@@ -143,12 +163,14 @@ export const assetStore = {
     bytes: Uint8Array,
     fileName: string,
     title?: string,
+    conversion?: { sourceDocId: string; version: number },
   ): Promise<{ doc: AssetDoc; report?: ImportReport } | { doc: null; report: ImportReport }> {
     if (bytes.length > MAX_PDF_BYTES) {
       throw new Error(`PDF is too large (${Math.round(bytes.length / 1e6)} MB, limit 40 MB)`);
     }
 
-    const embedded = await readEmbeddedSource(bytes);
+    // An embedded design predates any overlays. Import the rendered pages instead.
+    const embedded = conversion ? null : await readEmbeddedSource(bytes);
     if (embedded) {
       const id = newId();
       const version = Number.isSafeInteger(embedded.version) && embedded.version >= 1 ? embedded.version : 1;
@@ -166,6 +188,12 @@ export const assetStore = {
     }
 
     const { pages, background, report } = await importPdf(bytes);
+    // No awaits between checking the source and publishing both sides of the link.
+    if (conversion) {
+      const current = docStore.get(conversion.sourceDocId);
+      if (!current || current.supersededBy || current.version !== conversion.version)
+        throw new Error("The original changed while opening the layout. Reopen it and try again.");
+    }
     if (!report.designMode) {
       return { doc: null, report };
     }
@@ -179,11 +207,14 @@ export const assetStore = {
       updatedAt: new Date().toISOString(),
       lastEditedBy: "import",
       origin: "import",
+      ...(conversion ? { sourceDocId: conversion.sourceDocId } : {}),
       pages: structuredClone(pages),
       importReport: report,
       importWarnings: report.warnings,
     };
-    return { doc: put(doc, background), report };
+    const saved = put(doc, background);
+    if (conversion) docStore.switchToDesign(conversion.sourceDocId, conversion.version, id);
+    return { doc: saved, report };
   },
 
   get(id: string | undefined): AssetDoc | undefined {

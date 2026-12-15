@@ -1,7 +1,7 @@
 export type Source = "user" | "agent" | "import" | "ui-action";
-type Versioned = { id?: string; version: number; lastEditedBy: Source; lastEditedClientId?: string; updatedAt: string };
+type Versioned = { supersededBy?: string; id?: string; version: number; lastEditedBy: Source; lastEditedClientId?: string; updatedAt: string };
 export type RollbackOptions = { steps?: number; targetVersion?: number; clientId?: string };
-export type VersionEvent = { gone?: boolean; docId: string; version: number; source: Source; clientId?: string; updatedAt: string };
+export type VersionEvent = { supersededBy?: string; gone?: boolean; docId: string; version: number; source: Source; clientId?: string; updatedAt: string };
 export class VersionConflictError<T extends Versioned = Versioned> extends Error {
   constructor(
     public currentVersion: number,
@@ -28,6 +28,13 @@ export function clientId(value: unknown) {
 export class Versions<T extends Versioned> {
   private history: { doc: T; source?: Uint8Array; size: number }[] = [];
   private listeners = new Set<(event: VersionEvent) => void>();
+  private lastPoll = -Infinity;
+  touchViewer() {
+    this.lastPoll = Date.now();
+  }
+  hasActiveViewer() {
+    return this.listeners.size > 0 || Date.now() - this.lastPoll < 20_000;
+  }
   subscribe(fn: (event: VersionEvent) => void) {
     this.listeners.add(fn);
     return () => {
@@ -43,7 +50,7 @@ export class Versions<T extends Versioned> {
     for (const fn of this.listeners) {
       try {
         fn({
-          ...(gone ? { gone } : {}),
+          ...(gone ? { gone } : { supersededBy: doc.supersededBy }),
           docId: doc.id!,
           version: doc.version,
           source: doc.lastEditedBy,

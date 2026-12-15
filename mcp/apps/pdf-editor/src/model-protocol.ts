@@ -99,20 +99,65 @@ export function budgetToolResult(result: CallToolResult): CallToolResult {
   }
   summary += hint;
   const shortened = [{ type: "text" as const, text: summary }, ...content.filter((p) => p.type !== "text")];
-  for (const cap of [200, 80, 40, 20, 10, 5, 2, 1]) {
-    const compact = JSON.parse(
-      JSON.stringify(structuredContent ?? {}, (k, v) =>
-        Array.isArray(v)
-          ? v.slice(0, cap)
-          : typeof v === "string" && !targetKeys.has(k) && !/^\d+$/.test(k) && v.length > Math.max(100, cap * 8)
-            ? v.slice(0, Math.max(100, cap * 8)) + "…"
-            : v,
-      ),
-    );
-    compact.truncated = true;
-    if (size(compact) + size(summary) < 47000) return { ...result, content: shortened, structuredContent: compact };
+  const data = { ...structuredContent, truncated: true };
+  const fits = (v: unknown) => size(v) + size(summary) < 47000;
+  // Text often duplicates the entire outline. Avoid dropping structured data
+  // just because it was also rendered as prose.
+  if (fits(data)) return { ...result, content: shortened, structuredContent: data };
+  for (const key of ["availableFonts", "freeSlots", "diagnostics", "designTokens"]) {
+    if (!(key in data)) continue;
+    if (Array.isArray(data[key])) data[key + "Omitted"] = data[key].length;
+    delete data[key];
+    if (fits(data)) return { ...result, content: shortened, structuredContent: data };
   }
-  return { ...result, content: shortened, structuredContent: { truncated: true, hint } };
+
+  const priority = new Set<string>([
+    ...(data.touchedBlocks ?? []).map((b: { name: string }) => b.name),
+    ...(data.recentBlockNames ?? []),
+  ]);
+  type Item = { name: string };
+  // Pick priority entries first, then the tail, but retain original page/z order.
+  const rank = new Map([...priority].map((name, index) => [name, index]));
+  const blockRank = (b: Item) => rank.get(b.name) ?? Infinity;
+  function select<T>(items: T[], limit: number, score: (item: T) => number) {
+    if (items.length <= limit) return items;
+    const ranked = items.map((item, index) => ({ index, score: score(item) }));
+    ranked.sort((a, b) => a.score - b.score || b.index - a.index);
+    const keep = new Set(ranked.slice(0, limit).map(r => r.index));
+    return items.filter((_, i) => keep.has(i));
+  }
+  for (const cap of [400, 200, 120, 80, 40, 20, 10, 5, 2, 1]) {
+    const compact = JSON.parse(JSON.stringify(data, (k, v) => {
+      if (Array.isArray(v)) {
+        if (k === "pages") return select(v, cap, page => Math.min(...(page.blocks ?? []).map(blockRank)));
+        if (["blocks", "touchedBlocks", "omittedTailNames", "verify"].includes(k)) return v;
+        return v.slice(0, cap);
+      }
+      if (Array.isArray(v?.blocks) && v.blocks.length > cap) {
+        const blocks = select<Item>(v.blocks, cap, blockRank);
+        const kept = new Set(blocks);
+        const total = v.total ?? v.blocks.length;
+        return { ...v, blocks, total, shown: blocks.length, omitted: total - blocks.length,
+          omittedTailNames: v.blocks.filter((b: Item) => !kept.has(b)).slice(-3).map((b: Item) => b.name) };
+      }
+      if (typeof v === "string" && !targetKeys.has(k) && !/^\d+$/.test(k) && v.length > Math.max(100, cap * 8))
+        return v.slice(0, Math.max(100, cap * 8)) + "…";
+      return v;
+    }));
+    if (Array.isArray(data.pages)) compact.omittedPages = data.pages.length - compact.pages.length;
+    if (fits(compact)) return { ...result, content: shortened, structuredContent: compact };
+  }
+  // A bulk replacement alone can exceed the wire budget. Keep complete names,
+  // never partial identifiers, and explicitly report any unavoidable omissions.
+  const { docId, mode, version, changed, verify, touchedBlocks } = data;
+  const minimal = { docId, mode, version, changed, verify, truncated: true, hint,
+    omittedPages: data.pages?.length, touchedBlocks: touchedBlocks?.slice() ?? [], omittedTouchedBlocks: 0 };
+  while (minimal.touchedBlocks.length && !fits(minimal)) {
+    const drop = Math.ceil(minimal.touchedBlocks.length / 4);
+    minimal.touchedBlocks.splice(0, drop);
+    minimal.omittedTouchedBlocks += drop;
+  }
+  return { ...result, content: shortened, structuredContent: fits(minimal) ? minimal : { truncated: true, hint } };
 }
 export function budgeted<I>(handler: (input: I) => Promise<CallToolResult>) {
   return async (input: I) => {

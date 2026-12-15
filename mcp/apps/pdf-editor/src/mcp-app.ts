@@ -366,6 +366,16 @@ function showSurface(next: Surface) {
   applyLayout();
 }
 
+function followDesignSwitch(docId: string, target: string) {
+  if (surface !== "touchup" || editor.doc.id !== docId || !target || target === docId) return;
+  if (editor.isBusyEditing() || touchupDirty) {
+    setStatus("The layout view is ready. Finish or keep a copy of your changes first.");
+    return;
+  }
+  ++hydration; // Ignore late host hydration of the source document.
+  void openAsset(target).catch(() => undefined);
+}
+
 async function openAsset(docId: string) {
   closeContextMenu();
   showSurface("design");
@@ -378,6 +388,13 @@ async function openAsset(docId: string) {
         shareChanges: shareAssetChanges,
         openUrl,
         loadAsset: loadAssetViaTool,
+        switchToTouchup: async (sourceId, target) => {
+          const sequence = ++hydration;
+          const doc = await fetchLatestTouchupDoc(target);
+          if (!doc || sequence !== hydration || !contextGuard.accepts("design", sourceId)) return;
+          baseline = captureBaseline(doc);
+          await openDoc(doc, "Switched to touch-up view");
+        },
       }),
   );
   await (await assetEditor).open(docId);
@@ -481,10 +498,11 @@ function connectTouchupSync(docId: string) {
         setStatus(SYNC_COPY.reconnected);
       }
     };
-    es.onmessage = (event) => {
+    const receive = (event: MessageEvent) => {
       if (touchupEventSource !== es || surface !== "touchup" || editor.doc.id !== docId) return;
       try {
-        const data = JSON.parse(String(event.data)) as { version?: number; clientId?: string };
+        const data = JSON.parse(String(event.data)) as { version?: number; clientId?: string; supersededBy?: string };
+        if (data.supersededBy) return followDesignSwitch(docId, data.supersededBy);
         if (typeof data.version !== "number" || data.version <= editor.doc.version) return;
         if (data.clientId && data.clientId === clientId) return;
         void queueRemoteTouchup(docId, data.version).catch(() => undefined);
@@ -492,6 +510,8 @@ function connectTouchupSync(docId: string) {
         // ignore malformed event frames
       }
     };
+    es.onmessage = receive;
+    es.addEventListener("switched", receive);
     es.addEventListener("gone", () => {
       if (touchupEventSource !== es) return;
       disconnectTouchupSync();
@@ -564,6 +584,7 @@ async function checkTouchupVersion() {
   try {
     if (!serverBase) {
       const remoteDoc = await loadDocViaTool(docId);
+      if (remoteDoc?.supersededBy) return followDesignSwitch(docId, remoteDoc.supersededBy);
       if (remoteDoc) await queueRemoteTouchup(docId, remoteDoc.version, remoteDoc);
       return;
     }
@@ -576,7 +597,8 @@ async function checkTouchupVersion() {
       return;
     }
     if (!response.ok) return;
-    const { version, lastEditedClientId } = (await response.json()) as { version: number; lastEditedClientId?: string };
+    const { version, lastEditedClientId, supersededBy } = (await response.json()) as PdfDoc;
+    if (supersededBy) return followDesignSwitch(docId, supersededBy);
     if (lastEditedClientId === clientId || version <= editor.doc.version) return;
     await queueRemoteTouchup(docId, version);
   } catch {
@@ -592,6 +614,7 @@ document.addEventListener("visibilitychange", () => {
 
 /** Load a doc into the editor and fetch its original PDF for rendering. */
 async function openDoc(doc: PdfDoc, status: string) {
+  if (doc.supersededBy) return openAsset(doc.supersededBy);
   closeContextMenu();
   showSurface("touchup");
   hideOcrBanner();
@@ -1317,8 +1340,10 @@ function shareChanges() {
 let hydration = 0;
 app.ontoolresult = async (result) => {
   const sequence = ++hydration;
-  const structured = result.structuredContent as { docId?: string; mode?: string; version?: number } | undefined;
+  const structured = result.structuredContent as { docId?: string; mode?: string; version?: number; sourceDocId?: string } | undefined;
   if (structured?.mode === "design" && structured.docId) {
+    if (structured.sourceDocId && surface === "touchup" && editor.doc.id === structured.sourceDocId)
+      return followDesignSwitch(structured.sourceDocId, structured.docId);
     void openAsset(structured.docId).catch(() => {
       /* the designer shows why in its status */
     });

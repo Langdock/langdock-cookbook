@@ -274,6 +274,9 @@ export type AssetOrigin = "import" | "embedded-source";
 export type AssetEditor = "import" | "user" | "agent";
 
 export interface AssetDoc {
+  sourceDocId?: string;
+  supersededBy?: string;
+  recentBlockNames?: string[];
   id: string;
   title: string;
   fileName?: string;

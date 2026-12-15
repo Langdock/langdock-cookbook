@@ -246,7 +246,11 @@ export function buildModelContext(payload: ModelContextPayload, extraNotes?: str
   if (hasUnsavedChanges) summaryParts.push("unsaved edits pending");
   if (syncError) summaryParts.push(`sync note: ${syncError}`);
 
-  const lines: string[] = [summaryParts.join(" · ")];
+  const tool = payload.mode === "design" ? "apply_asset_edits" : "apply_pdf_edits";
+  const lines = [
+    `Edit this open ${modeLabel} document with ${tool} (docId and viewerDocId: ${payload.docId}). Do not import a copy.`,
+    summaryParts.join(" · "),
+  ];
   const edits = payload.recentEdits ? stripBase64(payload.recentEdits).trim() : "";
   if (edits) lines.push(edits);
   if (extraNotes?.length) {

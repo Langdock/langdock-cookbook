@@ -1,19 +1,20 @@
 # Touch-up mode: annotate, sign and correct any PDF
-Use open_pdf_editor for arbitrary PDFs: marking up, signing, whiting out, redacting, form filling, watermarks, headers and footers, and page operations. Units are points, origin top-left of the displayed page (rotation is already applied).
+Stay in Touch-up to rewrite text and add text, images, QR codes (barcode defaults to qrcode), barcodes, shapes and links. Use open_pdf_editor for arbitrary PDFs: marking up, signing, whiting out, redacting, form filling, watermarks, headers and footers, and page operations. Units are points, origin top-left of the displayed page (rotation is already applied).
 
 ## Workflow
-1. open_pdf_editor with the attached file (or no input for a blank page). It returns docId and version.
+1. Use the open docId; only for a new document call open_pdf_editor with the attached file (or no input for a blank page). It returns docId and version.
 2. read_pdf {docId} returns per-page size, existing staged components (id, type, x, y, w, h, text) and the source text lines. Use query to find text, pages to narrow, mode "full" for everything. A scanned page has no text: run ocr_pdf first.
 3. apply_pdf_edits {docId, baseVersion, ops}. Reuse the returned version.
 4. snapshot_pdf {docId, page} to verify; export_pdf when the user wants the file.
 
 ```json
-{"docId":"doc-1","baseVersion":1,"ops":[{"op":"rewrite_text","page":1,"query":"Invoice 1001","text":"Invoice 1002","fontFamily":"NotoSans"},{"op":"highlight_text","page":1,"query":"Total due","color":"#fff176"}]}
+{"docId":"doc-1","baseVersion":1,"ops":[{"op":"rewrite_text","page":1,"query":"Invoice 1001","text":"Invoice 1002","fontFamily":"NotoSans"},{"op":"add_component","page":1,"type":"barcode","barcodeFormat":"qrcode","barcodeValue":"https://example.com","x":72,"y":180,"width":72,"height":72}]}
 ```
 
 ## Operations (copy only the lines you need into ops)
 ```jsonl
 {"op":"rewrite_text","page":1,"query":"Invoice 1001","text":"Invoice 1002","fontFamily":"NotoSans"}
+{"op":"add_component","page":1,"type":"barcode","barcodeFormat":"qrcode","barcodeValue":"https://example.com","x":72,"y":180,"width":72,"height":72}
 {"op":"highlight_text","page":1,"query":"Total due","color":"#fff176"}
 {"op":"redact_text","page":1,"query":"123-45-6789","all":true}
 {"op":"link_text","page":1,"query":"our website","link":"https://example.com"}

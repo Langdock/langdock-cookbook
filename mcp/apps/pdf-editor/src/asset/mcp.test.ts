@@ -219,7 +219,7 @@ test("MCP full design-mode lifecycle: open -> get -> apply -> conflict -> export
     assert.match(applyText, /version: 2/);
     assert.match(applyText, /applied/);
     assert.match(applyText, /rejected:/);
-    assert.match(applyText, /open editor/i);
+    assert.match(applyText, /No editor window is currently connected/i);
 
     // 4. Stale baseVersion must fail with conflict error
     const stale = (await client.callTool({
