@@ -2719,3 +2719,26 @@ button.action-badge { pointer-events: auto; cursor: pointer; }
 @media (prefers-reduced-motion:no-preference) {
   .interactive-preview .el { transition: top .18s, height .18s; }
 }
+
+.save-recovery {
+  position: absolute;
+  z-index: 4;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 13px;
+  text-align: center;
+}
+.save-recovery[hidden] { display: none; }

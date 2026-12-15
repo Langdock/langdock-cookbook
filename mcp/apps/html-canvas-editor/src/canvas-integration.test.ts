@@ -30,7 +30,7 @@ after(closeBlockCompiler);
 
 async function connect(t: TestContext) {
   const server = createServer();
-  const client = new Client({ name: "sota-tests", version: "1" });
+  const client = new Client({ name: "canvas-tests", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
   t.after(async () => { await Promise.all([server.close(), client.close()]); });

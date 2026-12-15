@@ -71,7 +71,7 @@ test("tools have stable order, official hints, canonical ops schema and app-only
   assert.deepEqual(tools.find(t => t.name === "save_deck")!._meta?.ui,
     { resourceUri: "ui://html-canvas/editor.html", visibility: ["app"] });
   const deck = deckStore.create(sampleGuide(), "user");
-  assert.equal((await call("save_deck", { deck, expectedRevision: 1 })).structuredContent?.revision, 2);
+  assert.equal((await call("save_deck", { deck: { ...deck, title: "Saved edit" }, expectedRevision: 1 })).structuredContent?.revision, 2);
   const schema = tools.find(t => t.name === "patch_canvas")!.inputSchema;
   assert.ok(schema.required?.includes("ops"));
   assert.deepEqual(schema.required, ["deckId", "ops"]);

@@ -181,7 +181,7 @@ test("open_slide_canvas omits oversized inline deck when baseUrl is set to stay 
 });
 
 test("HTTP deck endpoints expose wildcard CORS headers for opaque-origin sandboxed iframes", async () => {
-  const saved = deckStore.save(makeTestDeck("corsdeck12345", "CORS Test"), "agent");
+  const saved = deckStore.create(makeTestDeck("corsdeck12345", "CORS Test"), "agent");
   const app = createApp();
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));

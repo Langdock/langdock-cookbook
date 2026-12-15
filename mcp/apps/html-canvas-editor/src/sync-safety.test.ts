@@ -6,11 +6,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import express from "express";
 import puppeteer, { type Page } from "puppeteer-core";
+import { CanvasUnavailableError } from "./canvas-unavailable.ts";
 import { createApp } from "../main.ts";
 import { createServer } from "../server.ts";
-import { mergeDecksThreeWay, mergeStatusMessage } from "./hosted-bridge.ts";
+import { mergeDecksThreeWay, mergeStatusMessage, saveHostedDeck } from "./hosted-bridge.ts";
 import { findChromiumExecutable } from "./pdf.ts";
-import { RevisionConflictError, RevisionRequiredError, deckStore } from "./store.ts";
+import { RevisionConflictError, RevisionRequiredError, deckStore, retentionConfig } from "./store.ts";
 import { emptyDeck, emptySlide, type Deck, type SlideComponent } from "./types.ts";
 
 const CHROMIUM = findChromiumExecutable();
@@ -96,7 +97,9 @@ test("PUT /api/decks/:id, save_deck and open_slide_canvas reject missing and sta
   const first = await fetch(`${base}/api/decks/${unknownId}`, {
     method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...twoPageDeck(), id: unknownId }),
   });
-  assert.equal(first.status, 200, "a first save of an unknown id has nothing to overwrite");
+  assert.equal(first.status, 404, "saving an unknown ID cannot recreate it");
+  assert.equal((await first.json()).error, "not_found");
+  assert.equal(deckStore.get(unknownId), undefined);
 
   // save_deck
   const current = deckStore.get(id)!;
@@ -138,12 +141,64 @@ test("PUT /api/decks/:id, save_deck and open_slide_canvas reject missing and sta
   assert.throws(() => deckStore.save(id, deckStore.get(id)!, { expectedRevision: 1 }), RevisionConflictError);
 });
 
+test("expired saves fail over HTTP and MCP; explicit recovery separately stores a new canvas", async (t) => {
+  const base = await listen(t);
+  const { call } = await connect(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const old = deckStore.create(twoPageDeck(), "user");
+  const draft = { ...old, title: "Unsaved edits" };
+  t.mock.timers.tick(retentionConfig.documentRetentionMs - 1);
+  const preview = await call("patch_canvas", {
+    deckId: old.id, expectedRevision: 1, dryRun: true,
+    ops: [{ op: "update_element", id: "comp-a", text: "Preview only" }],
+  });
+  assert.ok(!preview.isError);
+  assert.equal(deckStore.get(old.id)?.revision, 1);
+  t.mock.timers.tick(1);
+  const health = await fetch(`${base}/health`);
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).retention.documentMs, retentionConfig.documentRetentionMs);
+  const put = await fetch(`${base}/api/decks/${old.id}`, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...draft, expectedRevision: 1 }),
+  });
+  assert.equal(put.status, 410);
+  assert.deepEqual(await put.json(), { error: "expired", message: "This canvas has expired." });
+  const mcpSave = await call("save_deck", { deck: draft, expectedRevision: 1 });
+  assert.equal(mcpSave.isError, true);
+  assert.equal(mcpSave.structuredContent?.code, "expired");
+  const bridgeOptions = {
+    deck: draft, hostConnected: true, serverBase: "",
+    putDeck: async () => { throw new CanvasUnavailableError("expired"); },
+    callSaveTool: async () => mcpSave,
+  };
+  await assert.rejects(saveHostedDeck(bridgeOptions), { code: "expired" });
+  await assert.rejects(saveHostedDeck({ ...bridgeOptions, serverBase: base, callSaveTool: async () => {
+    assert.fail("a deliberate unavailable response should not try the other transport");
+  } }), { code: "expired" });
+
+  const posted = await fetch(`${base}/api/decks`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ deck: draft }),
+  });
+  assert.equal(posted.status, 200);
+  const recoveredHttp = await posted.json() as Deck;
+  assert.notEqual(recoveredHttp.id, old.id);
+  assert.equal(recoveredHttp.title, draft.title);
+  assert.deepEqual(recoveredHttp.slides, draft.slides);
+  const { id: _oldId, ...newDraft } = draft;
+  const recoveredMcp = await call("save_deck", { deck: newDraft });
+  assert.ok(!recoveredMcp.isError);
+  const newId = String(recoveredMcp.structuredContent?.deckId);
+  assert.notEqual(newId, old.id);
+  assert.equal(deckStore.get(newId)?.title, draft.title);
+  assert.equal(deckStore.get(old.id), undefined);
+});
+
 test("store change events carry the writing client id and CORS allows the header", async (t) => {
   const deck = deckStore.create(twoPageDeck(), "user");
   const seen: Array<string | undefined> = [];
   const unsubscribe = deckStore.subscribe(deck.id!, (_d, change) => seen.push(change.clientId));
-  deckStore.save(deck.id!, deck, { source: "user", expectedRevision: 1, clientId: "tab-aaaaaa" });
-  deckStore.save(deck.id!, deckStore.get(deck.id!)!, { source: "agent", expectedRevision: 2 });
+  deckStore.save(deck.id!, { ...deck, title: "Client title" }, { source: "user", expectedRevision: 1, clientId: "tab-aaaaaa" });
+  deckStore.save(deck.id!, { ...deckStore.get(deck.id!)!, title: "Assistant title" }, { source: "agent", expectedRevision: 2 });
   unsubscribe();
   assert.deepEqual(seen, ["tab-aaaaaa", undefined]);
 
@@ -525,6 +580,7 @@ test("Chromium E2E: a queued save uses the revision acknowledged by the previous
   });
   await tab.page.waitForFunction('window.context?.revision === 1');
   const clickSave = () => tab.frame.$eval("#save-btn", el => (el as HTMLButtonElement).click());
+  await typeInto(tab.page, tab.frame, "comp-a", "First edit");
   await clickSave();
   await first;
   await typeInto(tab.page, tab.frame, "comp-a", "Queued edit");
@@ -534,6 +590,28 @@ test("Chromium E2E: a queued save uses the revision acknowledged by the previous
   await tab.page.waitForFunction('window.context?.revision >= 3');
   assert.deepEqual(sentRevisions.slice(0, 2), [1, 2]);
   assert.equal(componentText(id!, "comp-a"), "Queued edit");
+});
+
+test("Chromium E2E: save as a new canvas preserves edits and Undo after expiry", browserOnly, async (t) => {
+  const id = deckStore.create(twoPageDeck(), "user").id!;
+  const base = await listen(t, appWithHost());
+  const tab = await openTab(t, base, id);
+  await tab.page.waitForFunction('window.context?.revision === 1');
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.tick(retentionConfig.documentRetentionMs);
+  await typeInto(tab.page, tab.frame, "comp-a", "Keep this edit");
+  await tab.frame.$eval("#save-btn", el => (el as HTMLButtonElement).click());
+  await tab.frame.waitForSelector("#save-recovery:not([hidden])");
+  assert.equal(await tab.frame.$eval("#save-recovery-btn", el => el.textContent), "Save as a new canvas");
+  assert.equal(deckStore.get(id), undefined, "waiting for the recovery choice must not recreate the old canvas");
+  await tab.frame.click("#save-recovery-btn");
+  await tab.page.waitForFunction(`window.context?.deckId && window.context.deckId !== ${JSON.stringify(id)}`);
+  const newId = await tab.page.evaluate("window.context.deckId") as string;
+  assert.equal(componentText(newId, "comp-a"), "Keep this edit");
+  await tab.frame.waitForSelector("#save-recovery[hidden]");
+  await tab.frame.$eval("#undo-btn", el => (el as HTMLButtonElement).click());
+  await tab.page.waitForFunction(`window.context?.deckId === ${JSON.stringify(newId)} && window.context?.revision === 2`);
+  assert.equal(componentText(newId, "comp-a"), "Original A");
 });
 
 test("Chromium E2E: editing the same field in two places keeps the newer version, says so plainly, and Undo restores the user's", browserOnly, async (t) => {

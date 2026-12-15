@@ -441,7 +441,11 @@ test("export_slides_pdf supports deckId, direct html without creating a deck, at
     assert.ok(!byDeck.isError);
     const byDeckContent = byDeck.content as Array<{ type: string; uri?: string; mimeType?: string; name?: string }>;
     const link1 = byDeckContent.find((c) => c.type === "resource_link");
-    assert.equal(link1?.uri, `file:///slides/${deckId}.pdf`);
+    const downloadPath = new URL(String((byDeck.structuredContent as { downloadUrl?: string })?.downloadUrl)).pathname;
+    const snapshotId = downloadPath.split("/").at(-1)?.replace(/\.pdf$/, "");
+    assert.notEqual(snapshotId, deckId);
+    assert.ok(deckStore.readSnapshot(snapshotId!));
+    assert.equal(link1?.uri, `file:///slides/${snapshotId}.pdf`);
     assert.equal(link1?.mimeType, "application/pdf");
     assert.equal(link1?.name, "existing-deck.pdf");
     assert.match((byDeck.structuredContent as { downloadUrl?: string }).downloadUrl ?? "", /\/download\/.+\.pdf$/);

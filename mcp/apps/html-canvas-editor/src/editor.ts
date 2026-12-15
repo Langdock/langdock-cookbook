@@ -2171,8 +2171,10 @@ export class SlideEditor {
   private restore(target: Deck) {
     const before = new Set(this.deck.slides.map((slide) => slide.id));
     const shownId = this.current().id;
-    this.deck = snapshot(target);
-    this.committed = target;
+    // History is content only: undoing an edit must not switch back to an old canvas ID.
+    const { id, revision } = this.deck;
+    this.committed = { ...target, id, revision };
+    this.deck = snapshot(this.committed);
     const slides = this.deck.slides;
     const returned = slides.findIndex((slide) => !before.has(slide.id));
     const same = slides.findIndex((slide) => slide.id === shownId);

@@ -24,7 +24,9 @@ import {
 } from "./src/patch-contract.ts";
 import { buildCanvasOutline, hasRole, layerRole, sectionBands } from "./src/canvas-outline.ts";
 import { fitResult } from "./src/mcp-budget.ts";
-import { deckStore, RevisionConflictError, RevisionRequiredError, RollbackUnavailableError } from "./src/store.ts";
+import { CanvasUnavailableError } from "./src/canvas-unavailable.ts";
+import { formatRetentionDuration } from "./src/retention.ts";
+import { deckStore, RevisionConflictError, RevisionRequiredError, RollbackUnavailableError, retentionConfig } from "./src/store.ts";
 import { renderCanvasSnapshot, type CanvasSnapshotResult, type SnapshotOptions } from "./src/visual-snapshot.ts";
 import { componentAction, type CanvasMode, type Deck } from "./src/types.ts";
 
@@ -241,6 +243,7 @@ async function applyDeckUpdate(
 ): Promise<Deck> {
   const requestedMode = input.mode ?? input.canvasMode;
   const existing = deckStore.get(targetId);
+  if (!existing) throw new Error(unavailableCanvasMessage);
   const source = await resolveSource(input);
 
   if (source) {
@@ -265,12 +268,6 @@ async function applyDeckUpdate(
       },
       "agent",
       { expectedRevision },
-    );
-  }
-
-  if (!existing) {
-    throw new Error(
-      `No deck with id "${targetId}" (never created, or expired after 7 days). Call open_slide_canvas to start a new one.`,
     );
   }
 
@@ -509,10 +506,12 @@ function errorResult(message: string) {
   return { isError: true, content: [{ type: "text" as const, text: message }] };
 }
 
-function unknownDeck(deckId: string) {
-  return errorResult(
-    `No deck with id "${deckId}" (never created, or expired after 7 days). Call open_slide_canvas to start a new one.`,
-  );
+const retentionLabel = formatRetentionDuration(retentionConfig.documentRetentionMs, "long");
+const unavailableCanvasMessage = `This canvas is no longer available. Canvases expire ${retentionLabel} after the last saved change.`;
+const unavailableDownloadMessage = "This download link is no longer available. Export the canvas again to get a new link.";
+
+function unknownDeck() {
+  return errorResult(`${unavailableCanvasMessage} Open a new canvas to start again.`);
 }
 
 type ToolResult = { content: CallToolResult["content"]; structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -526,7 +525,7 @@ function requireDeck(deckId: unknown, tool: string): { deck: Deck } | { error: R
   }
   const deck = deckStore.get(deckId.trim());
   if (!deck) {
-    return { error: failure(undefined, "unknown_deck", `No canvas with deckId "${deckId.slice(0, 80)}" (never created, or expired after 7 days).`,
+    return { error: failure(undefined, "unknown_deck", unavailableCanvasMessage,
       "Check the deckId in the live canvas context, or call open_slide_canvas to open a new canvas.", { field: "deckId" }) };
   }
   return { deck };
@@ -636,7 +635,7 @@ export function createServer(baseUrl = ""): McpServer {
             return deckResult(updated, "Updated the canvas in place.", baseUrl);
           }
           const existing = deckStore.get(input.deckId);
-          if (!existing) return unknownDeck(input.deckId);
+          if (!existing) return unknownDeck();
           return deckResult(existing, "Reopened the canvas.", baseUrl);
         }
         const source = await resolveSource(input);
@@ -721,7 +720,7 @@ export function createServer(baseUrl = ""): McpServer {
           compiler = await prepareBlocks(current, ops);
           // Compilation awaited a browser: re-pin the original id and revision.
           const fresh = deckStore.get(current.id!);
-          if (!fresh) return unknownDeck(current.id!);
+          if (!fresh) return unknownDeck();
           if (expected !== undefined && (fresh.revision ?? 1) !== expected) return revisionConflict(fresh, expected);
           latest = fresh;
         }
@@ -901,7 +900,7 @@ export function createServer(baseUrl = ""): McpServer {
     },
     async ({ deckId }) => {
       const deck = deckStore.get(deckId);
-      if (!deck) return unknownDeck(deckId);
+      if (!deck) return unknownDeck();
       const html = deckToHtml(deck);
       const id = deckStore.snapshot(deck);
       return {
@@ -909,7 +908,7 @@ export function createServer(baseUrl = ""): McpServer {
           { type: "text" as const, text: html },
           {
             type: "resource_link" as const,
-            uri: deckFileUri(deck.id!),
+            uri: deckFileUri(id),
             name: `${fileSlug(deck.title)}.html`,
             mimeType: "text/html",
             description: "Read this resource to attach the deck as a downloadable file",
@@ -923,7 +922,7 @@ export function createServer(baseUrl = ""): McpServer {
     },
   );
 
-  // Per-deck download resource. MCP hosts turn resources/read contents into
+  // Download resource. MCP hosts turn resources/read contents into
   // an attachment; the last path segment becomes the filename.
   server.registerResource(
     "deck-html",
@@ -934,8 +933,8 @@ export function createServer(baseUrl = ""): McpServer {
       mimeType: "text/html",
     },
     async (uri, { deckId }) => {
-      const deck = deckStore.get(String(deckId));
-      if (!deck) throw new Error(`Unknown deck ${String(deckId)}`);
+      const deck = deckStore.readSnapshot(String(deckId)) ?? deckStore.get(String(deckId));
+      if (!deck) throw new Error(unavailableDownloadMessage);
       return {
         contents: [{ uri: uri.href, mimeType: "text/html", text: deckToHtml(deck) }],
       };
@@ -954,14 +953,14 @@ export function createServer(baseUrl = ""): McpServer {
     },
     async ({ deckId }) => {
       const deck = deckStore.get(deckId);
-      if (!deck) return unknownDeck(deckId);
+      if (!deck) return unknownDeck();
       const id = deckStore.snapshot(deck);
       return {
         content: [
           { type: "text" as const, text: `${deckSummary(deck)}. Read the linked resource to attach the PowerPoint file.` },
           {
             type: "resource_link" as const,
-            uri: deckFileUri(deck.id!, "pptx"),
+            uri: deckFileUri(id, "pptx"),
             name: `${fileSlug(deck.title)}.pptx`,
             mimeType: PPTX_MIME,
             description: "Read this resource to attach the deck as a downloadable .pptx",
@@ -984,8 +983,8 @@ export function createServer(baseUrl = ""): McpServer {
       mimeType: PPTX_MIME,
     },
     async (uri, { deckId }) => {
-      const deck = deckStore.get(String(deckId));
-      if (!deck) throw new Error(`Unknown deck ${String(deckId)}`);
+      const deck = deckStore.readSnapshot(String(deckId)) ?? deckStore.get(String(deckId));
+      if (!deck) throw new Error(unavailableDownloadMessage);
       const bytes = await deckToPptx(deck);
       return {
         contents: [{ uri: uri.href, mimeType: PPTX_MIME, blob: Buffer.from(bytes).toString("base64") }],
@@ -1078,7 +1077,7 @@ export function createServer(baseUrl = ""): McpServer {
             },
             {
               type: "resource_link" as const,
-              uri: deckFileUri(deck.id!, "pdf"),
+              uri: deckFileUri(id, "pdf"),
               name: `${fileSlug(resolvedTitle)}.pdf`,
               mimeType: PDF_MIME,
               description: "Read this resource to attach the deck as a downloadable .pdf",
@@ -1105,7 +1104,7 @@ export function createServer(baseUrl = ""): McpServer {
     },
     async (uri, { deckId }) => {
       const id = String(deckId);
-      const deck = deckStore.get(id) ?? deckStore.readSnapshot(id);
+      const deck = deckStore.readSnapshot(id) ?? deckStore.get(id);
       if (deck) {
         const bytes = await deckToPdf(deck);
         return {
@@ -1119,7 +1118,7 @@ export function createServer(baseUrl = ""): McpServer {
           contents: [{ uri: uri.href, mimeType: PDF_MIME, blob: Buffer.from(bytes).toString("base64") }],
         };
       }
-      throw new Error(`Unknown deck ${id}`);
+      throw new Error(unavailableDownloadMessage);
     },
   );
 
@@ -1159,6 +1158,13 @@ export function createServer(baseUrl = ""): McpServer {
             },
           };
         }
+        if (error instanceof CanvasUnavailableError) {
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: error.message }],
+            structuredContent: { error: error.code, code: error.code },
+          };
+        }
         if (error instanceof RevisionRequiredError) {
           return {
             isError: true,
@@ -1183,7 +1189,7 @@ export function createServer(baseUrl = ""): McpServer {
     },
     async ({ deckId }) => {
       const deck = deckStore.get(deckId);
-      if (!deck) return unknownDeck(deckId);
+      if (!deck) return unknownDeck();
       return {
         content: [{ type: "text" as const, text: `Loaded deck ${deck.id} at revision ${deck.revision ?? 1}.` }],
         structuredContent: { deckId: deck.id, revision: deck.revision ?? 1, deck },

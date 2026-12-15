@@ -53,7 +53,7 @@ Open <http://localhost:8080/canvas>. For a hosted deployment, put the server beh
 | `PORT` | Listening port; defaults to `8788` locally and `8080` in the Docker image. |
 | `PUBLIC_URL` | External base URL for opening, saving and exporting canvases behind a proxy. `PUBLIC_BASE_URL` is also supported and takes precedence when both are nonempty. |
 | `DATA_DIR` | Deck storage directory, `./data` by default. Set to `memory` for temporary storage that is lost on restart. |
-| `DECK_TTL_MS` | Deck lifetime after the last save, in milliseconds. Defaults to `604800000` (7 days); set a positive integer to override it. This is expiration, not a guarantee of immediate disk deletion. |
+| `DOCUMENT_RETENTION` | How long canvases are kept after the last saved change. Defaults to `7d`; use a whole number followed by `m`, `h` or `d` (for example `15m`, `24h`, `30d`), from `1m` to `365d`. Opening, checking for updates, previewing and saving without changes do not extend it; creating a canvas, saving a change or restoring an earlier version does. Download links last up to 15 minutes, or less if retention is shorter. Restart after changing it; a shorter value also applies to canvases already saved on disk, and an invalid value stops startup. Use `DATA_DIR=memory` if canvases should not survive a restart. |
 | `CHROMIUM_PATH` | Path to Chrome or Chromium if not detected automatically. Already set in the Docker image. |
 | `CUSTOM_FONT_URLS` | Comma-separated web font stylesheet URLs to load in the editor and use in HTML and PDF exports. |
 | `EXTRA_FONT_HOSTS` | Comma-separated hostnames to allow for fonts referenced by imported documents or stylesheets. |

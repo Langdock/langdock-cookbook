@@ -1,4 +1,5 @@
 import { App } from "@modelcontextprotocol/ext-apps";
+import { CanvasUnavailableError, isCanvasUnavailableCode } from "./canvas-unavailable.ts";
 import type { CanvasViewport, LayoutState } from "./canvas-outline.ts";
 import { SlideEditor } from "./editor.ts";
 import { needsFlatten } from "./flatten.ts";
@@ -67,6 +68,25 @@ const hostedTitleEl = document.getElementById("hosted-loading-title") as HTMLEle
 const hostedDetailEl = document.getElementById("hosted-loading-detail") as HTMLElement | null;
 const hostedRetryBtn = document.getElementById("hosted-retry-btn") as HTMLButtonElement | null;
 const hostedStartBlankBtn = document.getElementById("hosted-start-blank-btn") as HTMLButtonElement | null;
+
+const recoveryBanner = document.getElementById("save-recovery")!;
+const recoveryMessage = document.getElementById("save-recovery-message")!;
+const recoveryButton = document.getElementById("save-recovery-btn") as HTMLButtonElement;
+const recoveryCopy = navigator.language.toLowerCase().startsWith("de") ? {
+  expired: "Diese Leinwand ist abgelaufen. Deine Änderungen sind noch hier.",
+  not_found: "Diese Leinwand ist nicht mehr verfügbar. Deine Änderungen sind noch hier.",
+  button: "Als neue Leinwand speichern",
+  failed: "Die neue Leinwand konnte nicht gespeichert werden. Deine Änderungen sind noch hier.",
+  saved: "Als neue Leinwand gespeichert",
+} : {
+  expired: "This canvas has expired. Your edits are still here.",
+  not_found: "This canvas is no longer available. Your edits are still here.",
+  button: "Save as a new canvas",
+  failed: "Couldn't save a new canvas. Your edits are still here.",
+  saved: "Saved as a new canvas",
+};
+recoveryButton.textContent = recoveryCopy.button;
+let unavailableDeckId: string | undefined;
 
 let hostedDeckLoaded = standalone;
 let pendingToolDeckId: string | null = null;
@@ -405,6 +425,10 @@ function handleRemoteDeck(remote: Deck, fromClientId?: string) {
 
 function watchDeck(deck: Deck) {
   const deckId = deck.id;
+  if (unavailableDeckId && deckId !== unavailableDeckId) {
+    unavailableDeckId = undefined;
+    recoveryBanner.hidden = true;
+  }
   if (deckId && activeStreamId && deckId !== activeStreamId) {
     lastSyncedRevision = 0;
     lastSyncedUpdatedAt = "";
@@ -581,12 +605,13 @@ async function putDeck(deck: Deck, expectedRevision = latestExpectedRevision()):
   }
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: string; currentRevision?: number } | null;
+    if (isCanvasUnavailableCode(body?.error)) throw new CanvasUnavailableError(body.error);
     if (body?.error === "revision_required" && typeof body.currentRevision === "number") {
       // We never learned this page's version: fetch the latest and merge instead of overwriting.
       const latest = await fetchDeckById(deck.id!);
       if (latest) throw new HttpRevisionConflictError(body.currentRevision, latest);
     }
-    throw new Error(body?.error ?? `Save failed (${response.status})`);
+    throw new Error("Could not save changes — please try again");
   }
   const saved = (await response.json()) as Deck;
   recordDeckVersion(saved);
@@ -642,7 +667,7 @@ async function resolveConflictAndRetry(
 }
 
 function saveStandalone() {
-  return queueSave(saveStandaloneNow);
+  return queueSave(() => saveCurrentCanvas(saveStandaloneNow));
 }
 
 async function saveStandaloneNow() {
@@ -679,7 +704,7 @@ async function saveStandaloneNow() {
  * once—never clobbering assistant edits or losing user edits.
  */
 function saveHosted() {
-  return queueSave(saveHostedNow);
+  return queueSave(() => saveCurrentCanvas(saveHostedNow));
 }
 
 async function saveHostedNow() {
@@ -741,14 +766,92 @@ async function saveHostedNow() {
   }
 }
 
+async function saveCurrentCanvas(saveNow: () => Promise<void>) {
+  const id = editor.deck.id;
+  if (id && id === unavailableDeckId) return;
+  try {
+    await saveNow();
+  } catch (error) {
+    if (!(error instanceof CanvasUnavailableError)) throw error;
+    if (id && editor.deck.id === id) {
+      unavailableDeckId = id;
+      recoveryMessage.textContent = recoveryCopy[error.code];
+      recoveryBanner.hidden = false;
+      setStatus(recoveryCopy[error.code]);
+    }
+    throw error;
+  }
+}
+
+async function createFromCurrentEdits(deck: Deck): Promise<Deck> {
+  const { id: _id, revision: _revision, ...draft } = deck;
+  if (serverBase) {
+    try {
+      const response = await fetch(`${serverBase}/api/decks`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ deck: draft }),
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!response.ok) throw new Error(recoveryCopy.failed);
+      const created = (await response.json()) as Deck;
+      if (!created.id) throw new Error(recoveryCopy.failed);
+      return created;
+    } catch (error) {
+      if (standalone || !hostConnected) throw error;
+    }
+  }
+  if (!hostConnected) throw new Error(recoveryCopy.failed);
+  // The app-only save tool mints a fresh ID when none is provided.
+  const result = await saveHostedDeck({
+    deck: draft,
+    serverBase: "",
+    hostConnected,
+    putDeck,
+    callSaveTool: (d) => app.callServerTool({ name: "save_deck", arguments: { deck: d, clientId } }) as Promise<ToolResultLike>,
+  });
+  if (!result.deckId) throw new Error(recoveryCopy.failed);
+  return result.deck ?? { ...draft, id: result.deckId, revision: result.revision };
+}
+
+recoveryButton.addEventListener("click", () => {
+  const oldId = unavailableDeckId;
+  recoveryButton.disabled = true;
+  void queueSave(async () => {
+    if (!oldId || editor.deck.id !== oldId) return;
+    const sent = editor.getDeck();
+    const created = await createFromCurrentEdits(sent);
+    if (editor.deck.id !== oldId) return;
+    // Keep the live editor and its undo history; only move it onto the new ID.
+    editor.adoptId(created.id!);
+    editor.deck.revision = created.revision;
+    lastSyncedRevision = 0;
+    lastSyncedUpdatedAt = "";
+    if (standalone) rememberDeckId(created.id!);
+    watchDeck(created);
+    markSaved(sent);
+    layoutState = editor.isFlattening || created.layoutState === "provisional" ? "provisional" : "ready";
+    void syncModelContext(created, layoutState);
+    setStatus(recoveryCopy.saved);
+  }).catch(() => {
+    recoveryMessage.textContent = recoveryCopy.failed;
+  }).finally(() => {
+    recoveryButton.disabled = false;
+  });
+});
+
 async function save() {
+  if (unavailableDeckId && editor.deck.id === unavailableDeckId) {
+    recoveryButton.focus();
+    return;
+  }
   editor.status = "Saving…";
   editor.render();
   if (standalone) {
     await saveStandalone();
   } else {
     await saveHosted();
-    editor.status = "Saved";
+    if (!unavailableDeckId) editor.status = "Saved";
   }
   editor.render();
 }
@@ -933,7 +1036,10 @@ document.getElementById("pdf-btn")!.addEventListener("click", () => {
   void downloadPdf().catch(() => setStatus("PDF export failed"));
 });
 document.getElementById("save-btn")!.addEventListener("click", () => {
-  void save().catch(() => setStatus("Couldn't save changes"));
+  void save().catch(error => {
+    if (error instanceof CanvasUnavailableError && !recoveryBanner.hidden) recoveryButton.focus();
+    else setStatus("Couldn't save changes");
+  });
 });
 document.getElementById("reset-btn")!.addEventListener("click", () => {
   void reset().catch(() => setStatus("Couldn't clear page"));
@@ -1188,7 +1294,7 @@ let flattenRetryAttempt = 0;
 const MAX_FLATTEN_RETRIES = 5;
 
 function scheduleFlattenRetry() {
-  if (flattenRetryAttempt >= MAX_FLATTEN_RETRIES) return;
+  if (unavailableDeckId || flattenRetryAttempt >= MAX_FLATTEN_RETRIES) return;
   flattenRetryAttempt += 1;
   window.clearTimeout(flattenRetryTimer);
   flattenRetryTimer = window.setTimeout(() => {

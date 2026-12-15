@@ -1,3 +1,4 @@
+import { CanvasUnavailableError, isCanvasUnavailableCode } from "./canvas-unavailable.ts";
 import { sampleDeck } from "./sample.ts";
 import {
   buildCanvasOutline,
@@ -596,7 +597,7 @@ export async function saveHostedDeck(options: {
         transport: "http",
       };
     } catch (error) {
-      if (error instanceof HttpRevisionConflictError) {
+      if (error instanceof HttpRevisionConflictError || error instanceof CanvasUnavailableError) {
         throw error;
       }
       httpError = error;
@@ -613,6 +614,7 @@ export async function saveHostedDeck(options: {
         | { code?: unknown; error?: unknown; currentRevision?: unknown; deck?: unknown }
         | undefined;
       const kind = structured?.code ?? structured?.error;
+      if (isCanvasUnavailableCode(kind)) throw new CanvasUnavailableError(kind);
       if ((kind === "revision_conflict" || kind === "revision_required") && typeof structured?.currentRevision === "number") {
         const latest = isDeckObject(structured.deck)
           ? structured.deck

@@ -11,11 +11,18 @@ import { fileURLToPath } from "node:url";
 import { deckToHtml, fileSlug } from "./src/html.ts";
 import { PDF_MIME, closePdfBrowser, deckToPdf, htmlToPdf } from "./src/pdf.ts";
 import { PPTX_MIME, deckToPptx } from "./src/pptx.ts";
-import { RevisionConflictError, RevisionRequiredError, deckStore, isValidDeckId } from "./src/store.ts";
+import { CanvasUnavailableError } from "./src/canvas-unavailable.ts";
+import { formatRetentionDuration } from "./src/retention.ts";
+import { RevisionConflictError, RevisionRequiredError, deckStore, isValidDeckId, retentionConfig } from "./src/store.ts";
 import { createServer, readCanvasHtml } from "./server.ts";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT ?? 8788);
+const { documentRetentionMs, downloadRetentionMs } = retentionConfig;
+const retention = {
+  document: formatRetentionDuration(documentRetentionMs), documentMs: documentRetentionMs,
+  download: formatRetentionDuration(downloadRetentionMs), downloadMs: downloadRetentionMs,
+};
 const activeSseClosers = new Set<() => void>();
 
 /** Close all open SSE responses immediately so HTTP server shutdown never hangs. */
@@ -104,13 +111,17 @@ export function createApp() {
   app.use(express.json({ limit: "32mb" }));
 
   app.get("/health", (_req, res) => {
-    res.type("text/plain").send("ok\n");
+    res.json({ status: "ok", retention });
   });
 
   // Standalone editor API (the MCP path goes through tools). Everything is
   // keyed by deck id; there is no server-wide current deck.
   app.post("/api/decks", async (req, res) => {
     try {
+      if (req.body?.deck) {
+        res.json(deckStore.create(req.body.deck, "user"));
+        return;
+      }
       const html = typeof req.body?.html === "string" ? req.body.html : "";
       const pptx = typeof req.body?.pptxBase64 === "string" ? req.body.pptxBase64 : "";
       const title = typeof req.body?.title === "string" ? req.body.title : undefined;
@@ -278,6 +289,10 @@ export function createApp() {
         deckStore.save(id, { ...body, id }, { source: "user", expectedRevision, clientId, requireRevision: true }),
       );
     } catch (error) {
+      if (error instanceof CanvasUnavailableError) {
+        res.status(error.code === "expired" ? 410 : 404).json({ error: error.code, message: error.message });
+        return;
+      }
       if (error instanceof RevisionRequiredError) {
         res.status(400).json({
           error: "revision_required",
@@ -449,6 +464,7 @@ async function start() {
     throw new Error("Missing dist/mcp-app.html. Run `pnpm build` first.");
   }
 
+  console.log(`Canvas retention: ${retention.document}; download links: up to ${retention.download}`);
   const app = createApp();
   const server = app.listen(port, "0.0.0.0", () => {
     console.log(`HTML slide canvas on http://0.0.0.0:${port}`);
@@ -461,6 +477,7 @@ async function start() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`Received ${signal}, shutting down…`);
+    deckStore.stopCleanup();
     void gracefulShutdown(server, { timeoutMs: 5_000 }).finally(() => {
       process.exit(0);
     });
