@@ -77,6 +77,9 @@ test("exportAssetPdf embeds editable source that readEmbeddedSource restores los
     },
   ];
 
+  const first = pages[0].blocks[0] as TextBlock;
+  first.groupId = "pair";
+  pages[0].blocks.push({ ...first, name: "p1-t2", position: { x: 15, y: 45 }, content: "Second grouped line" });
   const exported = await exportAssetPdf({ title: "Roundtrip Doc", version: 3, pages }, background);
   const restored = await readEmbeddedSource(exported);
 
@@ -89,6 +92,7 @@ test("exportAssetPdf embeds editable source that readEmbeddedSource restores los
   // Extract text via pdf.js and verify umlauts, Euro sign, and Eszett survived subset embedding.
   const extracted = await extractTextWithPdfjs(exported);
   assert.ok(extracted.includes("Präzise schneiden für 100 €"), `extracted text was: ${extracted}`);
+  assert.ok(extracted.includes("Second grouped line"));
   assert.ok(extracted.includes("ß"));
   assert.ok(extracted.includes("ä ö ü ß €"));
 });
@@ -140,13 +144,13 @@ test("lossless reopen: import -> export without edits -> readEmbeddedSource equa
   assert.equal(imported.report.designMode, true);
 
   const exported = await exportAssetPdf(
-    { title: "Sample One-Pager", version: 1, pages: imported.pages },
+    { title: "Sample Test", version: 1, pages: imported.pages },
     imported.background,
   );
   const reopened = await readEmbeddedSource(exported);
 
   assert.ok(reopened);
-  assert.equal(reopened.title, "Sample One-Pager");
+  assert.equal(reopened.title, "Sample Test");
   assert.equal(reopened.version, 1);
   assert.deepEqual(reopened.pages, imported.pages);
   assert.equal(Buffer.compare(reopened.background, imported.background), 0);
@@ -216,7 +220,7 @@ test("exportAssetPdf exports rectangle, ellipse, line, and qrcode blocks and rou
           position: { x: 15, y: 90 },
           width: 35,
           height: 35,
-          content: "https://langdock.com/pdf-editor",
+          content: "https://langdock.com/example",
           backgroundColor: "#ffffff",
           barColor: "#0033a0",
         },

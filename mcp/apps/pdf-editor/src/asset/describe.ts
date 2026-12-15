@@ -1,3 +1,5 @@
+import { getFontRegistry } from "./fonts.ts";
+import { diagnoseAssetPage, type Diagnostic } from "./diagnostics.ts";
 import type { AssetDoc, Block, ImportReport, LinearBarcodeType, OpResult, TableBlock } from "./types.ts";
 
 export interface DescribedTextBlock {
@@ -217,10 +219,14 @@ export type DescribedBlock =
   | DescribedSvgBlock;
 
 export interface DescribedPage {
+  blockCount: number;
+  shown: number;
+  total: number;
+  omitted: number;
   page: number;
   width: number;
   height: number;
-  blocks: DescribedBlock[];
+  blocks: (DescribedBlock | Pick<DescribedBlock, "name" | "type" | "x" | "y" | "width" | "height">)[];
 }
 
 export interface DescribedAsset {
@@ -230,7 +236,7 @@ export interface DescribedAsset {
   version: number;
   updatedAt: string;
   lastEditedBy: AssetDoc["lastEditedBy"];
-  origin: AssetDoc["origin"];
+  origin: "top-left";
   pages: DescribedPage[];
 }
 
@@ -596,34 +602,68 @@ function describeBlock(block: Block): { line: string; structured: DescribedBlock
 }
 
 /** Complete, compact description of an asset for `get_asset` (never includes base64). */
-export function describeAsset(doc: AssetDoc): { text: string; structured: DescribedAsset } {
-  const lines: string[] = [
-    `docId: ${doc.id} | title: ${doc.title} | version: ${doc.version} | lastEditedBy: ${doc.lastEditedBy}`,
-  ];
+export type InspectOptions = {
+  detail?: "outline" | "full";
+  mode?: "outline" | "full";
+  pages?: number[];
+  blockTypes?: string[];
+  blockNames?: string[];
+  query?: string;
+  includeFonts?: boolean;
+  includeDiagnostics?: boolean;
+};
+export function describeAsset(doc: AssetDoc, options: InspectOptions = {}): { text: string; structured: DescribedAsset } {
+  const { pages: filter, blockTypes, blockNames, query } = options;
+  const selected = doc.pages.filter((_, i) => !filter?.length || filter.includes(i + 1));
+  const dense = selected.length > 5 || selected.reduce((n, p) => n + p.blocks.length, 0) > 50;
+  const count = doc.pages.reduce((n, p) => n + p.blocks.length, 0);
+  const detail = options.detail ?? options.mode ?? (!blockNames?.length && !query && dense ? "outline" : "full");
+  const lines = [`docId: ${doc.id} | title: ${doc.title} | version: ${doc.version} | ${detail} (mm, top-left)`];
   const pages: DescribedPage[] = [];
-
-  for (let index = 0; index < doc.pages.length; index++) {
-    const page = doc.pages[index]!;
-    const pageNum = index + 1;
-    lines.push(`Page ${pageNum} (${fmt1(page.width)}×${fmt1(page.height)} mm):`);
-    const blocks: DescribedBlock[] = [];
-    if (page.blocks.length === 0) {
-      lines.push("- (no editable blocks)");
-    } else {
-      for (const block of page.blocks) {
-        const described = describeBlock(block);
-        lines.push(described.line);
-        blocks.push(described.structured);
-      }
+  const diagnostics: Diagnostic[] = [];
+  const fonts = new Set<string>(),
+    colors = new Set<string>(),
+    sizes = new Set<number>();
+  const freeSlots = [];
+  for (const [i, p] of doc.pages.entries()) {
+    const page = i + 1;
+    if (filter?.length && !filter.includes(page)) continue;
+    const blocks: DescribedPage["blocks"] = [];
+    lines.push(`Page ${page} (${fmt1(p.width)}×${fmt1(p.height)} mm):`);
+    let bottom = 0;
+    for (const b of [...p.blocks].sort((a, b) => a.position.y - b.position.y)) {
+      if (b.position.y - bottom >= 5)
+        freeSlots.push({ page, x: 0, y: round1(bottom), width: p.width, height: round1(b.position.y - bottom) });
+      bottom = Math.max(bottom, b.position.y + b.height);
     }
-    pages.push({
-      page: pageNum,
-      width: round1(page.width),
-      height: round1(page.height),
-      blocks,
-    });
+    if (p.height - bottom >= 5) freeSlots.push({ page, x: 0, y: round1(bottom), width: p.width, height: round1(p.height - bottom) });
+    for (const [zIndex, b] of p.blocks.entries()) {
+      if (b.type === "text") {
+        fonts.add(b.fontName);
+        colors.add(b.fontColor);
+        sizes.add(b.fontSize);
+      }
+      if (typeof b.color === "string" && b.color) colors.add(b.color);
+      if ((blockTypes?.length && !blockTypes.includes(b.type)) || (blockNames?.length && !blockNames.includes(b.name))) continue;
+      const { line, structured } = describeBlock(b);
+      const { name, type, x, y, width, height } = structured;
+      const text =
+        structured.type === "text"
+          ? structured.text
+          : structured.type === "table"
+            ? [...structured.head, ...structured.body.flat()].join(" ")
+            : "content" in structured
+              ? structured.content
+              : "";
+      if (query && !`${name} ${text}`.toLowerCase().includes(query.toLowerCase())) continue;
+      const outline = { name, type, x, y, width, height, zIndex, text: text.slice(0, 100) || undefined };
+      blocks.push(detail === "outline" ? outline : Object.assign(structured, { zIndex }));
+      lines.push(detail === "outline" ? `${name} [${type}] ${outline.text ?? ""}` : line);
+    }
+    if (options.includeDiagnostics !== false) diagnostics.push(...diagnoseAssetPage(p, page));
+    pages.push({ page, width: round1(p.width), height: round1(p.height), blocks,
+      blockCount: p.blocks.length, total: blocks.length, shown: blocks.length, omitted: 0 });
   }
-
   return {
     text: lines.join("\n"),
     structured: {
@@ -632,7 +672,19 @@ export function describeAsset(doc: AssetDoc): { text: string; structured: Descri
       version: doc.version,
       updatedAt: doc.updatedAt,
       lastEditedBy: doc.lastEditedBy,
-      origin: doc.origin,
+      mode: "design",
+      detail,
+      unit: "mm",
+      origin: "top-left",
+      assetOrigin: doc.origin,
+      pageCount: doc.pages.length,
+      blockCount: count,
+      recentBlockNames: doc.recentBlockNames,
+      designTokens: { fonts: [...fonts], colors: [...colors], fontSizes: [...sizes] },
+      freeSlots,
+      availableFonts: options.includeFonts === false ? undefined : getFontRegistry().entries.map((e) => e.key),
+      importWarnings: doc.importWarnings ?? doc.importReport?.warnings ?? [],
+      diagnostics: options.includeDiagnostics === false ? undefined : diagnostics,
       pages,
     },
   };
@@ -649,6 +701,14 @@ export function describeOpenAsset(doc: AssetDoc, report?: ImportReport, reopened
     lines.push(`Opened "${doc.title}" in design mode.`);
   }
   lines.push(`docId: ${doc.id} | mode: design | version: ${doc.version}`);
+
+  const byName = new Map(doc.pages.flatMap((p, i) => p.blocks.map(b => [b.name, { block: b, page: i + 1 }] as const)));
+  const recent = doc.recentBlockNames ?? [...byName.keys()].slice(-5);
+  for (const name of recent.filter(n => byName.has(n)).slice(0, 10)) {
+    const { block, page } = byName.get(name)!;
+    const preview = block.type === "text" ? " " + JSON.stringify(block.content.slice(0, 60)) : "";
+    lines.push(`${doc.recentBlockNames ? "Recent" : "Block"} on page ${page}: ${name} [${block.type}]${preview}`);
+  }
 
   for (let index = 0; index < doc.pages.length; index++) {
     const page = doc.pages[index]!;
@@ -673,12 +733,7 @@ export function describeOpenAsset(doc: AssetDoc, report?: ImportReport, reopened
       ) {
         barcodeCount++;
       } else if (block.type === "table") tableCount++;
-      else if (
-        block.type === "checkbox" ||
-        block.type === "radioGroup" ||
-        block.type === "date" ||
-        block.type === "time"
-      ) {
+      else if (block.type === "checkbox" || block.type === "radioGroup" || block.type === "date" || block.type === "time") {
         fieldCount++;
       } else if (block.type === "svg") svgCount++;
       else shapeCount++;
@@ -725,22 +780,16 @@ export function describeTouchupFallback(docId: string, title: string, pageCount:
 }
 
 /** Per-op report for `apply_asset_edits`. */
-export function describeApplyResults(doc: AssetDoc, results: OpResult[], changed: boolean): string {
+export function describeApplyResults(doc: AssetDoc, results: OpResult[], changed: boolean, visibility?: string): string {
   const applied = results.filter((r) => r.ok).length;
   const rejected = results.length - applied;
   const lines: string[] = [`version: ${doc.version} (${applied} applied, ${rejected} rejected)`];
+  lines.push(changed ? visibility ?? `Saved (v${doc.version}).` : "No effective changes were made.");
   for (const r of results) {
     const target = r.block ? ` ${r.block}` : r.page !== undefined ? ` page ${r.page}` : "";
     lines.push(
-      r.ok
-        ? `${r.index}. ${r.op}${target}: applied`
-        : `${r.index}. ${r.op}${target}: rejected: ${r.message ?? "invalid op"}`,
+      r.ok ? `${r.index}. ${r.op}${target}: applied` : `${r.index}. ${r.op}${target}: rejected: ${r.message ?? "invalid op"}`,
     );
   }
-  lines.push(
-    changed
-      ? "The user sees the change live in the open editor."
-      : "No effective changes were made; the open editor is unchanged.",
-  );
   return lines.join("\n");
 }

@@ -57,6 +57,8 @@ test("hsvToRgb / rgbToHsv / hsvToHex / hexToHsv handle primary colors, neutrals,
 
 test("extractDocumentColors collects unique normalized colors in order and skips transparent", () => {
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     title: "Test",
     source: "user",
     updatedAt: "2026-01-01T00:00:00Z",

@@ -33,6 +33,7 @@ export type TextItem = {
   /** pt */
   fontSize: number;
   bold: boolean;
+  fontFamily?: string;
 };
 
 export type PageBitmap = { url: string; width: number; height: number; scale: number; canvas: HTMLCanvasElement };
@@ -117,8 +118,8 @@ export class PdfSource {
 
   private async renderPage(sourceIndex: number, rotation: Rotation, scale: number): Promise<PageBitmap> {
     const page = await this.doc.getPage(sourceIndex + 1);
-    const base = page.getViewport({ scale: 1, rotation: page.rotate + rotation });
-    const viewport = page.getViewport({ scale, rotation: page.rotate + rotation });
+    const base = page.getViewport({ scale: 1 / page.userUnit, rotation: page.rotate + rotation });
+    const viewport = page.getViewport({ scale: scale / page.userUnit, rotation: page.rotate + rotation });
     const canvas = document.createElement("canvas");
     canvas.width = Math.ceil(viewport.width);
     canvas.height = Math.ceil(viewport.height);
@@ -144,7 +145,7 @@ export class PdfSource {
 
   private async readText(sourceIndex: number, rotation: Rotation): Promise<TextItem[]> {
     const page = await this.doc.getPage(sourceIndex + 1);
-    const viewport = page.getViewport({ scale: 1, rotation: page.rotate + rotation });
+    const viewport = page.getViewport({ scale: 1 / page.userUnit, rotation: page.rotate + rotation });
     const content = await page.getTextContent();
     const items: TextItem[] = [];
     for (const raw of content.items) {
@@ -184,6 +185,7 @@ export class PdfSource {
         width: Math.max(...xs) - x,
         height: Math.max(...ys) - y,
         fontSize: h,
+        fontFamily: style?.fontFamily ?? raw.fontName,
         bold: /bold|black|heavy|semibold|demi/i.test(`${style?.fontFamily ?? ""} ${raw.fontName}`),
       });
     }
@@ -210,7 +212,11 @@ function mergeLines(items: TextItem[]): TextItem[] {
         last.y = top;
         last.height = bottom - top;
         last.fontSize = Math.max(last.fontSize, item.fontSize);
-        last.bold = last.bold || item.bold;
+        // Preserve the dominant style rather than promoting one emphasized word.
+        if (item.width > last.width / 2) {
+          last.bold = item.bold;
+          last.fontFamily = item.fontFamily;
+        }
         continue;
       }
     }

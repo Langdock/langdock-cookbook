@@ -91,7 +91,7 @@ function mockReq(headers: Record<string, string | undefined>, protocol = "http")
 
 test("publicBaseUrl prevents x-forwarded-* spoofing unless TRUST_PROXY is enabled and enforces ALLOWED_HOSTS and PUBLIC_URL", async () => {
   await withEnv(
-    { PUBLIC_URL: undefined, TRUST_PROXY: undefined, ALLOWED_HOSTS: undefined },
+    { PUBLIC_URL: undefined, RAILWAY_PUBLIC_DOMAIN: undefined, TRUST_PROXY: undefined, ALLOWED_HOSTS: undefined },
     () => {
       const req = mockReq({
         host: "app.example.com:8789",
@@ -106,7 +106,7 @@ test("publicBaseUrl prevents x-forwarded-* spoofing unless TRUST_PROXY is enable
   );
 
   await withEnv(
-    { PUBLIC_URL: undefined, TRUST_PROXY: "true", ALLOWED_HOSTS: "trusted.example.com" },
+    { PUBLIC_URL: undefined, RAILWAY_PUBLIC_DOMAIN: undefined, TRUST_PROXY: "true", ALLOWED_HOSTS: "trusted.example.com" },
     () => {
       const trusted = mockReq({
         host: "internal:8080",
@@ -125,7 +125,7 @@ test("publicBaseUrl prevents x-forwarded-* spoofing unless TRUST_PROXY is enable
   );
 
   await withEnv(
-    { PUBLIC_URL: "https://canonical.example.com/pdf/", TRUST_PROXY: "true", ALLOWED_HOSTS: "ignored.example.com" },
+    { PUBLIC_URL: "https://canonical.example.com/pdf/", RAILWAY_PUBLIC_DOMAIN: "ignored.up.railway.app", TRUST_PROXY: "true" },
     () => {
       const req = mockReq({ host: "evil.com", "x-forwarded-host": "evil.com", "x-forwarded-proto": "http" });
       assert.equal(publicBaseUrl(req), "https://canonical.example.com/pdf");
@@ -136,7 +136,7 @@ test("publicBaseUrl prevents x-forwarded-* spoofing unless TRUST_PROXY is enable
 // ---- 2. CORS Allowlist ----
 
 test("CORS allowlists null, same origin, and ALLOWED_ORIGINS while rejecting arbitrary origins and preserving * on /assets", async () => {
-  await withEnv({ ALLOWED_ORIGINS: "https://partner.example.com", PUBLIC_URL: undefined }, async () => {
+  await withEnv({ ALLOWED_ORIGINS: "https://partner.example.com", PUBLIC_URL: undefined, RAILWAY_PUBLIC_DOMAIN: undefined }, async () => {
     await withServer(() => createApp({ requireEditorHtml: true }), async (baseUrl) => {
       const evilRes = await fetch(`${baseUrl}/api/fonts`, { headers: { Origin: "https://evil.com" } });
       assert.equal(evilRes.status, 200);

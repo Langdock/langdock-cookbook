@@ -1,8 +1,9 @@
 {
-  "name": "pdf-editor",
+  "name": "pdf-editor-app",
   "version": "0.2.0",
+  "private": true,
   "type": "module",
-  "description": "MCP App: Dual-mode PDF & Asset Editor (Design Mode + Touch-Up Mode with local OCR)",
+  "description": "MCP App: Langdock PDF editor. Design mode (PDF importer + pdfme) for generated assets, touch-up mode (annotate, sign, pages) on pdf.js + pdf-lib",
   "scripts": {
     "dev": "concurrently --raw \"cross-env NODE_ENV=development vite build --watch\" \"tsx watch main.ts\"",
     "build": "vite build",
@@ -11,7 +12,10 @@
     "smoke:mcp": "node scripts/mcp-smoke.mjs",
     "smoke:ui": "node scripts/ui-smoke.mjs",
     "fidelity": "node scripts/fidelity.mjs",
-    "ocr:models": "node scripts/fetch-ocr-models.mjs"
+    "ocr:models": "node scripts/fetch-ocr-models.mjs",
+    "pretest": "test -f dist/mcp-app.html || pnpm build",
+    "sync:guides": "tsx scripts/sync-pdf-guides.ts",
+    "check:guides": "tsx scripts/sync-pdf-guides.ts --check"
   },
   "engines": {
     "node": ">=20"
@@ -31,6 +35,7 @@
     "onnxruntime-node": "1.22.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.3.289",
+    "re2js": "^2.11.0",
     "sharp": "^0.35.4",
     "tsx": "^4.20.5",
     "zod": "^3.25.76"
@@ -47,5 +52,10 @@
     "vite": "^7.1.5",
     "vite-plugin-singlefile": "^2.3.0"
   },
-  "license": "ISC"
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "onnxruntime-node"
+    ]
+  }
 }

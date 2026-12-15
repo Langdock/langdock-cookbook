@@ -1,3 +1,5 @@
+import { canGroup, type Member } from "./grouping.ts";
+
 export type ContextMenuItem =
   | {
       kind: "item";
@@ -201,4 +203,15 @@ export function showContextMenu(clientX: number, clientY: number, items: Context
   };
 
   menu.focus({ preventScroll: true });
+}
+
+export function groupingActions(items: Member[], change: (ungroup: boolean) => void): ContextMenuItem[] {
+  const actions: ContextMenuItem[] = [];
+  const mod = modKeyLabel();
+  if (canGroup(items))
+    actions.push({ kind: "item", id: "group", label: "Group", shortcut: `${mod}G`, action: () => change(false) });
+  if (items.some((i) => i.groupId))
+    actions.push({ kind: "item", id: "ungroup", label: "Ungroup", shortcut: `${mod}⇧G`, action: () => change(true) });
+  if (actions.length) actions.push({ kind: "separator" });
+  return actions;
 }

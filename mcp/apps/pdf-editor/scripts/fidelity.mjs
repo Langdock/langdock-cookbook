@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Round-trip fidelity check: import a PDF -> export it -> rasterise original and exported at 100 dpi
- * -> compare pixel-by-pixel (strict and 1px-tolerant, threshold 32).
+ * -> compare pixel-by-pixel (strict and 1px-tolerant, threshold 32, matching measure.py).
  *
  * Usage: node scripts/fidelity.mjs <in.pdf> [outDir]
  */
@@ -49,7 +49,7 @@ function clamp(v, lo, hi) {
 }
 
 /**
- * Compare two RGB buffers of identical dimensions:
+ * Compare two RGB buffers of identical dimensions using the same metrics as measure.py:
  * - strict: max channel abs diff > threshold
  * - tolerant: pixel differs from every pixel in the 3x3 neighbourhood of the other image (symmetric)
  */

@@ -78,6 +78,8 @@ test("docToPdf skips drawing when watermark opacity is 0", async () => {
 test("docToPdf draws watermark with defaults and custom options across blank and rotated source pages", async () => {
   const source = await makeSourcePdf([0, 90, 180, 270]);
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     title: "Watermarked",
     source: "user",
     updatedAt: new Date().toISOString(),
@@ -150,6 +152,8 @@ const ONE_BY_ONE_PNG = new Uint8Array(
 test("docToPdf draws arrow via points, x2/y2, with and without arrowhead, and across rotations", async () => {
   const source = await makeSourcePdf([0, 90, 180, 270]);
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     title: "Arrows",
     source: "user",
     updatedAt: new Date().toISOString(),
@@ -373,6 +377,8 @@ test("docToPdf writes document metadata including keywords split and title fallb
 test("docToPdf renders headerFooter slots, pageNumbers, startPage, tokens, and cropBox across rotations", async () => {
   const source = await makeSourcePdf([0, 90, 180, 270]);
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     title: "Annual Report",
     source: "user",
     updatedAt: new Date().toISOString(),
@@ -515,6 +521,8 @@ test("hasRedactions and docToPdf true redaction replace source content with rast
     link: "https://example.com/redacted",
   };
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     title: "Redacted Doc",
     source: "user",
     updatedAt: new Date().toISOString(),
@@ -575,6 +583,8 @@ test("hasRedactions and docToPdf true redaction replace source content with rast
 test("docToPdf embeds barcode components across rotations and skips invalid barcode payloads gracefully", async () => {
   const source = await makeSourcePdf([0, 90, 180, 270]);
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     title: "Barcodes",
     source: "user",
     updatedAt: new Date().toISOString(),
@@ -704,6 +714,8 @@ async function extractTextWithPdfjs(bytes: Uint8Array): Promise<string> {
 
 test("docToPdf embeds bundled regular and bold fonts with non-ASCII text while keeping Helvetica default", async () => {
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     id: "fonts-doc",
     title: "Bundled Fonts",
     source: "agent",

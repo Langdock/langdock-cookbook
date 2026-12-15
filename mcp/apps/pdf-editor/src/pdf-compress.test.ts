@@ -186,7 +186,7 @@ test("POST /api/docs/:id/compress skips createFromPdf on already-compact docs an
       const compactRes = await fetch(`${baseUrl}/api/docs/${compactDoc.id}/compress`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ doc: compactDoc, level: "medium" }),
+        body: JSON.stringify({ doc: compactDoc, baseVersion: compactDoc.version, level: "medium" }),
       });
       assert.equal(compactRes.status, 200);
       const compactBody = (await compactRes.json()) as {
@@ -229,7 +229,7 @@ test("POST /api/docs/:id/compress skips createFromPdf on already-compact docs an
     const unmodRes = await fetch(`${baseUrl}/api/docs/${heavyDoc.id}/compress`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ doc: heavyDoc, level: "medium" }),
+      body: JSON.stringify({ doc: heavyDoc, baseVersion: heavyDoc.version, level: "medium" }),
     });
     assert.equal(unmodRes.status, 200);
     const unmodBody = (await unmodRes.json()) as {
@@ -254,7 +254,7 @@ test("POST /api/docs/:id/compress skips createFromPdf on already-compact docs an
     const modRes = await fetch(`${baseUrl}/api/docs/${heavyDoc.id}/compress`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ doc: modifiedDoc, level: "strong" }),
+      body: JSON.stringify({ doc: modifiedDoc, baseVersion: modifiedDoc.version, level: "strong" }),
     });
     assert.equal(modRes.status, 200);
     const modBody = (await modRes.json()) as {

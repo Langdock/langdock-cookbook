@@ -273,6 +273,8 @@ test("docToPdf server-side pdftoppm redaction fallback strips original text and 
   };
 
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     title: "Server Redact Test",
     source: "user",
     updatedAt: new Date().toISOString(),

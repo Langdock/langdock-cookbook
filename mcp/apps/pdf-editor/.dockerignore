@@ -3,6 +3,5 @@ dist
 .git
 .env
 .env.*
-models
-*.log
 .DS_Store
+models/ocr

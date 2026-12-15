@@ -289,6 +289,8 @@ test("docToPdf preserves interactive AcroForms across page reordering, dropping,
   // Source has page 0 (full_name, notes, agree, plan) and page 1 (country, tags).
   // Reorder to: [page 1, blank page, page 1 (duplicate)] and drop page 0.
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     title: "Form Reorder Test",
     source: "user",
     updatedAt: new Date().toISOString(),
@@ -299,7 +301,16 @@ test("docToPdf preserves interactive AcroForms across page reordering, dropping,
     pages: [
       { id: "p-src-1", name: "Page 2", sourceIndex: 1, width: 600, height: 800, rotation: 0, background: "#ffffff", components: [] },
       blankPage(600, 800, "Blank Middle"),
-      { id: "p-src-1-dup", name: "Page 2 Dup", sourceIndex: 1, width: 600, height: 800, rotation: 0, background: "#ffffff", components: [] },
+      {
+        id: "p-src-1-dup",
+        name: "Page 2 Dup",
+        sourceIndex: 1,
+        width: 600,
+        height: 800,
+        rotation: 0,
+        background: "#ffffff",
+        components: [],
+      },
     ],
   };
 
@@ -321,6 +332,8 @@ test("docToPdf preserves interactive AcroForms across page reordering, dropping,
 test("docToPdf flattens AcroForms when doc.flattenForms or options.flatten is true", async () => {
   const sourceBytes = await makeAllFieldsPdf();
   const doc: PdfDoc = {
+    version: 1,
+    lastEditedBy: "user",
     title: "Flatten Test",
     source: "user",
     updatedAt: new Date().toISOString(),

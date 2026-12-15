@@ -1,21 +1,50 @@
+import { preserveGroupPositions, expandGroups, freshGroups, setGroup, translation } from "./grouping.ts";
 import type { Font, Schema, Template } from "@pdfme/common";
 import { barcodes, checkbox, date, ellipse, image, line, radioGroup, rectangle, svg, table, text, time } from "@pdfme/schemas";
 import { Designer } from "@pdfme/ui";
 import { canonical, describeAssetChanges } from "./asset-context.ts";
-import { closeContextMenu, isTextInputTarget, modKeyLabel, showContextMenu, type ContextMenuItem } from "./context-menu.ts";
-import type { AssetDoc, AssetPage, BarcodeBlock, BarcodeType, Block, BlockAlignment, DistributeAxis } from "./asset/types.ts";
+import {
+  groupingActions,
+  closeContextMenu,
+  isTextInputTarget,
+  modKeyLabel,
+  showContextMenu,
+  type ContextMenuItem,
+} from "./context-menu.ts";
+import type {
+  AssetDoc,
+  AssetPage,
+  BarcodeBlock,
+  BarcodeType,
+  Block,
+  BlockAlignment,
+  DistributeAxis,
+} from "./asset/types.ts";
 import { validateBarcodeContent } from "./asset/validate.ts";
 import { openBarcodeModal, type BarcodeDialogFormat } from "./doc-dialogs.ts";
+import type { ModelContextPayload, ModelContextSelection } from "./model-context.ts";
 import { toPngDataUrl } from "./pdf-render.ts";
+import {
+  MAX_CONFLICT_RETRIES,
+  mergeAssetPagesThreeWay,
+  rebaseAssetHistory,
+  runWithConflictRetry,
+  SYNC_COPY,
+} from "./sync-merge.ts";
 
 /** What the editor needs from the page around it (MCP host or standalone). */
 export interface AssetEditorHost {
   /** Absolute URL of our server ("" when unknown). */
   serverBase: string;
-  /** Short note for the model about what the user did (`ui/update-model-context`). */
-  shareChanges(text: string, docId: string): void;
+  /** Per-window identifier used to avoid self-echoes during live sync. */
+  clientId?: string;
+  /** Rich, bounded context update for the model (`ui/update-model-context`). */
+  shareChanges(payload: ModelContextPayload): void;
   /** Open a URL the way the surface allows (link click standalone, host otherwise). */
   openUrl(url: string): Promise<boolean>;
+  /** App-only fallback hydration when the direct server URL is unavailable. */
+  switchToTouchup?(sourceId: string, target: string): Promise<void>;
+  loadAsset?(docId: string, includeBackground?: boolean): Promise<{ doc: AssetDoc; background?: Uint8Array<ArrayBuffer> } | null>;
 }
 
 interface FontInfo {
@@ -26,7 +55,9 @@ interface FontInfo {
 
 const SAVE_DELAY_MS = 800;
 const RETRY_DELAY_MS = 3000;
-const GONE_MESSAGE = "This asset is no longer on the server. Download is unavailable; re-open the asset.";
+const POLL_CONNECTED_MS = 5000;
+const POLL_DISCONNECTED_MS = 1500;
+const GONE_MESSAGE = SYNC_COPY.documentGone;
 const MAX_SVG_BYTES = 5 * 1024 * 1024;
 const SVG_START_RE = /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg(?:\s|>|\/)/i;
 const SVG_SCRIPT_RE = /<script\b/i;
@@ -41,17 +72,10 @@ function is1dBarcodeType(type: BarcodeType): boolean {
   return BARCODE_1D_TYPES.has(type);
 }
 
-/** The server's `{ error }` text, or the status text when the body is not JSON (e.g. a proxy's 413 page). */
-async function errorText(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { error?: unknown };
-    if (typeof body.error === "string" && body.error) return body.error;
-  } catch {
-    // Not JSON: fall through.
-  }
-  return response.statusText || `HTTP ${response.status}`;
+// Never echo a server or library error into the editor.
+function saveProblem(status: number) {
+  return status === 413 ? "This file is too large to save. Try using smaller pictures." : SYNC_COPY.couldNotSave;
 }
-const POLL_MS = 1500;
 const HISTORY_LIMIT = 50;
 /** Right-hand property panel starts open from this width up; below it the page needs the room. */
 const SIDEBAR_MIN_WIDTH = 900;
@@ -80,18 +104,18 @@ let fontsLoaded: Promise<{ fonts: Font; fallbackKey: string }> | undefined;
 function loadFonts(base: string) {
   fontsLoaded ??= (async () => {
     const response = await fetch(`${base}/api/fonts`);
-    if (!response.ok) throw new Error(`Fonts failed to load (${response.status})`);
+    if (!response.ok) throw new Error(SYNC_COPY.couldNotLoadFonts);
     const { fonts: list } = (await response.json()) as { fonts: FontInfo[] };
     const fonts: Font = {};
     await Promise.all(
       list.map(async (font) => {
         const file = await fetch(new URL(font.url, `${base}/`));
-        if (!file.ok) throw new Error(`Font ${font.key} failed to load (${file.status})`);
+        if (!file.ok) throw new Error(SYNC_COPY.couldNotLoadFonts);
         fonts[font.key] = { data: new Uint8Array(await file.arrayBuffer()), ...(font.fallback ? { fallback: true } : {}) };
       }),
     );
     const fallbackKey = list.find((font) => font.fallback)?.key ?? list[0]?.key;
-    if (!fallbackKey) throw new Error("The server has no fonts");
+    if (!fallbackKey) throw new Error(SYNC_COPY.couldNotLoadFonts);
     fonts[fallbackKey]!.fallback = true;
     return { fonts, fallbackKey };
   })().catch((error) => {
@@ -303,8 +327,11 @@ export class AssetEditor {
   private background = new Uint8Array();
   private fallbackKey = "";
   private fontKeys = new Set<string>();
+  private readonly clientId: string;
   /** Pages as the designer holds them now. */
   private local: AssetPage[] = [];
+  /** Last confirmed server pages, used as the base for 3-way merges and Undo rebasing. */
+  private serverPages: AssetPage[] = [];
   /** Canonical JSON of the pages the server has (what we loaded or last sent). */
   private serverJson = "";
   /** The document as the assistant last left it, for the model-context diff. */
@@ -319,8 +346,12 @@ export class AssetEditor {
   private applying = false;
   private timer: number | undefined;
   private poll: number | undefined;
+  private eventSource: EventSource | undefined;
+  private sseConnected = false;
+  private sseDisconnected = false;
   private queue: Promise<void> = Promise.resolve();
   private checking = false;
+  private syncError: string | null = null;
   private lastContext = "";
   /**
    * Set when the server refused a save for good (gone, invalid, too large): autosave stops
@@ -355,6 +386,7 @@ export class AssetEditor {
     private readonly root: HTMLElement,
     private readonly host: AssetEditorHost,
   ) {
+    this.clientId = host.clientId ?? crypto.randomUUID();
     this.stage = this.el("design-stage");
     this.statusEl = this.el("design-status");
     this.el("design-add-text").addEventListener("click", () => this.addText());
@@ -384,13 +416,40 @@ export class AssetEditor {
     this.syncSnapButton();
     this.syncZoomControls();
 
+    // Keep the secondary button from replacing a marquee selection. Shift
+    // toggles a whole group, including when its selection frame is on top.
+    this.stage.addEventListener(
+      "mousedown",
+      (event) => {
+        if (!this.designer || (event.button !== 2 && !(event.button === 0 && event.shiftKey))) return;
+        const hit = this.resolveCanvasHit(event);
+        if (!hit?.block) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.button === 2) return;
+        const pageIndex = hit.pageIndex;
+        const selected = new Set(
+          this.selectedBlocks()
+            .filter((s) => s.pageIndex === pageIndex)
+            .map((s) => s.block.name),
+        );
+        const removing = selected.has(hit.block.name);
+        for (const b of this.local[pageIndex].blocks) {
+          if (b.name !== hit.block.name && !(hit.block.groupId && b.groupId === hit.block.groupId)) continue;
+          if (removing) selected.delete(b.name);
+          else selected.add(b.name);
+        }
+        this.designer.selectSchemas([...selected], { pageIndex, scroll: false });
+      },
+      true,
+    );
     this.stage.addEventListener("contextmenu", (event) => this.onContextMenu(event));
     this.stage.addEventListener("dblclick", (event) => this.onStageDoubleClick(event), true);
     this.el<HTMLInputElement>("design-image-file").addEventListener("change", (event) => {
       const input = event.target as HTMLInputElement;
       const file = input.files?.[0];
       input.value = "";
-      if (file) void this.addImage(file).catch((error) => this.setStatus(error instanceof Error ? error.message : "Could not add the image"));
+      if (file) void this.addImage(file).catch(() => this.setStatus("Could not add the image"));
     });
     this.el("design-undo").addEventListener("click", () => this.step(-1));
     this.el("design-redo").addEventListener("click", () => this.step(1));
@@ -459,9 +518,11 @@ export class AssetEditor {
     this.selectToken++;
     this.currentPage = 0;
     this.pageMutating = false;
+    this.disconnectSse();
     window.clearInterval(this.poll);
     window.clearTimeout(this.timer);
     this.poll = this.timer = undefined;
+    this.syncError = null;
     this.designer?.destroy();
     this.designer = undefined;
     this.docId = undefined;
@@ -487,24 +548,49 @@ export class AssetEditor {
     return `${this.host.serverBase}/api/assets/${encodeURIComponent(this.docId!)}${path}`;
   }
 
+  private async hydrateAsset(docId: string, includeBackground: boolean): Promise<{ doc: AssetDoc; background?: Uint8Array<ArrayBuffer> } | null> {
+    if (this.host.serverBase) {
+      try {
+        const docResponse = await fetch(`${this.host.serverBase}/api/assets/${encodeURIComponent(docId)}`, { cache: "no-store" });
+        if (docResponse.status === 404) throw new Error(GONE_MESSAGE);
+        if (docResponse.ok) {
+          const { doc } = (await docResponse.json()) as { doc: AssetDoc };
+          let background: Uint8Array<ArrayBuffer> | undefined;
+          if (includeBackground) {
+            const bgResponse = await fetch(`${this.host.serverBase}/api/assets/${encodeURIComponent(docId)}/background.pdf?v=${doc.version}`, { cache: "no-store" });
+            if (bgResponse.ok) {
+              background = new Uint8Array(await bgResponse.arrayBuffer());
+            }
+          }
+          if (!includeBackground || background) return { doc, background };
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message === GONE_MESSAGE) throw error;
+        // Fall through to app-only hydration.
+      }
+    }
+    if (this.host.loadAsset) {
+      return await this.host.loadAsset(docId, includeBackground);
+    }
+    return null;
+  }
+
   private async mount(docId: string): Promise<void> {
     await this.release();
-    if (!this.host.serverBase) {
-      this.setStatus("Cannot reach the editor server");
+    if (!this.host.serverBase && !this.host.loadAsset) {
+      this.setStatus(SYNC_COPY.couldNotOpen);
       return;
     }
     this.setStatus("Loading…");
     this.docId = docId;
     try {
-      const [docResponse, backgroundResponse, fonts] = await Promise.all([
-        fetch(this.url("")),
-        fetch(this.url("/background.pdf"), { cache: "no-store" }),
-        loadFonts(this.host.serverBase),
+      const [hydrated, fonts] = await Promise.all([
+        this.hydrateAsset(docId, true),
+        this.host.serverBase ? loadFonts(this.host.serverBase).catch(() => ({ fonts: {} as Font, fallbackKey: "" })) : Promise.resolve({ fonts: {} as Font, fallbackKey: "" }),
       ]);
-      if (!docResponse.ok) throw new Error(docResponse.status === 404 ? "This asset is no longer on the server" : `Asset failed to load (${docResponse.status})`);
-      if (!backgroundResponse.ok) throw new Error(`Background failed to load (${backgroundResponse.status})`);
-      const { doc } = (await docResponse.json()) as { doc: AssetDoc };
-      this.background = new Uint8Array(await backgroundResponse.arrayBuffer());
+      if (!hydrated?.doc || !hydrated.background) throw new Error(SYNC_COPY.couldNotOpen);
+      const { doc } = hydrated;
+      this.background = hydrated.background;
       this.fallbackKey = fonts.fallbackKey;
       this.fontKeys = new Set(Object.keys(fonts.fonts));
       this.el("design-title").textContent = doc.title;
@@ -512,6 +598,7 @@ export class AssetEditor {
       this.cursor = -1;
       this.currentPage = 0;
       this.pageMutating = false;
+      this.syncError = null;
       this.adopt(doc);
       this.stage.replaceChildren();
       const stageWidth = this.stage.clientWidth;
@@ -554,8 +641,26 @@ export class AssetEditor {
       this.designer.onPageChange(({ currentPage }) => {
         this.currentPage = currentPage;
         this.syncPageControls();
+        this.shareChanges();
       });
-      this.designer.onChangeSelection(() => this.scheduleBarcodeSidebarSync());
+      this.designer.onChangeSelection(({ schemas, pageIndex }) => {
+        const page = this.local[pageIndex];
+        if (page && schemas.length && !this.applying) {
+          const names = new Set(schemas.map((s) => s.name));
+          const members = expandGroups(
+            page.blocks,
+            page.blocks.filter((b) => names.has(b.name)),
+          );
+          if (members.length > names.size) {
+            this.designer?.selectSchemas(
+              members.map((b) => b.name),
+              { pageIndex, scroll: false },
+            );
+          }
+        }
+        this.scheduleBarcodeSidebarSync();
+        this.shareChanges();
+      });
       this.zoomObserver?.disconnect();
       this.zoomObserver = new MutationObserver((records) => {
         if (this.barcodeSidebarCard && records.every((r) => this.barcodeSidebarCard!.contains(r.target))) {
@@ -573,13 +678,15 @@ export class AssetEditor {
       });
       this.syncPageControls();
       this.syncZoomControls();
-      this.poll = window.setInterval(() => void this.checkVersion(), POLL_MS);
-      this.setStatus("Saved");
+      this.connectSse(docId);
+      this.setStatus(doc.sourceDocId ? "Switched to editable layout view" : SYNC_COPY.saved);
+      this.shareChanges();
     } catch (error) {
       this.fontKeys.clear();
       this.linkByBlockName.clear();
       this.docId = undefined;
-      this.setStatus(error instanceof Error ? error.message : "Could not open the asset");
+      const gone = error instanceof Error && error.message === GONE_MESSAGE;
+      this.setStatus(gone ? GONE_MESSAGE : SYNC_COPY.couldNotOpen);
       throw error;
     }
   }
@@ -672,9 +779,11 @@ export class AssetEditor {
   /** Take a server document as the new truth: version, baseline, history. Does not touch the Designer. */
   private adopt(doc: AssetDoc) {
     this.blocked = undefined;
+    this.syncError = null;
     this.version = doc.version;
-    this.local = doc.pages;
-    this.syncLinksFromPages(doc.pages);
+    this.local = structuredClone(doc.pages);
+    this.serverPages = structuredClone(doc.pages);
+    this.syncLinksFromPages(this.local);
     this.serverJson = canonical(doc.pages);
     this.baseline = structuredClone(doc.pages);
     this.savedNames = namesOf(doc.pages);
@@ -794,6 +903,12 @@ export class AssetEditor {
       return;
     }
     if (!(event.ctrlKey || event.metaKey)) return;
+    if (!event.altKey && event.key.toLowerCase() === "g") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.changeGroup(event.shiftKey);
+      return;
+    }
     if (event.code === "BracketLeft" || event.code === "BracketRight") {
       const sel = this.selectedBlock();
       if (!sel) return;
@@ -857,7 +972,7 @@ export class AssetEditor {
     if (!file) return;
     event.preventDefault();
     this.pendingImagePosition = undefined;
-    void this.addImage(file).catch((error) => this.setStatus(error instanceof Error ? error.message : "Could not paste the image"));
+    void this.addImage(file).catch(() => this.setStatus("Could not paste the image"));
   }
 
   // ---- user edits -> server ----
@@ -870,9 +985,12 @@ export class AssetEditor {
       return;
     }
     let nextPages = this.pagesOf(template);
-    if (this.snapToGrid && !this.isEditing()) {
+    // A drag can start before the designer finishes expanding a single hit.
+    // Apply the same displacement to all peers, including on the first drag.
+    const corrected = preserveGroupPositions(this.local, nextPages);
+    if ((corrected || this.snapToGrid) && !this.isEditing()) {
       const { pages: snappedPages, snapped } = this.snapChangedPages(nextPages);
-      if (snapped) {
+      if (snapped || corrected) {
         const prevSelected = this.designer?.getSelectedSchemas() ?? [];
         nextPages = snappedPages;
         this.local = nextPages;
@@ -898,12 +1016,15 @@ export class AssetEditor {
         return;
       }
       this.blocked = undefined;
+      this.syncError = null;
     }
     if (canonical(this.local) === this.serverJson) {
-      this.setStatus("Saved");
+      this.setStatus(SYNC_COPY.saved);
+      this.shareChanges();
       return;
     }
-    this.setStatus("Unsaved changes");
+    this.setStatus(SYNC_COPY.unsaved);
+    this.shareChanges();
     window.clearTimeout(this.timer);
     this.timer = window.setTimeout(() => void this.flush().catch(() => undefined), delay);
   }
@@ -921,103 +1042,308 @@ export class AssetEditor {
   }
 
   private async save(): Promise<void> {
-    if (!this.designer || canonical(this.local) === this.serverJson) return;
+    if (!this.designer || !this.host.serverBase || canonical(this.local) === this.serverJson) return;
     if (this.blocked && (this.blocked.json === null || canonical(this.local) === this.blocked.json)) {
       this.setStatus(this.blocked.message);
       return;
     }
-    const localAtSend = canonical(this.local);
-    const { pages, renamed } = withUniqueNames(this.local, this.savedNames);
-    const sent = canonical(pages);
-    this.setStatus("Saving…");
-    let response: Response;
-    try {
-      response = await fetch(this.url(""), {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ baseVersion: this.version, pages }),
-      });
-    } catch {
-      this.setStatus("Not saved · retrying");
-      this.changed(RETRY_DELAY_MS);
-      return;
-    }
-    if (response.status === 409) {
-      const { doc } = (await response.json()) as { doc: AssetDoc };
-      if (doc.pages.length !== this.local.length) {
-        try {
-          this.background = await this.fetchBackground(doc.version);
-        } catch {
-          // Best effort: take() still adopts the server pages.
+    let lastRenamed = false;
+    let lastLocalAtSend = "";
+    let lastSentPages: AssetPage[] = [];
+    let combinedWithAssistant = false;
+    let terminalHandled = false;
+
+    const outcome = await runWithConflictRetry<AssetDoc>(
+      async () => {
+        if (!this.designer || canonical(this.local) === this.serverJson) {
+          return { kind: "noop", doc: { id: this.docId!, title: this.el("design-title").textContent ?? "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
         }
-      }
-      this.take(doc);
-      return;
-    }
-    if (response.status === 404) {
-      this.blocked = { message: GONE_MESSAGE, json: null };
-      this.setStatus(GONE_MESSAGE);
-      return;
-    }
-    if (response.status === 400 || response.status === 413) {
-      const reason = await errorText(response);
-      this.blocked = { message: `Could not save: ${reason}`, json: localAtSend };
-      this.setStatus(this.blocked.message);
-      return;
-    }
-    if (!response.ok) {
-      this.setStatus(`Save failed (${response.status}) · retrying`);
+        lastLocalAtSend = canonical(this.local);
+        const { pages, renamed } = withUniqueNames(this.local, this.savedNames);
+        lastRenamed = renamed;
+        lastSentPages = pages;
+        this.setStatus(SYNC_COPY.saving);
+        let response: Response;
+        try {
+          response = await fetch(this.url(""), {
+            method: "PUT",
+            headers: { "content-type": "application/json", "X-Client-Id": this.clientId },
+            body: JSON.stringify({ baseVersion: this.version, clientId: this.clientId, pages }),
+          });
+        } catch {
+          this.syncError = SYNC_COPY.retryingSave;
+          this.setStatus(SYNC_COPY.retryingSave);
+          this.changed(RETRY_DELAY_MS);
+          terminalHandled = true;
+          return { kind: "noop", doc: { id: this.docId!, title: "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
+        }
+        if (response.status === 409) {
+          const { doc } = (await response.json()) as { doc: AssetDoc };
+          return { kind: "conflict", currentVersion: doc.version, remoteDoc: doc };
+        }
+        if (response.status === 404) {
+          this.blocked = { message: GONE_MESSAGE, json: null };
+          this.syncError = GONE_MESSAGE;
+          this.setStatus(GONE_MESSAGE);
+          this.shareChanges();
+          terminalHandled = true;
+          return { kind: "noop", doc: { id: this.docId!, title: "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
+        }
+        if (response.status === 400 || response.status === 413) {
+          const msg = saveProblem(response.status);
+          this.blocked = { message: msg, json: lastLocalAtSend };
+          this.syncError = msg;
+          this.setStatus(msg);
+          this.shareChanges();
+          terminalHandled = true;
+          return { kind: "noop", doc: { id: this.docId!, title: "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
+        }
+        if (!response.ok) {
+          this.syncError = SYNC_COPY.retryingSave;
+          this.setStatus(SYNC_COPY.retryingSave);
+          this.changed(RETRY_DELAY_MS);
+          terminalHandled = true;
+          return { kind: "noop", doc: { id: this.docId!, title: "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
+        }
+        const { doc } = (await response.json()) as { doc: AssetDoc };
+        return { kind: "saved", doc };
+      },
+      async (remoteDoc) => {
+        if (remoteDoc.pages.length !== this.local.length) {
+          try {
+            this.background = await this.fetchBackground(remoteDoc.version);
+          } catch {
+            // Best effort: 3-way merge still preserves edits.
+          }
+        }
+        const merged = this.applyRemoteAsset(remoteDoc);
+        if (merged.hadLocalChanges) {
+          combinedWithAssistant = true;
+          return { retry: true };
+        }
+        terminalHandled = true;
+        return { retry: false };
+      },
+      MAX_CONFLICT_RETRIES,
+    );
+
+    if (terminalHandled) return;
+    if (!outcome.ok) {
+      this.syncError = SYNC_COPY.retryingSave;
+      this.setStatus(SYNC_COPY.retryingSave);
       this.changed(RETRY_DELAY_MS);
       return;
     }
-    const { doc } = (await response.json()) as { doc: AssetDoc };
+
+    const doc = outcome.doc;
     this.version = doc.version;
-    this.serverJson = sent;
-    this.savedNames = namesOf(pages);
+    this.serverPages = structuredClone(doc.pages);
+    this.serverJson = canonical(doc.pages);
+    this.savedNames = namesOf(doc.pages);
+    this.syncError = null;
     // A duplicate was renamed in what we saved; show that, unless the user kept editing meanwhile.
-    if (renamed && canonical(this.local) === localAtSend) {
-      this.local = pages;
-      this.syncLinksFromPages(pages);
+    if (lastRenamed && canonical(this.local) === lastLocalAtSend) {
+      this.local = lastSentPages;
+      this.syncLinksFromPages(lastSentPages);
       this.record();
-      this.show(pages);
+      this.show(lastSentPages);
     }
     this.shareChanges();
     if (this.hasUnsaved()) this.changed();
-    else this.setStatus("Saved");
+    else this.setStatus(combinedWithAssistant ? SYNC_COPY.combinedChanges : SYNC_COPY.saved);
   }
 
-  /** The server has a newer version than the one we wrote against: its document wins. */
-  private take(doc: AssetDoc) {
+  /**
+   * 3-way merge a newer server document with any unsaved local edits while
+   * rebasing the Undo/Redo stack so Ctrl+Z never reverts assistant edits.
+   */
+  private applyRemoteAsset(remoteDoc: AssetDoc) {
     window.clearTimeout(this.timer);
     this.timer = undefined;
-    const pagesChanged = doc.pages.length !== this.local.length;
-    const targetPage = Math.max(0, Math.min(this.currentPage, doc.pages.length - 1));
-    if (pagesChanged) {
-      this.history = [];
-      this.cursor = -1;
+    const prevBase = this.serverPages;
+    const merged = mergeAssetPagesThreeWay(prevBase, this.local, remoteDoc.pages, { preferLocalOnConflict: true });
+
+    const parsedHistory = this.history.map((entry) => JSON.parse(entry) as AssetPage[]);
+    const rebased = rebaseAssetHistory(parsedHistory, this.cursor, prevBase, remoteDoc.pages);
+    const trimmed = rebased.history.length > HISTORY_LIMIT ? rebased.history.slice(rebased.history.length - HISTORY_LIMIT) : rebased.history;
+    const dropCount = rebased.history.length - trimmed.length;
+    this.history = trimmed.map((pages) => JSON.stringify(pages));
+    this.cursor = Math.max(0, rebased.cursor - dropCount);
+
+    this.blocked = undefined;
+    this.syncError = null;
+    this.version = remoteDoc.version;
+    this.serverPages = structuredClone(remoteDoc.pages);
+    this.serverJson = canonical(remoteDoc.pages);
+    this.baseline = structuredClone(remoteDoc.pages);
+    this.savedNames = namesOf(remoteDoc.pages);
+    this.local = merged.pages;
+    this.syncLinksFromPages(this.local);
+    this.lastContext = "";
+
+    const mergedJson = JSON.stringify(this.local);
+    if (this.history[this.cursor] !== mergedJson) {
+      this.record();
+    } else {
+      this.syncHistoryButtons();
     }
-    this.adopt(doc);
+
+    const targetPage = Math.max(0, Math.min(this.currentPage, this.local.length - 1));
     this.currentPage = targetPage;
-    this.show(doc.pages, pagesChanged ? targetPage : undefined);
+    this.show(this.local, merged.pageStructureChanged ? targetPage : undefined);
     this.syncPageControls();
-    this.setStatus("Updated by the assistant");
+    this.setStatus(merged.hadLocalChanges ? SYNC_COPY.combinedChanges : SYNC_COPY.updatedFromAssistant);
+    this.shareChanges();
+    return merged;
   }
 
   private async fetchBackground(version?: number): Promise<Uint8Array<ArrayBuffer>> {
-    const suffix = version !== undefined ? `/background.pdf?v=${version}` : "/background.pdf";
-    const response = await fetch(this.url(suffix), { cache: "no-store" });
-    if (!response.ok) throw new Error(`Background failed to load (${response.status})`);
-    return new Uint8Array(await response.arrayBuffer());
+    if (this.host.serverBase) {
+      try {
+        const suffix = version !== undefined ? `/background.pdf?v=${version}` : "/background.pdf";
+        const response = await fetch(this.url(suffix), { cache: "no-store" });
+        if (response.ok) return new Uint8Array(await response.arrayBuffer());
+      } catch {
+        // Fall through to app-only fallback.
+      }
+    }
+    if (this.host.loadAsset && this.docId) {
+      const hydrated = await this.host.loadAsset(this.docId, true);
+      if (hydrated?.background) return hydrated.background;
+    }
+    throw new Error(SYNC_COPY.couldNotLoadPages);
+  }
+
+  private getSelectionSummary(): ModelContextSelection | null {
+    if (!this.designer) return null;
+    try {
+      const selected = this.designer.getSelectedSchemas();
+      if (!selected || selected.length === 0) return null;
+      if (selected.length > 1) {
+        return { count: selected.length, page: (selected[0]?.pageIndex ?? this.currentPage) + 1 };
+      }
+      const item = selected[0]!;
+      const page = this.local[item.pageIndex];
+      const block = page?.blocks.find((b) => b.name === item.name);
+      return {
+        name: item.name,
+        kind: block?.type,
+        page: item.pageIndex + 1,
+        ...(block?.type === "text" && typeof block.content === "string" && block.content ? { preview: block.content } : {}),
+      };
+    } catch {
+      return null;
+    }
   }
 
   private shareChanges() {
-    const text = describeAssetChanges(this.docId!, this.version, this.baseline, this.local);
-    if (text === this.lastContext) return;
-    this.lastContext = text;
-    this.host.shareChanges(text, this.docId!);
+    if (!this.docId) return;
+    const recentEdits = describeAssetChanges(this.docId, this.version, this.baseline, this.local);
+    const selection = this.getSelectionSummary();
+    const payload: ModelContextPayload = {
+      mode: "design",
+      docId: this.docId,
+      version: this.version,
+      activePage: this.currentPage + 1,
+      pageCount: Math.max(1, this.local.length),
+      selection,
+      hasUnsavedChanges: this.hasUnsaved(),
+      syncError: this.syncError,
+      recentEdits,
+    };
+    const key = JSON.stringify(payload);
+    if (key === this.lastContext) return;
+    this.lastContext = key;
+    this.host.shareChanges(payload);
   }
 
-  // ---- model edits -> designer ----
+  // ---- model edits -> designer (SSE + adaptive fallback poll) ----
+
+  private scheduleFallbackPoll(intervalMs: number) {
+    window.clearInterval(this.poll);
+    this.poll = window.setInterval(() => void this.checkVersion(), intervalMs);
+  }
+
+  private disconnectSse() {
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = undefined;
+    }
+    this.sseConnected = false;
+    this.sseDisconnected = false;
+  }
+
+  private followSwitch(docId: string, target: string) {
+    if (this.docId !== docId || this.isEditing() || this.isModalOpen() || this.hasUnsaved()) return;
+    void this.host.switchToTouchup?.(docId, target).catch(() => this.setStatus(SYNC_COPY.couldNotOpen));
+  }
+
+  private connectSse(docId: string) {
+    this.disconnectSse();
+    if (!this.host.serverBase || typeof EventSource === "undefined") {
+      this.scheduleFallbackPoll(POLL_DISCONNECTED_MS);
+      return;
+    }
+    this.scheduleFallbackPoll(POLL_DISCONNECTED_MS);
+    try {
+      const es = new EventSource(this.url(`/events?clientId=${encodeURIComponent(this.clientId)}`));
+      this.eventSource = es;
+      es.onopen = () => {
+        if (this.eventSource !== es || this.docId !== docId) return;
+        const wasDisconnected = this.sseDisconnected;
+        this.sseConnected = true;
+        this.sseDisconnected = false;
+        this.scheduleFallbackPoll(POLL_CONNECTED_MS);
+        if (wasDisconnected && !this.hasUnsaved() && !this.blocked) {
+          this.setStatus(SYNC_COPY.reconnected);
+        }
+      };
+      const receive = (event: MessageEvent) => {
+        if (this.eventSource !== es || this.docId !== docId) return;
+        try {
+          const data = JSON.parse(String(event.data)) as { version?: number; clientId?: string; supersededBy?: string };
+          if (data.supersededBy) return this.followSwitch(docId, data.supersededBy);
+          if (typeof data.version !== "number" || data.version <= this.version) return;
+          if (data.clientId && data.clientId === this.clientId) return;
+          void this.handleRemoteVersion(docId, data.version);
+        } catch {
+          // ignore malformed SSE frames
+        }
+      };
+      es.onmessage = receive;
+      es.addEventListener("switched", receive);
+      es.addEventListener("gone", () => {
+        if (this.eventSource !== es) return;
+        this.disconnectSse();
+        this.blocked = { message: GONE_MESSAGE, json: null };
+        this.syncError = GONE_MESSAGE;
+        this.setStatus(GONE_MESSAGE);
+      });
+      es.onerror = () => {
+        if (this.eventSource !== es || this.docId !== docId) return;
+        if (this.sseConnected) this.sseDisconnected = true;
+        this.sseConnected = false;
+        this.scheduleFallbackPoll(POLL_DISCONNECTED_MS);
+      };
+    } catch {
+      this.scheduleFallbackPoll(POLL_DISCONNECTED_MS);
+    }
+  }
+
+  private async handleRemoteVersion(docId: string, remoteVersion: number) {
+    if (!this.designer || docId !== this.docId || remoteVersion <= this.version || this.checking) return;
+    if (document.hidden || this.isEditing() || this.isModalOpen()) return;
+    this.checking = true;
+    try {
+      if (this.hasUnsaved()) {
+        await this.flush();
+        return;
+      }
+      await this.reload(docId);
+    } finally {
+      this.checking = false;
+    }
+  }
 
   /** True while the user is typing into a block or a property field: do not swap the template under them. */
   private isEditing(): boolean {
@@ -1030,17 +1356,23 @@ export class AssetEditor {
     this.checking = true;
     const docId = this.docId;
     try {
-      const response = await fetch(this.url("/version"));
+      if (!this.host.serverBase) {
+        if (docId) await this.reload(docId);
+        return;
+      }
+      const response = await fetch(this.url("/version"), { cache: "no-store" });
       if (response.status === 404) {
         this.blocked = { message: GONE_MESSAGE, json: null };
+        this.syncError = GONE_MESSAGE;
         this.setStatus(GONE_MESSAGE);
+        this.shareChanges();
         return;
       }
       if (!response.ok) return;
-      const { version } = (await response.json()) as { version: number };
+      const { version, lastEditedClientId, supersededBy } = (await response.json()) as AssetDoc;
+      if (docId && supersededBy) return this.followSwitch(docId, supersededBy);
       if (version <= this.version) return;
-      // A local change is pending: saving it against the old version ends in a
-      // 409, which takes the server document and tells the user.
+      if (lastEditedClientId && lastEditedClientId === this.clientId && version <= this.version) return;
       if (this.hasUnsaved()) {
         await this.flush();
         return;
@@ -1054,9 +1386,10 @@ export class AssetEditor {
   }
 
   private async reload(docId: string) {
-    const response = await fetch(this.url(""));
-    if (!response.ok) return;
-    const { doc } = (await response.json()) as { doc: AssetDoc };
+    const hydrated = await this.hydrateAsset(docId, false).catch(() => null);
+    if (!hydrated?.doc) return;
+    const { doc } = hydrated;
+    if (doc.version <= this.version) return;
     let nextBackground: Uint8Array<ArrayBuffer> | undefined;
     if (doc.pages.length !== this.local.length) {
       try {
@@ -1065,10 +1398,12 @@ export class AssetEditor {
         // Best effort
       }
     }
-    // The user started typing while we fetched: their save will meet the 409 instead.
-    if (docId !== this.docId || !this.designer || this.hasUnsaved() || this.isEditing() || this.isModalOpen() || doc.version <= this.version) return;
+    if (docId !== this.docId || !this.designer || this.isEditing() || this.isModalOpen() || doc.version <= this.version) return;
     if (nextBackground) this.background = nextBackground;
-    this.take(doc);
+    const merged = this.applyRemoteAsset(doc);
+    if (merged.hadLocalChanges) {
+      this.changed(200);
+    }
   }
 
   // ---- insert popover, SVG modal, link modal, zoom controls ----
@@ -1213,7 +1548,7 @@ export class AssetEditor {
       fileInput.value = "";
       if (!file) return;
       if (file.size > MAX_SVG_BYTES) {
-        showErr("SVG file exceeds maximum size of 5 MB.");
+        showErr("Choose a drawing smaller than 5 MB.");
         return;
       }
       void file.text().then(
@@ -1222,7 +1557,7 @@ export class AssetEditor {
           errorEl.hidden = true;
           errorEl.textContent = "";
         },
-        () => showErr("Could not read the SVG file."),
+        () => showErr("Could not open this drawing."),
       );
     });
 
@@ -1234,7 +1569,7 @@ export class AssetEditor {
     submitBtn.addEventListener("click", () => {
       const checked = validateBrowserSvg(textarea.value);
       if (!checked.ok) {
-        showErr(checked.message);
+        showErr("Choose a different picture or check the drawing and try again.");
         return;
       }
       const at = this.pendingSvgPosition;
@@ -1284,7 +1619,7 @@ export class AssetEditor {
       if (!target) return;
       const checked = validateBrowserLinkUrl(input.value);
       if (!checked.ok) {
-        errorEl.textContent = checked.message;
+        errorEl.textContent = "Enter a website or email link.";
         errorEl.hidden = false;
         return;
       }
@@ -1933,7 +2268,7 @@ export class AssetEditor {
     }
     const check = validateBarcodeContent(target.type, textarea.value);
     if (!check.ok) {
-      errorEl.textContent = check.message;
+      errorEl.textContent = "Check the length and characters for this barcode.";
       errorEl.hidden = false;
       applyBtn.disabled = true;
       return;
@@ -2044,14 +2379,7 @@ export class AssetEditor {
         return;
       }
       if (this.hasUnsaved()) {
-        this.setStatus("Not saved yet · try again in a moment");
-        return;
-      }
-      const total = this.local.length;
-      const pageIndex = Math.max(0, Math.min(this.currentPage, total - 1));
-      if (action === "delete" && total <= 1) return;
-      const toIndex = action === "move" ? pageIndex + (moveDelta ?? 0) : undefined;
-      if (action === "move" && (toIndex === undefined || toIndex < 0 || toIndex >= total || toIndex === pageIndex)) {
+        this.setStatus(SYNC_COPY.saveTryAgain);
         return;
       }
 
@@ -2063,69 +2391,108 @@ export class AssetEditor {
             : action === "delete"
               ? "Deleting page…"
               : "Moving page…";
-      this.setStatus(statusLabel);
 
-      const payload: Record<string, unknown> = {
-        baseVersion: this.version,
-        action,
-        pageIndex,
-      };
-      if (action === "move") payload.toIndex = toIndex;
+      let appliedPageIndex = 0;
+      let appliedToIndex: number | undefined;
+      let terminalHandled = false;
 
-      let response: Response;
-      try {
-        response = await fetch(this.url("/pages"), {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-      } catch {
-        this.setStatus("Could not update pages · connection failed");
-        return;
-      }
-
-      if (response.status === 404) {
-        this.blocked = { message: GONE_MESSAGE, json: null };
-        this.setStatus(GONE_MESSAGE);
-        return;
-      }
-      if (response.status === 409) {
-        const { doc } = (await response.json()) as { doc: AssetDoc };
-        if (doc.pages.length !== this.local.length) {
-          try {
-            this.background = await this.fetchBackground(doc.version);
-          } catch {
-            // Best effort
+      const outcome = await runWithConflictRetry<AssetDoc>(
+        async () => {
+          const total = this.local.length;
+          const pageIndex = Math.max(0, Math.min(this.currentPage, total - 1));
+          if (action === "delete" && total <= 1) {
+            terminalHandled = true;
+            return { kind: "noop", doc: { id: this.docId!, title: "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
           }
-        }
-        this.take(doc);
-        return;
-      }
-      if (!response.ok) {
-        const reason = await errorText(response);
-        this.setStatus(`Could not update pages: ${reason}`);
+          const toIndex = action === "move" ? pageIndex + (moveDelta ?? 0) : undefined;
+          if (action === "move" && (toIndex === undefined || toIndex < 0 || toIndex >= total || toIndex === pageIndex)) {
+            terminalHandled = true;
+            return { kind: "noop", doc: { id: this.docId!, title: "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
+          }
+          appliedPageIndex = pageIndex;
+          appliedToIndex = toIndex;
+          this.setStatus(statusLabel);
+
+          const payload: Record<string, unknown> = {
+            baseVersion: this.version,
+            clientId: this.clientId,
+            action,
+            pageIndex,
+          };
+          if (action === "move") payload.toIndex = toIndex;
+
+          let response: Response;
+          try {
+            response = await fetch(this.url("/pages"), {
+              method: "POST",
+              headers: { "content-type": "application/json", "X-Client-Id": this.clientId },
+              body: JSON.stringify(payload),
+            });
+          } catch {
+            this.setStatus(SYNC_COPY.couldNotUpdatePages);
+            terminalHandled = true;
+            return { kind: "noop", doc: { id: this.docId!, title: "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
+          }
+
+          if (response.status === 404) {
+            this.blocked = { message: GONE_MESSAGE, json: null };
+            this.syncError = GONE_MESSAGE;
+            this.setStatus(GONE_MESSAGE);
+            this.shareChanges();
+            terminalHandled = true;
+            return { kind: "noop", doc: { id: this.docId!, title: "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
+          }
+          if (response.status === 409) {
+            const { doc } = (await response.json()) as { doc: AssetDoc };
+            return { kind: "conflict", currentVersion: doc.version, remoteDoc: doc };
+          }
+          if (!response.ok) {
+            this.setStatus(SYNC_COPY.couldNotUpdatePages);
+            terminalHandled = true;
+            return { kind: "noop", doc: { id: this.docId!, title: "", version: this.version, lastEditedBy: "user", updatedAt: "", pages: this.local, origin: "import" } };
+          }
+          const { doc } = (await response.json()) as { ok: true; doc: AssetDoc };
+          return { kind: "saved", doc };
+        },
+        async (remoteDoc) => {
+          if (remoteDoc.pages.length !== this.local.length) {
+            try {
+              this.background = await this.fetchBackground(remoteDoc.version);
+            } catch {
+              // Best effort
+            }
+          }
+          this.applyRemoteAsset(remoteDoc);
+          return { retry: true };
+        },
+        MAX_CONFLICT_RETRIES,
+      );
+
+      if (terminalHandled) return;
+      if (!outcome.ok) {
+        this.setStatus(SYNC_COPY.couldNotUpdatePages);
         return;
       }
 
-      const { doc } = (await response.json()) as { ok: true; doc: AssetDoc };
+      const doc = outcome.doc;
       const nextBackground = await this.fetchBackground(doc.version);
       if (!this.designer || !this.docId) return;
       this.background = nextBackground;
       const nextPage =
         action === "add" || action === "duplicate"
-          ? Math.min(pageIndex + 1, doc.pages.length - 1)
+          ? Math.min(appliedPageIndex + 1, doc.pages.length - 1)
           : action === "delete"
-            ? Math.min(pageIndex, doc.pages.length - 1)
-            : Math.max(0, Math.min(toIndex!, doc.pages.length - 1));
+            ? Math.min(appliedPageIndex, doc.pages.length - 1)
+            : Math.max(0, Math.min(appliedToIndex!, doc.pages.length - 1));
       this.history = [];
       this.cursor = -1;
       this.adopt(doc);
       this.currentPage = nextPage;
       this.show(doc.pages, nextPage);
-      this.setStatus("Saved");
+      this.setStatus(SYNC_COPY.saved);
       this.shareChanges();
-    } catch (error) {
-      this.setStatus(error instanceof Error ? error.message : "Could not update pages");
+    } catch {
+      this.setStatus(SYNC_COPY.couldNotUpdatePages);
     } finally {
       this.pageMutating = false;
       this.syncPageControls();
@@ -2157,6 +2524,7 @@ export class AssetEditor {
     const out = pages.map((page) => {
       let pageChanged = false;
       const blocks = page.blocks.map((block) => {
+        if (block.groupId || !this.snapToGrid) return block;
         const prev = prevByName.get(block.name);
         const xMoved = !prev || Math.abs(block.position.x - prev.position.x) > 1e-6;
         const yMoved = !prev || Math.abs(block.position.y - prev.position.y) > 1e-6;
@@ -2197,6 +2565,76 @@ export class AssetEditor {
 
   // ---- context menu & block actions ----
 
+  private changeGroup(ungroup: boolean) {
+    if (!this.designer) return;
+    const selected = this.selectedBlocks();
+    if (!selected.length || selected.some((s) => s.pageIndex !== selected[0].pageIndex)) return;
+    const pages = this.pagesOf(this.designer.getTemplate());
+    const blocks = selected.map((s) => pages[s.pageIndex].blocks[s.blockIndex]);
+    if (!setGroup(blocks, ungroup ? undefined : crypto.randomUUID())) return;
+    this.applySelection(pages, selected[0].pageIndex, blocks);
+  }
+
+  private applySelection(pages: AssetPage[], pageIndex: number, blocks: Block[]) {
+    this.local = pages;
+    this.syncLinksFromPages(pages);
+    this.record();
+    this.show(pages, pageIndex);
+    this.selectAfterUpdate(blocks.map((b) => ({ name: b.name, pageIndex })));
+    this.changed();
+  }
+
+  // The designer's shared selection frame intercepts double clicks. Edit the
+  // targeted line in place without reducing the designer selection to one item.
+  private editGroupedText(pageIndex: number, block: Block) {
+    if (block.type !== "text") return;
+    const node = this.stage.querySelector<HTMLElement>(`[title="${CSS.escape(block.name)}"]`);
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    const input = document.createElement("textarea");
+    input.value = block.content;
+    input.setAttribute("aria-label", "Edit text");
+    Object.assign(input.style, {
+      position: "fixed",
+      zIndex: "1000",
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      width: `${rect.width}px`,
+      height: `${Math.max(26, rect.height)}px`,
+      padding: "0",
+      fontSize: `${(((block.fontSize * 25.4) / 72) * rect.width) / block.width}px`,
+      textAlign: block.alignment,
+      lineHeight: String(block.lineHeight),
+      resize: "none",
+      background: "var(--panel)",
+      color: "var(--text)",
+      border: "1px solid var(--handle)",
+    });
+    input.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        input.value = block.content;
+        input.blur();
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        input.blur();
+      }
+    };
+    input.onblur = () => {
+      input.remove();
+      if (!this.designer || input.value === block.content) return;
+      const pages = this.pagesOf(this.designer.getTemplate());
+      const target = pages[pageIndex]?.blocks.find((b) => b.name === block.name);
+      if (target?.type !== "text") return;
+      target.content = input.value;
+      this.applySelection(pages, pageIndex, expandGroups(pages[pageIndex].blocks, [target]));
+    };
+    this.stage.append(input);
+    input.focus();
+    input.select();
+  }
+
   private selectedBlocks(): Array<{ pageIndex: number; block: Block; blockIndex: number }> {
     if (!this.designer) return [];
     const selected = this.designer.getSelectedSchemas();
@@ -2213,6 +2651,13 @@ export class AssetEditor {
       if (blockIndex < 0) continue;
       seen.add(key);
       out.push({ pageIndex: item.pageIndex, block: page.blocks[blockIndex]!, blockIndex });
+    }
+    for (const [pageIndex, page] of pages.entries()) {
+      const groups = new Set(out.filter((s) => s.pageIndex === pageIndex).map((s) => s.block.groupId));
+      page.blocks.forEach((block, blockIndex) => {
+        if (block.groupId && groups.has(block.groupId) && !seen.has(`${pageIndex}:${block.name}`))
+          out.push({ pageIndex, blockIndex, block });
+      });
     }
     return out;
   }
@@ -2266,6 +2711,11 @@ export class AssetEditor {
     if (selected.length === 0) return;
     const pages = this.pagesOf(this.designer.getTemplate());
     const created: Array<{ name: string; pageIndex: number }> = [];
+    const copies: Block[] = [];
+    const offsets = pages.map((page, i) => {
+      const boxes = selected.filter((s) => s.pageIndex === i).map((s) => ({ ...s.block, ...s.block.position }));
+      return boxes.length ? translation(boxes, page, 8, 8) : { dx: 0, dy: 0 };
+    });
     for (const item of selected) {
       const page = pages[item.pageIndex];
       const block = page?.blocks.find((b) => b.name === item.block.name);
@@ -2275,10 +2725,16 @@ export class AssetEditor {
         : clampPosition(block.position.x + 8, block.position.y + 8, block.width, block.height, page);
       const name = this.nextNameIn(pages, item.pageIndex + 1);
       const copy = { ...structuredClone(block), name, position } as Block;
+      if (block.groupId) {
+        const { dx, dy } = offsets[item.pageIndex];
+        copy.position = { x: block.position.x + dx, y: block.position.y + dy };
+      }
+      copies.push(copy);
       pages[item.pageIndex] = { ...page, blocks: [...page.blocks, copy] };
       created.push({ name, pageIndex: item.pageIndex });
     }
     if (created.length === 0) return;
+    freshGroups(copies, () => crypto.randomUUID());
     this.syncLinksFromPages(pages);
     this.local = pages;
     this.record();
@@ -2294,6 +2750,7 @@ export class AssetEditor {
     const page = pages[pageIndex];
     if (!page) return;
     const base = structuredClone(this.clipboard);
+    delete base.groupId;
     const rawX = target?.x !== undefined ? target.x - base.width / 2 : base.position.x + 8;
     const rawY = target?.y !== undefined ? target.y - base.height / 2 : base.position.y + 8;
     const position = this.snapToGrid
@@ -2599,6 +3056,12 @@ export class AssetEditor {
   private onStageDoubleClick(event: MouseEvent) {
     if (!this.designer || this.isModalOpen()) return;
     const hit = this.resolveCanvasHit(event, true);
+    if (hit?.block?.groupId && hit.block.type === "text" && !isTextInputTarget(event.target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.editGroupedText(hit.pageIndex, hit.block);
+      return;
+    }
     if (!hit?.block || !isBarcodeType(hit.block.type)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -2623,7 +3086,16 @@ export class AssetEditor {
 
     if (hit.block) {
       const block = hit.block;
-      const selectedBlocks = this.selectedBlocks();
+      let selectedBlocks = this.selectedBlocks();
+      if (block.groupId && !selectedBlocks.some((s) => s.block.name === block.name)) {
+        selectedBlocks = page.blocks.flatMap((b, blockIndex) =>
+          b.groupId === block.groupId ? [{ block: b, blockIndex, pageIndex: hit.pageIndex }] : [],
+        );
+        this.designer.selectSchemas(
+          selectedBlocks.map((s) => s.block.name),
+          { pageIndex: hit.pageIndex, scroll: false },
+        );
+      }
       const inMultiSelection =
         selectedBlocks.length > 1 &&
         selectedBlocks.some((s) => s.pageIndex === hit.pageIndex && s.block.name === block.name);
@@ -2632,6 +3104,12 @@ export class AssetEditor {
         const samePage = new Set(selectedBlocks.map((s) => s.pageIndex)).size === 1;
         const items: ContextMenuItem[] = [{ kind: "label", text: `${selectedBlocks.length} blocks selected` }];
         if (samePage) {
+          items.push(
+            ...groupingActions(
+              selectedBlocks.map((s) => s.block),
+              (u) => this.changeGroup(u),
+            ),
+          );
           items.push(
             { kind: "item", id: "align-left", label: "Align left", action: () => this.alignSelectedBlocks("left") },
             { kind: "item", id: "align-center", label: "Align center", action: () => this.alignSelectedBlocks("center") },
@@ -2668,6 +3146,7 @@ export class AssetEditor {
         (typeof block.link === "string" && block.link.trim()) || this.linkByBlockName.get(block.name),
       );
       const items: ContextMenuItem[] = [{ kind: "label", text: `${kind} · ${block.name}` }];
+      if (block.groupId) items.push(...groupingActions([block], (u) => this.changeGroup(u)));
       if (isBarcodeType(block.type)) {
         items.push({
           kind: "item",
@@ -2767,7 +3246,7 @@ export class AssetEditor {
     // The export is built from the server's copy, so it has to have our edits.
     await this.flush();
     if (this.hasUnsaved()) {
-      this.setStatus("Not saved yet · try again in a moment");
+      this.setStatus(SYNC_COPY.saveTryAgain);
       return;
     }
     const opened = await this.host.openUrl(this.url(clean ? "/export.pdf?clean=1" : "/export.pdf"));

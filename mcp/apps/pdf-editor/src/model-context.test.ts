@@ -8,7 +8,7 @@ function page(sourceIndex: number, components: Component[] = [], rotation: Page[
 }
 
 function doc(pages: Page[]): PdfDoc {
-  return { id: "doc-1", title: "Contract.pdf", pages, source: "agent", updatedAt: "" };
+  return { version: 1, lastEditedBy: "user", id: "doc-1", title: "Contract.pdf", pages, source: "agent", updatedAt: "" };
 }
 
 const base = { opacity: 1, width: 100, height: 14 };

@@ -816,7 +816,7 @@ function groupLinesAndBlocks(items: ExtractedTextItem[]): GroupedBlock[] {
   return blocks;
 }
 
-function createTextMeasurer(registry: FontRegistry): (fontKey: string, fontSize: number, text: string) => number {
+export function createTextMeasurer(registry: FontRegistry): (fontKey: string, fontSize: number, text: string) => number {
   const cache = new Map<string, fontkit.Font>();
   return (fontKey: string, fontSize: number, text: string): number => {
     let font = cache.get(fontKey);
