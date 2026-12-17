@@ -44,7 +44,7 @@
     "cross-env": "^10.0.0",
     "puppeteer-core": "^26.0.0",
     "typescript": "^5.9.2",
-    "vite": "^7.1.5",
+    "vite": "^7.3.8",
     "vite-plugin-singlefile": "^2.3.0"
   },
   "license": "ISC"
